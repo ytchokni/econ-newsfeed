@@ -173,7 +173,7 @@ Live MVP: **Vercel** (free frontend) + **Hetzner** (4GB VPS backend).
 
 | Component | URL / Location |
 |-----------|---------------|
-| Frontend | `https://econ-newsfeed.vercel.app` (Vercel, auto-deploys from `app/` on push) |
+| Frontend | `https://www.econnewsfeed.org` (Vercel, custom domain; `econ-newsfeed.vercel.app` still works; auto-deploys from `app/` on push) |
 | Backend API | `https://econ-newsfeed.duckdns.org` (Hetzner, manual deploy via SSH) |
 | SSH | `ssh -i ~/.ssh/hetzner root@167.233.132.217` |
 | App directory | `/opt/econ-newsfeed` on the Hetzner instance |
@@ -193,7 +193,7 @@ cd /opt/econ-newsfeed && ./scripts/deploy.sh
 git pull origin main && docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
-**Env vars:** Production `.env` lives on the server at `/opt/econ-newsfeed/.env`. Key differences from dev: `DB_HOST=db`, `FRONTEND_URL=https://econ-newsfeed.vercel.app`, `WEB_CONCURRENCY=3`, `EXTRACTION_WORKER_ENABLED=true` (required in prod — the scrape job is fetch-only, so without the worker extraction stops).
+**Env vars:** Production `.env` lives on the server at `/opt/econ-newsfeed/.env`. Key differences from dev: `DB_HOST=db`, `FRONTEND_URL=https://www.econnewsfeed.org`, `WEB_CONCURRENCY=3`, `EXTRACTION_WORKER_ENABLED=true` (required in prod — the scrape job is fetch-only, so without the worker extraction stops).
 
 ## Configuration
 

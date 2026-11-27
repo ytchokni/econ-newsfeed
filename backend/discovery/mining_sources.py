@@ -21,7 +21,7 @@ from urllib3.util import Timeout
 from backend.pipeline.html_fetcher import HTMLFetcher, _pin_dns
 
 
-USER_AGENT = "EconNewsfeedDiscovery/1.0 (+https://econ-newsfeed.vercel.app)"
+USER_AGENT = "EconNewsfeedDiscovery/1.0 (+https://www.econnewsfeed.org)"
 MAX_BYTES = 2_000_000
 _REDIRECTS = {301, 302, 303, 307, 308}
 _HOST_LOCKS: dict[str, threading.Lock] = {}

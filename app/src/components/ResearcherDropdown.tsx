@@ -49,7 +49,7 @@ export default function ResearcherDropdown({ selected, onChange }: {
     }}>
       <button ref={buttonRef} type="button" aria-label="Choose researchers" aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="text-[13px] border border-[var(--line2)] rounded-sm px-3 py-[7px]">
+        className="text-[13px] text-[var(--ink2)] bg-white border border-[var(--line2)] rounded-sm px-3 py-[7px] transition-colors hover:border-[var(--muted)] hover:bg-[var(--hover-bg)] hover:text-[var(--ink)]">
         {selected.length ? `${selected.length} selected` : "All researchers"} ▾
       </button>
       {open && (
@@ -65,7 +65,7 @@ export default function ResearcherDropdown({ selected, onChange }: {
             const id = String(option.id);
             const checked = selected.includes(id);
             return (
-              <label key={id} className="flex items-center gap-2 px-1 py-2 text-sm">
+              <label key={id} className="flex items-center gap-2 px-1 py-2 text-sm rounded-sm hover:bg-[var(--hover-bg)]">
                 <input type="checkbox" checked={checked} disabled={!checked && selected.length >= 50}
                   onChange={() => onChange(checked ? selected.filter((value) => value !== id) : [...selected, id])} />
                 <span>{option.name}{option.affiliation && <small className="block text-[var(--muted)]">{option.affiliation}</small>}</span>
@@ -74,7 +74,7 @@ export default function ResearcherDropdown({ selected, onChange }: {
           })}
           {ready && data?.items.length === 20 && <p className="text-xs py-2">Showing 20 matches. Refine your search for more.</p>}
           {selected.length >= 50 && <p className="text-xs py-2">You can select up to 50 researchers.</p>}
-          {selected.length > 0 && <button type="button" onClick={() => onChange([])} className="text-xs py-2">Clear researchers</button>}
+          {selected.length > 0 && <button type="button" onClick={() => onChange([])} className="text-xs py-2 text-[var(--ink2)] hover:text-[var(--accent)] transition-colors">Clear researchers</button>}
         </div>
       )}
     </div>

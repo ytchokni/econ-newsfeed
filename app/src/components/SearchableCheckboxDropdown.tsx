@@ -62,7 +62,7 @@ export default function SearchableCheckboxDropdown({
     <div ref={ref} className="relative">
       <button
         onClick={() => setOpen(!open)}
-        className="text-[13px] text-[var(--ink2)] bg-white border border-[var(--line2)] rounded-sm px-3 py-[7px] cursor-pointer inline-flex items-center gap-2 hover:border-[var(--muted)] transition-colors"
+        className="text-[13px] text-[var(--ink2)] bg-white border border-[var(--line2)] rounded-sm px-3 py-[7px] cursor-pointer inline-flex items-center gap-2 hover:border-[var(--muted)] hover:bg-[var(--hover-bg)] hover:text-[var(--ink)] transition-colors"
       >
         <span>{display}</span>
         <span className="text-[9px] text-[var(--muted)]">&#9662;</span>
@@ -93,7 +93,7 @@ export default function SearchableCheckboxDropdown({
             {filtered.map((opt) => (
               <label
                 key={opt.value}
-                className="flex items-center gap-2.5 px-2.5 py-2 text-[13px] text-[var(--ink)] cursor-pointer rounded-sm hover:bg-[#F5F5F5]"
+                className="flex items-center gap-2.5 px-2.5 py-2 text-[13px] text-[var(--ink)] cursor-pointer rounded-sm hover:bg-[var(--hover-bg)]"
               >
                 <input
                   type="checkbox"
@@ -111,7 +111,7 @@ export default function SearchableCheckboxDropdown({
                   onChange([]);
                   setSearch("");
                 }}
-                className="w-full text-left px-2.5 py-1.5 text-xs text-[var(--muted)] hover:bg-[#F5F5F5] border-t border-[var(--line)]"
+                className="w-full text-left px-2.5 py-1.5 text-xs text-[var(--muted)] hover:bg-[var(--hover-bg)] border-t border-[var(--line)]"
               >
                 Clear all
               </button>

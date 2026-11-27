@@ -164,8 +164,8 @@ export default function FilterDrawer({
                     onClick={() => onPresetClick(p.value)}
                     className={`text-xs font-medium px-[13px] py-[7px] rounded-sm cursor-pointer border transition-colors ${
                       activePreset === p.value
-                        ? "bg-[var(--accent)] text-white border-[var(--accent)]"
-                        : "bg-transparent text-[var(--ink2)] border-[var(--line2)] hover:border-[var(--muted)]"
+                        ? "bg-[var(--accent)] text-white border-[var(--accent)] hover:bg-[var(--accent-hover)] hover:border-[var(--accent-hover)]"
+                        : "bg-transparent text-[var(--ink2)] border-[var(--line2)] hover:border-[var(--muted)] hover:bg-[var(--hover-bg)] hover:text-[var(--ink)]"
                     }`}
                   >
                     {p.label}
@@ -185,8 +185,8 @@ export default function FilterDrawer({
                 onClick={onAllTime}
                 className={`text-xs font-medium px-[13px] py-[7px] rounded-sm cursor-pointer border transition-colors ${
                   !datePreset && !since && !until
-                    ? "bg-[var(--accent)] text-white border-[var(--accent)]"
-                    : "bg-transparent text-[var(--ink2)] border-[var(--line2)] hover:border-[var(--muted)]"
+                    ? "bg-[var(--accent)] text-white border-[var(--accent)] hover:bg-[var(--accent-hover)] hover:border-[var(--accent-hover)]"
+                    : "bg-transparent text-[var(--ink2)] border-[var(--line2)] hover:border-[var(--muted)] hover:bg-[var(--hover-bg)] hover:text-[var(--ink)]"
                 }`}
               >
                 All time
@@ -197,8 +197,8 @@ export default function FilterDrawer({
                   onClick={() => onDatePreset(dp.key)}
                   className={`text-xs font-medium px-[13px] py-[7px] rounded-sm cursor-pointer border transition-colors ${
                     datePreset === dp.key
-                      ? "bg-[var(--accent)] text-white border-[var(--accent)]"
-                      : "bg-transparent text-[var(--ink2)] border-[var(--line2)] hover:border-[var(--muted)]"
+                      ? "bg-[var(--accent)] text-white border-[var(--accent)] hover:bg-[var(--accent-hover)] hover:border-[var(--accent-hover)]"
+                      : "bg-transparent text-[var(--ink2)] border-[var(--line2)] hover:border-[var(--muted)] hover:bg-[var(--hover-bg)] hover:text-[var(--ink)]"
                   }`}
                 >
                   {dp.label}

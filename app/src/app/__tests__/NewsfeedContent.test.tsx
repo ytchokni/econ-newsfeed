@@ -214,7 +214,7 @@ describe("NewsfeedContent", () => {
     expect(screen.getByRole("button", { name: /publications/i })).toBeInTheDocument();
     expect(
       screen.getAllByRole("button", { name: /^(All|Work in Progress|Working Papers|Publications)$/i })
-        .map((button) => button.textContent)
+        .map((button) => button.getAttribute("aria-label") ?? button.textContent)
     ).toEqual(["Work in Progress", "Working Papers", "Publications", "All"]);
   });
 

@@ -9,6 +9,7 @@ import EmptyState from "@/components/EmptyState";
 import AffiliationLine from "@/components/AffiliationLine";
 import type { ResearcherDetail } from "@/lib/types";
 import FollowButton from "@/components/FollowButton";
+import { formatName } from "@/lib/publication-utils";
 
 export default function ResearcherDetailContent({ id, initialData }: { id: number; initialData?: ResearcherDetail }) {
   const { data: researcher, error, isLoading } = useResearcher(id, initialData);
@@ -49,7 +50,7 @@ export default function ResearcherDetailContent({ id, initialData }: { id: numbe
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
         </svg>
         <span className="text-[var(--text-primary)] font-medium">
-          {researcher.first_name} {researcher.last_name}
+          {formatName(researcher.first_name, researcher.last_name)}
         </span>
       </nav>
 
@@ -57,7 +58,7 @@ export default function ResearcherDetailContent({ id, initialData }: { id: numbe
       <div className="rounded-lg bg-[var(--bg-card)] shadow-card p-6 mb-8">
         <div className="flex items-start justify-between gap-4">
           <h1 className="font-serif text-2xl font-bold text-[var(--text-primary)]">
-            {researcher.first_name} {researcher.last_name}
+            {formatName(researcher.first_name, researcher.last_name)}
           </h1>
           <div className="flex items-center gap-3 shrink-0">
             <FollowButton researcherId={id} size="md" />

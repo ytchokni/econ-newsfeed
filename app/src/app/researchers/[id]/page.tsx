@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import ResearcherDetailContent from "./ResearcherDetailContent";
 import type { ResearcherDetail } from "@/lib/types";
+import { formatName } from "@/lib/publication-utils";
 
 const API_BASE = process.env.API_INTERNAL_URL || "http://localhost:8000";
 
@@ -29,7 +30,7 @@ export async function generateMetadata({
   const researcher = await fetchResearcher(numId);
   if (!researcher) return {};
 
-  const name = `${researcher.first_name} ${researcher.last_name}`;
+  const name = formatName(researcher.first_name, researcher.last_name);
   const parts = [name];
   if (researcher.position) parts.push(researcher.position);
   if (researcher.affiliation) parts.push(researcher.affiliation);

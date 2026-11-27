@@ -126,8 +126,8 @@ type TabValue = "all" | "working_papers" | "publications" | "work_in_progress";
 
 const VALID_TABS: TabValue[] = ["all", "working_papers", "publications", "work_in_progress"];
 
-const TAB_DEFS: { key: TabValue; label: string }[] = [
-  { key: "work_in_progress", label: "Work in Progress" },
+const TAB_DEFS: { key: TabValue; label: string; shortLabel?: string }[] = [
+  { key: "work_in_progress", label: "Work in Progress", shortLabel: "In Progress" },
   { key: "working_papers", label: "Working Papers" },
   { key: "publications", label: "Publications" },
   { key: "all", label: "All" },
@@ -435,20 +435,28 @@ export default function NewsfeedContent() {
     <div className="max-w-[800px] mx-auto px-6">
       {/* Tabs */}
       <div className="pt-[22px]">
-        <div className="flex gap-[30px] border-b border-[var(--line)]">
+        <div className="flex gap-4 sm:gap-[30px] overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden shadow-[inset_0_-1px_0_var(--line)]">
           {TAB_DEFS.map((t) => {
             const active = t.key === activeTab;
             return (
               <button
                 key={t.key}
                 onClick={() => handleTabChange(t.key)}
-                className={`text-sm pb-[11px] -mb-px border-b-2 cursor-pointer transition-colors ${
+                aria-label={t.label}
+                className={`shrink-0 whitespace-nowrap text-[13px] sm:text-sm pb-[11px] border-b-2 cursor-pointer transition-colors ${
                   active
                     ? "text-[var(--ink)] font-semibold border-[var(--accent)]"
                     : "text-[var(--muted)] font-medium border-transparent hover:text-[var(--ink)]"
                 }`}
               >
-                {t.label}
+                {t.shortLabel ? (
+                  <>
+                    <span className="sm:hidden">{t.shortLabel}</span>
+                    <span className="hidden sm:inline">{t.label}</span>
+                  </>
+                ) : (
+                  t.label
+                )}
               </button>
             );
           })}
@@ -470,7 +478,7 @@ export default function NewsfeedContent() {
             onClick={() => handlePresetClick("following")}
             className={`text-xs font-medium tracking-[0.01em] px-[13px] py-[7px] rounded-sm cursor-pointer border transition-colors ${
               filters.preset === "following"
-                ? "bg-[var(--accent)] text-white border-[var(--accent)]"
+                ? "bg-[var(--accent)] text-white border-[var(--accent)] hover:bg-[var(--accent-hover)] hover:border-[var(--accent-hover)]"
                 : "border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white"
             }`}
           >
@@ -482,8 +490,8 @@ export default function NewsfeedContent() {
           onClick={() => setDrawerOpen(true)}
           className={`inline-flex items-center gap-1.5 text-xs font-medium px-[13px] py-[7px] rounded-sm cursor-pointer border transition-colors ${
             chips.length > 0
-              ? "bg-[var(--ink)] text-white border-[var(--ink)]"
-              : "bg-transparent text-[var(--ink2)] border-[var(--line2)] hover:border-[var(--muted)]"
+              ? "bg-[var(--ink)] text-white border-[var(--ink)] hover:bg-[var(--ink2)] hover:border-[var(--ink2)]"
+              : "bg-transparent text-[var(--ink2)] border-[var(--line2)] hover:border-[var(--muted)] hover:bg-[var(--hover-bg)] hover:text-[var(--ink)]"
           }`}
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

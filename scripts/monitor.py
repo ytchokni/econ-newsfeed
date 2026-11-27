@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 API_URL = os.environ.get("MONITOR_API_URL", "https://econ-newsfeed.duckdns.org")
-FRONTEND_URL = os.environ.get("MONITOR_FRONTEND_URL", "https://econ-newsfeed.vercel.app")
+FRONTEND_URL = os.environ.get("MONITOR_FRONTEND_URL", "https://www.econnewsfeed.org")
 LOCAL_API_URL = "http://localhost:8000"
 API_CONTAINER = "econ-newsfeed-api-1"
 DB_CONTAINER = "econ-newsfeed-db-1"

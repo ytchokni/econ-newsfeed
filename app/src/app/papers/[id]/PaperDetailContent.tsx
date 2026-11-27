@@ -143,7 +143,7 @@ export default function PaperDetailContent({ id, initialData }: { id: number; in
     <div className="max-w-[800px] mx-auto px-6 py-8">
       <button
         onClick={() => router.back()}
-        className="font-sans text-sm text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors mb-6"
+        className="block font-sans text-sm text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors mb-6"
       >
         &larr; Back
       </button>

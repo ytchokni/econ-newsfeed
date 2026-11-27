@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import PaperDetailContent from "./PaperDetailContent";
 import type { PublicationDetail } from "@/lib/types";
+import { formatName } from "@/lib/publication-utils";
 
 const API_BASE = process.env.API_INTERNAL_URL || "http://localhost:8000";
 
@@ -31,7 +32,7 @@ export async function generateMetadata({
   if (!paper) return {};
 
   const authorNames = paper.authors
-    .map((a) => `${a.first_name} ${a.last_name}`)
+    .map((a) => formatName(a.first_name, a.last_name))
     .join(", ");
   const description = paper.abstract
     ? paper.abstract.slice(0, 160)

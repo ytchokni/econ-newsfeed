@@ -89,8 +89,8 @@ export default function SettingsPage() {
             disabled={saving || !prefs || !digestAvailable}
             className={`relative w-11 h-6 rounded-full transition-colors ${
               prefs?.digest_enabled
-                ? "bg-[var(--accent)]"
-                : "bg-gray-300"
+                ? "bg-[var(--accent)] enabled:hover:bg-[var(--accent-hover)]"
+                : "bg-gray-300 enabled:hover:bg-gray-400"
             }`}
           >
             <span

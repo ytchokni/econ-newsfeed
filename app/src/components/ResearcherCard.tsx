@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { Researcher } from "@/lib/types";
 import FollowButton from "@/components/FollowButton";
+import { displayFirstName } from "@/lib/publication-utils";
 
 export default function ResearcherCard({
   researcher,
@@ -20,7 +21,7 @@ export default function ResearcherCard({
                 href={`/researchers/${researcher.id}`}
                 className="hover:text-[var(--accent)] transition-colors"
               >
-                {[researcher.last_name, researcher.first_name].filter(Boolean).join(", ")}
+                {[researcher.last_name, displayFirstName(researcher.first_name, researcher.last_name)].filter(Boolean).join(", ")}
               </Link>
             </h3>
             {affParts.length > 0 && (

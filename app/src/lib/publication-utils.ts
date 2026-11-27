@@ -53,10 +53,117 @@ export function chipForStatus(label: string): { text: string; bg: string; border
   return map[label] || { text: "var(--ink2)", bg: "transparent", border: "var(--line2)" };
 }
 
+/**
+ * Some scraped records store the surname inside first_name as well
+ * ("Markus Goldstein" + "Goldstein"). Drop the repeated surname for display.
+ */
+export function displayFirstName(firstName: string | null | undefined, lastName: string | null | undefined): string {
+  const first = (firstName ?? "").trim();
+  const last = (lastName ?? "").trim();
+  if (!first || !last) return first;
+  const suffix = ` ${last}`;
+  if (first.length > suffix.length && first.toLowerCase().endsWith(suffix.toLowerCase())) {
+    return first.slice(0, -suffix.length).trim();
+  }
+  return first;
+}
+
+export function formatName(firstName: string | null | undefined, lastName: string | null | undefined): string {
+  return [displayFirstName(firstName, lastName), (lastName ?? "").trim()].filter(Boolean).join(" ");
+}
+
+function normalizeName(value: string): string {
+  return value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z\s-]/g, "").trim();
+}
+
+function surnameKey(fullName: string): string {
+  const parts = normalizeName(fullName).split(/\s+/).filter(Boolean);
+  return parts[parts.length - 1] ?? "";
+}
+
+/** OpenAlex co-authors who are not already in the scraped author list. */
+export function extraCoauthors(
+  authors: { last_name: string }[],
+  coauthors: { display_name: string }[],
+): string[] {
+  const known = new Set(authors.map((a) => surnameKey(a.last_name)).filter(Boolean));
+  const seen = new Set<string>();
+  const extras: string[] = [];
+  for (const ca of coauthors) {
+    const key = surnameKey(ca.display_name);
+    if (!key || known.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    extras.push(ca.display_name);
+  }
+  return extras;
+}
+
+export interface CardLink {
+  url: string;
+  label: string;
+}
+
+const LINK_LABELS: Record<string, string> = {
+  pdf: "PDF",
+  ssrn: "SSRN",
+  nber: "NBER",
+  arxiv: "arXiv",
+  doi: "DOI",
+  journal: "Journal",
+  drive: "PDF",
+  dropbox: "PDF",
+  repository: "Repository",
+  other: "Link",
+};
+
+function urlKey(url: string): string {
+  try {
+    const u = new URL(url);
+    return `${u.hostname.replace(/^www\./, "")}${u.pathname.replace(/\/+$/, "")}${u.search}`.toLowerCase();
+  } catch {
+    return url.trim().toLowerCase();
+  }
+}
+
+/**
+ * One deduplicated list of outbound links for a paper: draft, DOI, then
+ * extracted links. Labels describe the source, numbered when repeated.
+ */
+export function buildPaperLinks(publication: {
+  draft_url: string | null;
+  draft_available: boolean;
+  doi: string | null;
+  links?: { url: string; link_type: string | null }[] | null;
+}): CardLink[] {
+  const raw: { url: string; label: string }[] = [];
+  if (publication.draft_available && publication.draft_url) {
+    raw.push({ url: publication.draft_url, label: "Draft" });
+  }
+  if (publication.doi) {
+    raw.push({ url: `https://doi.org/${publication.doi}`, label: "DOI" });
+  }
+  for (const link of publication.links ?? []) {
+    raw.push({ url: link.url, label: LINK_LABELS[link.link_type ?? "other"] ?? "Link" });
+  }
+
+  const seenUrls = new Set<string>();
+  const labelCounts = new Map<string, number>();
+  const result: CardLink[] = [];
+  for (const item of raw) {
+    const safe = safeHttpUrl(item.url);
+    if (!safe) continue;
+    const key = urlKey(safe);
+    if (seenUrls.has(key)) continue;
+    seenUrls.add(key);
+    const n = (labelCounts.get(item.label) ?? 0) + 1;
+    labelCounts.set(item.label, n);
+    result.push({ url: safe, label: n > 1 ? `${item.label} ${n}` : item.label });
+  }
+  return result;
+}
+
 export function formatAuthor(author: { id: number; first_name: string; last_name: string; affiliation?: string | null }) {
-  const name = author.first_name
-    ? `${author.first_name} ${author.last_name}`
-    : author.last_name;
+  const name = formatName(author.first_name, author.last_name) || author.last_name;
   return { display: name, affiliation: author.affiliation ?? null, id: author.id };
 }
 

@@ -7,7 +7,7 @@ export default function EmptyState({ message, onClear }: { message?: string; onC
       {onClear && (
         <button
           onClick={onClear}
-          className="mt-3.5 text-[13px] text-[var(--accent)] bg-transparent border-none cursor-pointer"
+          className="mt-3.5 text-[13px] text-[var(--accent)] bg-transparent border-none cursor-pointer hover:text-[var(--accent-hover)] hover:underline"
         >
           Clear filters
         </button>

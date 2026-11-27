@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import type { Publication } from "@/lib/types";
-import { statusPillConfig, chipForStatus, formatAuthor } from "@/lib/publication-utils";
+import { statusPillConfig, chipForStatus, formatAuthor, buildPaperLinks, extraCoauthors } from "@/lib/publication-utils";
 
 export default function PublicationCard({
   publication,
@@ -14,6 +14,8 @@ export default function PublicationCard({
 }) {
   const [abstractOpen, setAbstractOpen] = useState(false);
   const authors = publication.authors.map(formatAuthor);
+  const paperLinks = buildPaperLinks(publication);
+  const otherAuthors = extraCoauthors(publication.authors, publication.coauthors ?? []);
 
   const isStatusChange = publication.event_type === "status_change";
   const venueYear = [publication.venue, publication.year].filter(Boolean).join(", ");
@@ -37,7 +39,7 @@ export default function PublicationCard({
 
   return (
     <article className="py-[var(--rowpad)] border-b border-[var(--line)]">
-      {/* Title with inline links */}
+      {/* Title */}
       <h3 className="m-0 font-sans text-xl font-semibold leading-[1.32] tracking-[-0.005em] text-[var(--ink)] max-w-[62ch]">
         <Link
           href={`/papers/${publication.id}`}
@@ -45,28 +47,6 @@ export default function PublicationCard({
         >
           {publication.title}
         </Link>
-        {publication.draft_available && publication.draft_url && (
-          <a
-            href={publication.draft_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-base font-medium text-[var(--ink2)] ml-2.5 whitespace-nowrap hover:text-[var(--accent)] transition-colors"
-            onClick={(e) => e.stopPropagation()}
-          >
-            (Link)
-          </a>
-        )}
-        {publication.doi && (
-          <a
-            href={`https://doi.org/${publication.doi}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-base font-medium text-[var(--ink2)] ml-2.5 whitespace-nowrap hover:text-[var(--accent)] transition-colors"
-            onClick={(e) => e.stopPropagation()}
-          >
-            (DOI)
-          </a>
-        )}
       </h3>
 
       {/* Authors and venue */}
@@ -112,13 +92,18 @@ export default function PublicationCard({
           >
             {newLabel}
           </span>
-          {eventVenue && (
-            <>
-              <span>at</span>
-              <span className="italic text-[var(--ink2)] font-medium">{eventVenue}</span>
-            </>
+          {(eventVenue || publication.year) && (
+            <span>
+              {eventVenue && (
+                <>
+                  at{" "}
+                  <span className="italic text-[var(--ink2)] font-medium">{eventVenue}</span>
+                </>
+              )}
+              {eventVenue && publication.year && " "}
+              {publication.year && <span className="whitespace-nowrap">({publication.year})</span>}
+            </span>
           )}
-          {publication.year && <span>({publication.year})</span>}
         </p>
       )}
 
@@ -135,39 +120,47 @@ export default function PublicationCard({
         {publication.abstract && (
           <button
             onClick={() => setAbstractOpen((prev) => !prev)}
+            aria-expanded={abstractOpen}
             className="text-[11px] font-semibold tracking-[0.08em] uppercase text-[var(--ink2)] bg-transparent border-none cursor-pointer p-0 inline-flex items-center gap-[5px] hover:text-[var(--accent)] transition-colors"
           >
             <span>Abstract</span>
-            <span
-              className="inline-block text-[9px] transition-transform duration-200"
+            <svg
+              aria-hidden="true"
+              width="10"
+              height="10"
+              viewBox="0 0 10 10"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="transition-transform duration-200"
               style={{ transform: abstractOpen ? "rotate(180deg)" : "none" }}
             >
-              &#9662;
-            </span>
+              <path d="M2 3.5 5 6.5 8 3.5" />
+            </svg>
           </button>
         )}
-        {publication.links && publication.links.length > 0 &&
-          publication.links.map((link) => (
-            <a
-              key={link.url}
-              href={link.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-[11px] font-semibold tracking-[0.08em] uppercase text-[var(--ink2)] hover:text-[var(--accent)] transition-colors"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {link.link_type?.toUpperCase() || "LINK"}
-            </a>
-          ))
-        }
+        {paperLinks.map((link) => (
+          <a
+            key={link.url}
+            href={link.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[11px] font-semibold tracking-[0.08em] uppercase text-[var(--ink2)] hover:text-[var(--accent)] transition-colors"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {link.label}
+          </a>
+        ))}
         <span className="flex-1" />
       </div>
 
-      {/* OpenAlex co-authors */}
-      {publication.coauthors && publication.coauthors.length > 0 && (
+      {/* OpenAlex co-authors missing from the scraped author list */}
+      {otherAuthors.length > 0 && (
         <p className="mt-1.5 text-xs text-[var(--muted)]">
-          <span className="font-medium">All authors:</span>{" "}
-          {publication.coauthors.map((ca) => ca.display_name).join(", ")}
+          <span className="font-medium">Also by:</span>{" "}
+          {otherAuthors.join(", ")}
         </p>
       )}
 

@@ -89,12 +89,12 @@ describe("PublicationCard with null fields", () => {
 
   it("does not render DOI link when doi is null", () => {
     render(<PublicationCard publication={basePublication} />);
-    expect(screen.queryByText("(DOI)")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "DOI" })).not.toBeInTheDocument();
   });
 
   it("does not render draft link when draft_available is false", () => {
     render(<PublicationCard publication={basePublication} />);
-    expect(screen.queryByText("(Link)")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Draft" })).not.toBeInTheDocument();
   });
 
   it("does not render abstract toggle when abstract is null", () => {
@@ -104,7 +104,7 @@ describe("PublicationCard with null fields", () => {
 
   it("does not render coauthors section when coauthors is empty", () => {
     render(<PublicationCard publication={basePublication} />);
-    expect(screen.queryByText(/All authors:/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Also by:/)).not.toBeInTheDocument();
   });
 
   it("does not render link pills when links is empty", () => {

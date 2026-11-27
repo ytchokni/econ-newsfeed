@@ -88,24 +88,81 @@ describe("PublicationCard OpenAlex fields", () => {
 
   it("renders DOI link when doi is present", () => {
     render(<PublicationCard publication={pubWithDoi} />);
-    const doiLink = screen.getByText("(DOI)").closest("a");
+    const doiLink = screen.getByRole("link", { name: "DOI" });
     expect(doiLink).toHaveAttribute("href", "https://doi.org/10.1257/aer.20181234");
     expect(doiLink).toHaveAttribute("target", "_blank");
   });
 
   it("does not render DOI link when doi is null", () => {
     render(<PublicationCard publication={publication} />);
-    expect(screen.queryByText("(DOI)")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "DOI" })).not.toBeInTheDocument();
   });
 
-  it("renders OpenAlex co-authors", () => {
+  it("hides OpenAlex co-authors already in the author list", () => {
     render(<PublicationCard publication={pubWithDoi} />);
-    expect(screen.getByText(/All authors:/)).toBeInTheDocument();
-    expect(screen.getByText(/Max Steinhardt, Jane Doe/)).toBeInTheDocument();
+    expect(screen.queryByText(/Also by:/)).not.toBeInTheDocument();
+  });
+
+  it("lists only OpenAlex co-authors missing from the author list", () => {
+    render(
+      <PublicationCard
+        publication={{
+          ...pubWithDoi,
+          coauthors: [
+            ...pubWithDoi.coauthors,
+            { display_name: "Ana Müller", openalex_author_id: "A333" },
+          ],
+        }}
+      />
+    );
+    expect(screen.getByText(/Also by:/)).toBeInTheDocument();
+    expect(screen.getByText(/Ana Müller/)).toBeInTheDocument();
+    expect(screen.queryByText(/Jane Doe, /)).not.toBeInTheDocument();
   });
 
   it("does not render co-authors section when empty", () => {
     render(<PublicationCard publication={publication} />);
-    expect(screen.queryByText(/All authors:/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Also by:/)).not.toBeInTheDocument();
+  });
+});
+
+describe("PublicationCard links and names", () => {
+  it("puts draft, DOI and extracted links in one deduplicated row", () => {
+    render(
+      <PublicationCard
+        publication={{
+          ...publication,
+          draft_available: true,
+          draft_url: "https://example.com/draft.pdf",
+          doi: "10.1/abc",
+          links: [
+            { url: "https://doi.org/10.1/abc", link_type: "doi" },
+            { url: "https://drive.google.com/file/d/1", link_type: "drive" },
+            { url: "https://drive.google.com/file/d/2", link_type: "drive" },
+            { url: "https://www.nber.org/papers/w1", link_type: "nber" },
+          ],
+        }}
+      />
+    );
+    const labels = screen
+      .getAllByRole("link")
+      .filter((a) => a.getAttribute("target") === "_blank")
+      .map((a) => a.textContent);
+    expect(labels).toEqual(["Draft", "DOI", "PDF", "PDF 2", "NBER"]);
+    expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent(
+      /^Immigration and Wages: Evidence from Germany$/
+    );
+  });
+
+  it("drops a surname repeated inside the first name", () => {
+    render(
+      <PublicationCard
+        publication={{
+          ...publication,
+          authors: [{ id: 3, first_name: "Markus Goldstein", last_name: "Goldstein", affiliation: null }],
+        }}
+      />
+    );
+    expect(screen.getByRole("link", { name: "Markus Goldstein" })).toBeInTheDocument();
   });
 });

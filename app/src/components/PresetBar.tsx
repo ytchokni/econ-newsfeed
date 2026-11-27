@@ -23,8 +23,8 @@ export default function PresetBar({ presets, active, onChange }: PresetBarProps)
             onClick={() => onChange(isActive ? undefined : p.value)}
             className={`text-xs font-medium tracking-[0.01em] px-[13px] py-[7px] rounded-sm cursor-pointer border transition-colors ${
               isActive
-                ? "bg-[var(--ink)] text-white border-[var(--ink)]"
-                : "bg-transparent text-[var(--ink2)] border-[var(--line2)] hover:border-[var(--muted)]"
+                ? "bg-[var(--ink)] text-white border-[var(--ink)] hover:bg-[var(--ink2)] hover:border-[var(--ink2)]"
+                : "bg-transparent text-[var(--ink2)] border-[var(--line2)] hover:border-[var(--muted)] hover:bg-[var(--hover-bg)] hover:text-[var(--ink)]"
             }`}
           >
             {p.label}

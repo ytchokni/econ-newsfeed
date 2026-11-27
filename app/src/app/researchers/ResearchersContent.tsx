@@ -310,7 +310,7 @@ export default function ResearchersContent() {
             <button
               onClick={() => setPage((current) => Math.max(1, current - 1))}
               disabled={page <= 1 || isLoading}
-              className="px-5 py-2 text-sm border border-[var(--line2)] rounded-sm disabled:opacity-40"
+              className="px-5 py-2 text-sm border border-[var(--line2)] rounded-sm transition-colors enabled:hover:border-[var(--muted)] enabled:hover:bg-[var(--hover-bg)] disabled:opacity-40"
             >
               Previous
             </button>
@@ -318,7 +318,7 @@ export default function ResearchersContent() {
             <button
               onClick={() => setPage((current) => current + 1)}
               disabled={page >= data.pages || isLoading}
-              className="px-5 py-2 text-sm border border-[var(--line2)] rounded-sm disabled:opacity-40"
+              className="px-5 py-2 text-sm border border-[var(--line2)] rounded-sm transition-colors enabled:hover:border-[var(--muted)] enabled:hover:bg-[var(--hover-bg)] disabled:opacity-40"
             >
               Next
             </button>

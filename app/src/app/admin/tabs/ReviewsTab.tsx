@@ -206,7 +206,7 @@ export default function ReviewsTab() {
           <button
             onClick={() => setPage((p) => Math.max(0, p - 1))}
             disabled={page === 0}
-            className="px-3 py-1.5 text-sm rounded bg-[#1a1d27] border border-[#2a2d3a] text-zinc-400 disabled:opacity-30"
+            className="px-3 py-1.5 text-sm rounded bg-[#1a1d27] border border-[#2a2d3a] text-zinc-400 transition-colors enabled:hover:bg-[#232634] enabled:hover:text-zinc-200 disabled:opacity-30"
           >
             Previous
           </button>
@@ -216,7 +216,7 @@ export default function ReviewsTab() {
           <button
             onClick={() => setPage((p) => p + 1)}
             disabled={(page + 1) * PAGE_SIZE >= data.total}
-            className="px-3 py-1.5 text-sm rounded bg-[#1a1d27] border border-[#2a2d3a] text-zinc-400 disabled:opacity-30"
+            className="px-3 py-1.5 text-sm rounded bg-[#1a1d27] border border-[#2a2d3a] text-zinc-400 transition-colors enabled:hover:bg-[#232634] enabled:hover:text-zinc-200 disabled:opacity-30"
           >
             Next
           </button>
