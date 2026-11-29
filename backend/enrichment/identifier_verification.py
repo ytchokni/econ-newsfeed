@@ -11,8 +11,9 @@ shared daily OpenAlex budget) and classified:
 
 - verified: the work's title and an author match the paper.
 - cleared: clear evidence the work is another one: no shared author surname,
-  a book whose title is not the paper's, or a title that exactly matches a
-  different paper in the database. The DOI, OpenAlex ID, OpenAlex coauthors
+  a book whose title is not the paper's (a variant of the paper's title goes
+  to review when the book shares an author surname or lists no authors), or a
+  title that exactly matches a different paper in the database. The DOI, OpenAlex ID, OpenAlex coauthors
   and topics, an abstract copied from the work, and the matching
   paper_links.doi are removed; the paper becomes eligible for enrichment again.
 - review: anything else (OpenAlex often keeps a working-paper title).
@@ -87,13 +88,45 @@ def _romanisation_ambiguous(authors: list[dict], work_names: list[str]) -> bool:
     return False
 
 
+_FUNCTION_WORDS = {'and', 'for', 'of', 'the', 'in', 'on', 'a', 'an', 'to', 'with'}
+
+
+def _main_titles_variant(a: str, b: str) -> bool:
+    """Two main titles that differ only in function words, or in one word
+    replaced by an inflection or spelling variant (rule/rules, labor/labour)."""
+    from difflib import SequenceMatcher
+    wa, wb = a.split(), b.split()
+    content_replacements = 0
+    for op, i1, i2, j1, j2 in SequenceMatcher(None, wa, wb, autojunk=False).get_opcodes():
+        if op == 'equal':
+            continue
+        changed = wa[i1:i2] + wb[j1:j2]
+        if all(w in _FUNCTION_WORDS for w in changed):
+            continue
+        if op == 'replace' and i2 - i1 == 1 and j2 - j1 == 1:
+            x, y = wa[i1], wb[j1]
+            need = max(3, min(len(x), len(y)) - 2)
+            if len(x) >= need and len(y) >= need and x[:need] == y[:need]:
+                content_replacements += 1
+                continue
+        return False
+    return content_replacements <= 1
+
+
 def _book_title_variant(title: str | None, book_title: str | None) -> bool:
-    """The paper names the book itself: equal heads before ':'/',' or one a prefix."""
-    head = lambda t: normalize_title(re.split(r'[:,]', t or '', maxsplit=1)[0])
+    """The paper names the book itself: equal heads before ':'/',' or one a prefix,
+    or main titles (before ':') that differ only in function words or one
+    inflected/respelled word."""
+    clean = lambda t: normalize_title((t or '').replace('&', ' and '))
+    head = lambda t: clean(re.split(r'[:,]', t or '', maxsplit=1)[0])
     a, b = head(title), head(book_title)
+    if len(a.split()) >= 2 and len(b.split()) >= 2 and (a.startswith(b) or b.startswith(a)):
+        return True
+    main = lambda t: clean((t or '').split(':', 1)[0])
+    a, b = main(title), main(book_title)
     if len(a.split()) < 2 or len(b.split()) < 2:
         return False
-    return a.startswith(b) or b.startswith(a)
+    return a.startswith(b) or b.startswith(a) or _main_titles_variant(a, b)
 
 
 def _surname_overlap(authors: list[dict], work_names: list[str]) -> bool:
@@ -174,6 +207,12 @@ def classify(paper: dict, work: dict | None, authors: list[dict],
     if title_ok and _full_name_match(authors, work_names):
         return Verdict('verified', 'title_and_author_match')
     if not title_ok and (work.get('type') or '') in _BOOK_TYPES:
+        if not work_names:
+            # No authors to compare: a book named like the paper may be the
+            # author's own, so review it; an unrelated title is still cleared.
+            if _book_title_variant(paper.get('title'), work_title):
+                return Verdict('review', 'book_has_no_authors')
+            return Verdict('cleared', 'book_mismatch', clear_abstract=abstract_from_work)
         if _surname_overlap(authors, work_names) and _book_title_variant(paper.get('title'), work_title):
             # The author's own book or volume with a subtitle/volume number.
             return Verdict('review', 'book_title_variant')
