@@ -62,7 +62,7 @@ class TestClassify:
         verdict = classify(paper, book, [{"first_name": "Andre", "last_name": "Dorsman"}])
         assert verdict.reason == "book_mismatch" and verdict.verdict == "cleared"
 
-    def test_book_without_authors_is_review_not_clear(self):
+    def test_book_without_authors_and_variant_title_is_review(self):
         # Without listed authors an author's own book cannot be told from someone else's.
         book = work("W2245975867", "War, Peace, and Prosperity in the Name of God: The Ottoman Role "
                     "in Europe's Socioeconomic Evolution", [], doi="10.7208/chicago/9780226232287.001.0001",
@@ -70,6 +70,13 @@ class TestClassify:
         paper = {"id": 2880, "title": "War, Peace and Prosperity in the Name of God"}
         verdict = classify(paper, book, [{"first_name": "Murat", "last_name": "Iyigun"}])
         assert verdict.verdict == "review" and verdict.reason == "book_has_no_authors"
+
+    def test_book_without_authors_and_unrelated_title_is_cleared(self):
+        book = work("W2153688434", "Energy Technology and Valuation Issues", [], type_="book")
+        paper = {"id": 87182, "title": "The impact of environmental strengths and concerns on the "
+                                       "accounting performance of firms in the energy sector"}
+        verdict = classify(paper, book, [{"first_name": "Andre", "last_name": "Dorsman"}])
+        assert verdict.verdict == "cleared" and verdict.reason == "book_mismatch"
 
     def test_working_paper_title_with_shared_authors_goes_to_review(self):
         """OpenAlex often keeps the working-paper title: never clear on title alone."""
@@ -132,6 +139,27 @@ class TestReviewFixes:
                     "Standards and Taxation since the Late Nineteenth Century", ["Morten Jerven"], type_="book")
         paper = {"id": 65567, "title": "State Capacity across the Twentieth Century: Evidence from Taxation"}
         assert classify(paper, book, [{"first_name": "Morten", "last_name": "Jerven"}]).reason == "book_mismatch"
+
+    @pytest.mark.parametrize("ours, theirs", [
+        ("The Political Economy of Trade", "The Political Economy of Aid"),
+        ("Microeconomic Theory", "Macroeconomic Theory"),
+        ("Urban Economics", "Rural Economics"),
+        ("Health and Development", "Wealth and Development"),
+    ])
+    def test_book_one_content_word_apart_stays_cleared(self, ours, theirs):
+        book = work("W10", theirs, ["Jane Doe"], type_="book")
+        verdict = classify({"id": 10, "title": ours}, book, [{"first_name": "Jane", "last_name": "Doe"}])
+        assert verdict.verdict == "cleared" and verdict.reason == "book_mismatch"
+
+    @pytest.mark.parametrize("ours, theirs", [
+        ("Rules of the Game", "Rule of the Game"),
+        ("Financial Crisis in Europe", "Financial Crises in Europe"),
+        ("Labor Markets & Institutions", "Labour Markets and Institutions"),
+    ])
+    def test_book_inflection_or_spelling_variant_is_review(self, ours, theirs):
+        book = work("W11", theirs, ["Jane Doe"], type_="book")
+        verdict = classify({"id": 11, "title": ours}, book, [{"first_name": "Jane", "last_name": "Doe"}])
+        assert verdict.reason == "book_title_variant"
 
     def test_edited_volume_is_review(self):
         book = work("W9", "NBER Macroeconomics Annual, Volume 35", ["Martin Eichenbaum"], type_="edited-book")
