@@ -11,7 +11,7 @@ shared daily OpenAlex budget) and classified:
 
 - verified: the work's title and an author match the paper.
 - cleared: clear evidence the work is another one: no shared author surname,
-  a book whose title is not the paper's, or a title that exactly matches a
+  a book (with authors listed) whose title is not the paper's, or a title that exactly matches a
   different paper in the database. The DOI, OpenAlex ID, OpenAlex coauthors
   and topics, an abstract copied from the work, and the matching
   paper_links.doi are removed; the paper becomes eligible for enrichment again.
@@ -88,12 +88,17 @@ def _romanisation_ambiguous(authors: list[dict], work_names: list[str]) -> bool:
 
 
 def _book_title_variant(title: str | None, book_title: str | None) -> bool:
-    """The paper names the book itself: equal heads before ':'/',' or one a prefix."""
-    head = lambda t: normalize_title(re.split(r'[:,]', t or '', maxsplit=1)[0])
-    a, b = head(title), head(book_title)
-    if len(a.split()) < 2 or len(b.split()) < 2:
-        return False
-    return a.startswith(b) or b.startswith(a)
+    """The paper names the book itself: equal heads before ':'/',' or one a prefix,
+    or a main title (before ':') that differs only by a word or punctuation."""
+    from difflib import SequenceMatcher
+    for sep in (r'[:,]', r':'):
+        head = lambda t: normalize_title(re.split(sep, t or '', maxsplit=1)[0])
+        a, b = head(title), head(book_title)
+        if len(a.split()) < 2 or len(b.split()) < 2:
+            continue
+        if a.startswith(b) or b.startswith(a) or SequenceMatcher(None, a, b).ratio() >= 0.85:
+            return True
+    return False
 
 
 def _surname_overlap(authors: list[dict], work_names: list[str]) -> bool:
@@ -174,6 +179,10 @@ def classify(paper: dict, work: dict | None, authors: list[dict],
     if title_ok and _full_name_match(authors, work_names):
         return Verdict('verified', 'title_and_author_match')
     if not title_ok and (work.get('type') or '') in _BOOK_TYPES:
+        if not work_names:
+            # OpenAlex lists many books without authors, so an author's own book
+            # under a slightly different title cannot be told from someone else's.
+            return Verdict('review', 'book_has_no_authors')
         if _surname_overlap(authors, work_names) and _book_title_variant(paper.get('title'), work_title):
             # The author's own book or volume with a subtitle/volume number.
             return Verdict('review', 'book_title_variant')

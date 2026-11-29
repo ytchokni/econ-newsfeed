@@ -62,6 +62,15 @@ class TestClassify:
         verdict = classify(paper, book, [{"first_name": "Andre", "last_name": "Dorsman"}])
         assert verdict.reason == "book_mismatch" and verdict.verdict == "cleared"
 
+    def test_book_without_authors_is_review_not_clear(self):
+        # Without listed authors an author's own book cannot be told from someone else's.
+        book = work("W2245975867", "War, Peace, and Prosperity in the Name of God: The Ottoman Role "
+                    "in Europe's Socioeconomic Evolution", [], doi="10.7208/chicago/9780226232287.001.0001",
+                    type_="book")
+        paper = {"id": 2880, "title": "War, Peace and Prosperity in the Name of God"}
+        verdict = classify(paper, book, [{"first_name": "Murat", "last_name": "Iyigun"}])
+        assert verdict.verdict == "review" and verdict.reason == "book_has_no_authors"
+
     def test_working_paper_title_with_shared_authors_goes_to_review(self):
         """OpenAlex often keeps the working-paper title: never clear on title alone."""
         wp = work("W1", "Altruism, Insurance and Networks", ["Renaud Bourlès", "Yann Bramoullé"])
@@ -106,6 +115,23 @@ class TestReviewFixes:
         book = work("W8", "Capital in the Twenty-First Century: An Analysis", ["Thomas Piketty"], type_="book")
         paper = {"id": 10, "title": "Capital in the Twenty-First Century"}
         assert classify(paper, book, [{"first_name": "Thomas", "last_name": "Piketty"}]).reason == "book_title_variant"
+
+    def test_own_book_with_comma_or_one_word_changed_is_review(self):
+        # 2880 and 70666 were cleared in the first prod batch although each is the author's own book.
+        iyigun = work("W2245975867", "War, Peace, and Prosperity in the Name of God: The Ottoman Role "
+                      "in Europe's Socioeconomic Evolution", ["Murat F. Iyigun"], type_="book")
+        paper = {"id": 2880, "title": "War, Peace and Prosperity in the Name of God"}
+        assert classify(paper, iyigun, [{"first_name": "Murat", "last_name": "Iyigun"}]).reason == "book_title_variant"
+        rubin = work("W3198910013", "Data Science for Public Policy",
+                     ["Jeffrey C. Chen", "Edward A. Rubin", "Gary J. Cornwall"], type_="book")
+        paper = {"id": 70666, "title": "Data Science and Public Policy"}
+        assert classify(paper, rubin, [{"first_name": "Edward", "last_name": "Rubin"}]).reason == "book_title_variant"
+
+    def test_chapter_in_authors_edited_book_is_still_cleared(self):
+        book = work("W4206256428", "The Wealth and Poverty of African States: Economic Growth, Living "
+                    "Standards and Taxation since the Late Nineteenth Century", ["Morten Jerven"], type_="book")
+        paper = {"id": 65567, "title": "State Capacity across the Twentieth Century: Evidence from Taxation"}
+        assert classify(paper, book, [{"first_name": "Morten", "last_name": "Jerven"}]).reason == "book_mismatch"
 
     def test_edited_volume_is_review(self):
         book = work("W9", "NBER Macroeconomics Annual, Volume 35", ["Martin Eichenbaum"], type_="edited-book")
