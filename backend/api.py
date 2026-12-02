@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 
+from backend.database.connection import as_worker
 from backend.database import (
     connection_scope,
     create_tables,
@@ -63,7 +64,7 @@ from backend.database import (
     reject_discovery as db_reject_discovery,
     get_recent_discoveries as db_get_recent_discoveries,
 )
-from backend.auth import get_current_user, get_optional_user
+from backend.auth import get_current_user, optional_user_sync
 import backend.email_login as email_login
 import mysql.connector
 from backend import api_protection
@@ -805,7 +806,7 @@ async def get_me(user: dict = Depends(get_current_user)):
 
 
 @app.get("/api/users/following")
-async def get_following(user: dict = Depends(get_current_user)):
+def get_following(user: dict = Depends(get_current_user)):
     """List researcher IDs the current user follows."""
     with connection_scope():
         ids = Database.get_followed_researcher_ids(user["id"])
@@ -813,7 +814,7 @@ async def get_following(user: dict = Depends(get_current_user)):
 
 
 @app.post("/api/users/follow/{researcher_id}", status_code=204)
-async def follow_researcher(researcher_id: int, user: dict = Depends(get_current_user)):
+def follow_researcher(researcher_id: int, user: dict = Depends(get_current_user)):
     """Follow a researcher. Idempotent."""
     with connection_scope():
         if not Database.researcher_exists(researcher_id):
@@ -822,14 +823,14 @@ async def follow_researcher(researcher_id: int, user: dict = Depends(get_current
 
 
 @app.delete("/api/users/follow/{researcher_id}", status_code=204)
-async def unfollow_researcher(researcher_id: int, user: dict = Depends(get_current_user)):
+def unfollow_researcher(researcher_id: int, user: dict = Depends(get_current_user)):
     """Unfollow a researcher. Idempotent."""
     with connection_scope():
         Database.remove_follow(user["id"], researcher_id)
 
 
 @app.get("/api/users/notifications")
-async def get_notifications(user: dict = Depends(get_current_user)):
+def get_notifications(user: dict = Depends(get_current_user)):
     """Get the current user's notification preferences."""
     with connection_scope():
         prefs = Database.get_notification_prefs(user["id"])
@@ -840,7 +841,7 @@ async def get_notifications(user: dict = Depends(get_current_user)):
 
 
 @app.patch("/api/users/notifications")
-async def update_notifications(
+def update_notifications(
     body: NotificationPrefsUpdate,
     user: dict = Depends(get_current_user),
 ):
@@ -884,7 +885,7 @@ async def unsubscribe_landing(token: str = Query("", max_length=200)):
 
 @app.post("/api/users/unsubscribe")
 @limiter.limit("30/minute")
-async def unsubscribe(request: Request, token: str = Query(..., max_length=200)):
+def unsubscribe(request: Request, token: str = Query(..., max_length=200)):
     """RFC 8058 one-click unsubscribe; also used by the confirmation page.
 
     Mail clients POST ``List-Unsubscribe=One-Click`` as a form body to the
@@ -901,7 +902,7 @@ async def unsubscribe(request: Request, token: str = Query(..., max_length=200))
 
 @app.post("/api/users/resubscribe")
 @limiter.limit("30/minute")
-async def resubscribe(request: Request, token: str = Query(..., max_length=200)):
+def resubscribe(request: Request, token: str = Query(..., max_length=200)):
     """Undo an unsubscribe from the confirmation page, using the same token."""
     user_id = _digest_token_user(token)
     if not scheduler.DIGEST_ENABLED:
@@ -1001,7 +1002,7 @@ def verify_email_login_code(request: Request, body: EmailCodeVerifyBody):
 
 @app.get("/api/publications", response_model=PaginatedPublications)
 @limiter.shared_limit(data_limit, scope="data", exempt_when=is_internal)
-async def list_publications(
+def list_publications(
     request: Request,
     response: Response,
     page: int = Query(1, ge=1),
@@ -1037,7 +1038,7 @@ async def list_publications(
 
     followed_ids = None
     if preset == "following":
-        opt_user = await get_optional_user(request)
+        opt_user = optional_user_sync(request)
         if opt_user:
             with connection_scope():
                 followed_ids = get_followed_researcher_ids(opt_user["id"])
@@ -1625,7 +1626,7 @@ async def trigger_scrape(request: Request):
     # advisory lock).  Do NOT create one here — that produces an orphan
     # "running" row that never gets updated.
     t = threading.Thread(
-        target=run_scrape_job, daemon=False, name="manual-scrape"
+        target=as_worker(run_scrape_job), daemon=False, name="manual-scrape"
     )
     t.start()
 

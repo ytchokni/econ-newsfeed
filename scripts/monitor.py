@@ -450,9 +450,18 @@ def plan_issue_action(failing: list[str], open_issue: dict | None,
 
     ask_claude  new failure: open the issue and ask Claude to fix it (no email)
     open        new failure and Claude cannot be asked: alert the owner now
+    reask       owner already alerted, and checks that passed before fail
+                now: ask Claude about them in the open issue (escalates like
+                a new issue)
+    alert_new   the same, when Claude cannot be asked: alert the owner now
     escalate    still failing a day after asking Claude: alert the owner
-    update      owner already alerted and the failing set changed
+    update      owner already alerted and checks only recovered: quiet note
     close       everything passes again
+
+    A new failure must never be only a quiet note on an issue that is open for
+    something else: from 28 Nov 2026 the API's pool exhaustion and a stopped
+    extraction worker were added that way to an issue open since 26 Nov for
+    snapshot_guard_trigger, and nobody was told for five days.
     """
     if not failing:
         return "close" if open_issue else "none"
@@ -462,7 +471,15 @@ def plan_issue_action(failing: list[str], open_issue: dict | None,
     if state.get("stage") == "claude":
         waited = hours_since(state.get("asked_at"), now)
         return "escalate" if waited >= ESCALATE_AFTER_HOURS else "none"
+    if new_failures(failing, state):
+        return "reask" if can_ask_claude else "alert_new"
     return "none" if set(state.get("failing", [])) == set(failing) else "update"
+
+
+def new_failures(failing: list[str], state: dict) -> list[str]:
+    """Failing checks the open issue did not list yet."""
+    known = set(state.get("failing", []))
+    return [name for name in failing if name not in known]
 
 
 def issue_title(failing: list[str]) -> str:
@@ -537,6 +554,7 @@ def report(paths: list[str], dry_run: bool) -> int:
     title = issue_title(failing)
     alerted_body = issue_body(results, now, run_url, "alerted")
     names = ", ".join(failing)
+    newly = ", ".join(new_failures(failing, read_state(open_issue.get("body", "")))) if open_issue else ""
 
     if action == "open":
         gh("issue", "create", "--title", title, "--label", ALERT_LABEL,
@@ -561,6 +579,25 @@ def report(paths: list[str], dry_run: bool) -> int:
             gh("issue", "comment", number, "--body",
                f"{mention(notify)}Still failing at {now:%Y-%m-%d %H:%M} UTC after Claude was "
                f"asked to fix it: the fix did not work or has not been merged. Failing: {names}")
+        elif action == "reask":
+            gh("issue", "edit", number, "--title", title, "--body",
+               issue_body(results, now, run_url, "claude", asked_at=now.isoformat()))
+            try:
+                gh("issue", "comment", number, "--body",
+                   f"{CLAUDE_REQUEST}\n\nNewly failing at {now:%Y-%m-%d %H:%M} UTC: {newly}",
+                   token=ask_token)
+            except RuntimeError as e:
+                print(f"could not ask Claude: {e}")
+                gh("issue", "edit", number, "--body", alerted_body)
+                gh("issue", "comment", number, "--body",
+                   f"{mention(notify)}New failing checks at {now:%Y-%m-%d %H:%M} UTC: {newly} "
+                   f"(Claude could not be asked: the MONITOR_GH_TOKEN secret was rejected). "
+                   f"Failing: {names}")
+        elif action == "alert_new":
+            gh("issue", "edit", number, "--title", title, "--body", alerted_body)
+            gh("issue", "comment", number, "--body",
+               f"{mention(notify)}New failing checks at {now:%Y-%m-%d %H:%M} UTC: {newly}. "
+               f"Failing: {names}")
         elif action == "update":
             gh("issue", "edit", number, "--title", title, "--body", alerted_body)
             gh("issue", "comment", number, "--body",

@@ -3,6 +3,7 @@ import logging
 import os
 
 from fastapi import Depends, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 from jose import JWTError, jwt
 
 from backend.database import Database, connection_scope
@@ -42,8 +43,15 @@ async def get_current_user(request: Request) -> dict:
     """FastAPI dependency: require a valid JWT and return the user record.
 
     On first valid JWT, lazily creates the user row in MySQL.
-    Raises 401 if no token or invalid token.
+    Raises 401 if no token or invalid token. The database work runs in the
+    thread pool: on the event loop, a wait for a pooled connection froze
+    every request.
     """
+    return await run_in_threadpool(current_user_sync, request)
+
+
+def current_user_sync(request: Request) -> dict:
+    """get_current_user for sync code (thread pool)."""
     token = _extract_token(request)
     if not token:
         raise HTTPException(status_code=401, detail="Not authenticated")
@@ -86,6 +94,11 @@ async def get_optional_user(request: Request) -> dict | None:
     Never raises 401 — used for endpoints that behave differently when
     authenticated but don't require it.
     """
+    return await run_in_threadpool(optional_user_sync, request)
+
+
+def optional_user_sync(request: Request) -> dict | None:
+    """get_optional_user for sync code (thread pool)."""
     token = _extract_token(request)
     if not token:
         return None

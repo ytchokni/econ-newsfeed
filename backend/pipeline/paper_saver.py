@@ -14,6 +14,7 @@ from backend.database import (
     normalize_title,
 )
 from backend.database.researchers import (
+    DisambiguationNeeded, allow_disambiguation_in_transaction, answer_disambiguation,
     disambiguation_prefetch, is_abbreviation_of, is_compatible_name, merge_researchers,
     prefetch_disambiguation, refresh_has_top5_for,
 )
@@ -30,6 +31,27 @@ from datetime import datetime, timezone
 import logging
 
 _author_id_cache: dict[tuple[str, str], int] = {}
+# Rounds of "roll back, ask the model outside the transaction, save the rest"
+# per page; a page needing more saves its remaining papers without asking.
+_MAX_DISAMBIGUATION_ROUNDS = 10
+
+
+def _forget_cached(keys: list[tuple[str, str]]) -> None:
+    """Drop names cached by a rolled-back transaction: a researcher it
+    inserted does not exist, and a cached id would point nowhere."""
+    for key in keys:
+        _author_id_cache.pop(key, None)
+
+
+class _SaveInterrupted(Exception):
+    """A paper's transaction stopped for a model answer: papers before `index`
+    are saved (`results`), the connection has been returned."""
+
+    def __init__(self, results: list, index: int, need: DisambiguationNeeded):
+        super().__init__(str(need))
+        self.results = results
+        self.index = index
+        self.need = need
 
 
 _merged_into: dict[int, int] = {}
@@ -345,15 +367,39 @@ class PaperSaver:
                     except Exception as e:  # the in-transaction path still works
                         logging.warning("Disambiguation prefetch failed for %s %s: %s",
                                         first_name, last_name, e)
-            return PaperSaver._save_publications(url, publications, is_seed)
+            results: list[SaveResult] = []
+            start = 0
+            for _ in range(_MAX_DISAMBIGUATION_ROUNDS):
+                try:
+                    results += PaperSaver._save_publications(url, publications[start:], is_seed)
+                    break
+                except _SaveInterrupted as stop:
+                    # The transaction is rolled back and the connection is
+                    # back in the pool: ask now, then save from that paper on.
+                    results += stop.results
+                    start += stop.index
+                    answer_disambiguation(stop.need)
+            else:
+                logging.warning("Too many disambiguation rounds for %s; saving the rest without asking", url)
+                results += PaperSaver._save_publications(url, publications[start:], is_seed,
+                                                         ask_in_transaction=True)
+        PaperSaver._refresh_has_top5(url, results)
+        return results
 
     @staticmethod
     def _save_publications(
         url: str,
         publications: list[dict],
         is_seed: bool = False,
+        ask_in_transaction: bool = False,
     ) -> list[SaveResult]:
+        """Save papers, one transaction each.
+
+        Raises _SaveInterrupted when a paper needs a disambiguation answer that
+        was not prefetched (unless ask_in_transaction, the last resort).
+        """
         results = []
+        interrupted: _SaveInterrupted | None = None
         with get_connection() as conn:
             lookup = conn.cursor(buffered=True)
             try:
@@ -363,8 +409,9 @@ class PaperSaver:
             if ownership_problem:
                 logging.info("Not crediting page owner(s) %s with papers from %s: %s",
                              [o['id'] for o in owners], url, ownership_problem)
-            for pub in publications:
+            for index, pub in enumerate(publications):
                 cursor = None
+                cached_here: list[tuple[str, str]] = []
                 try:
                     title = clean_title(pub['title'].strip()) if pub['title'] else ''
                     pub = guard_text_fields(
@@ -500,8 +547,13 @@ class PaperSaver:
                             if cache_key in _author_id_cache:
                                 author_id = _author_id_cache[cache_key]
                             else:
-                                author_id = get_researcher_id(first_name, last_name, conn=conn)
+                                if ask_in_transaction:
+                                    with allow_disambiguation_in_transaction():
+                                        author_id = get_researcher_id(first_name, last_name, conn=conn)
+                                else:
+                                    author_id = get_researcher_id(first_name, last_name, conn=conn)
                                 _author_id_cache[cache_key] = author_id
+                                cached_here.append(cache_key)
 
                         if author_id is not None:
                             resolved_by_last.setdefault(last_key, []).append((author_id, first_name))
@@ -549,18 +601,30 @@ class PaperSaver:
                     ))
                     logging.info(f"Publication saved successfully: {pub['title']}")
 
+                except DisambiguationNeeded as need:
+                    conn.rollback()
+                    _forget_cached(cached_here)
+                    interrupted = _SaveInterrupted(results, index, need)
+                    break
                 except Exception as e:
                     logging.error(
                         "Error saving publication '%s': %s: %s",
                         pub.get('title', '<unknown>'), type(e).__name__, e,
                     )
                     conn.rollback()
+                    # Researchers this transaction created are gone again.
+                    _forget_cached(cached_here)
                 finally:
                     if cursor:
                         cursor.close()
 
+        if interrupted is not None:
+            raise interrupted
         logging.info(f"{len(publications)} publications processed for {url}")
+        return results
 
+    @staticmethod
+    def _refresh_has_top5(url: str, results: list[SaveResult]) -> None:
         if results:
             try:
                 owner_rows = fetch_all(
@@ -577,8 +641,6 @@ class PaperSaver:
                 refresh_has_top5_for(row['id'] for row in [*owner_rows, *author_rows])
             except Exception as e:
                 logging.warning("Failed to refresh has_top5_pub for %s: %s", url, e)
-
-        return results
 
     @staticmethod
     def apply_title_rename(paper_id: int, old_title: str, new_title: str,

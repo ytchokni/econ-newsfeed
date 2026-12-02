@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import mysql.connector
 import mysql.connector.errors
+from apscheduler.executors.pool import ThreadPoolExecutor
 from apscheduler.schedulers.background import BackgroundScheduler
 
 from backend.database import (
@@ -17,6 +18,7 @@ from backend.database import (
     update_draft_url_status,
 )
 from backend.config import db_config
+from backend.database.connection import as_worker, current_pool_kind, mark_worker_thread, set_pool_kind
 from backend.database.researchers import record_extraction_failure
 from backend.researcher import Researcher
 from backend.pipeline.html_fetcher import HTMLFetcher
@@ -46,6 +48,7 @@ _keepalive_thread = None
 
 def _acquire_db_lock() -> "mysql.connector.connection.MySQLConnection | None":
     """Try to acquire a MySQL advisory lock. Returns the connection if acquired, None otherwise."""
+    conn = None
     try:
         conn = mysql.connector.connect(**db_config)
         cursor = conn.cursor()
@@ -59,11 +62,13 @@ def _acquire_db_lock() -> "mysql.connector.connection.MySQLConnection | None":
         return None
     except Exception as e:
         logger.error(f"Failed to acquire DB advisory lock: {e}")
+        _close_lock_connection(conn)
         return None
 
 
 def _reacquire_lock(name: str, lock_name: str) -> "mysql.connector.connection.MySQLConnection | None":
     """Create a new connection and re-acquire an advisory lock after the old connection died."""
+    conn = None
     try:
         conn = mysql.connector.connect(**db_config)
         cursor = conn.cursor()
@@ -79,6 +84,7 @@ def _reacquire_lock(name: str, lock_name: str) -> "mysql.connector.connection.My
         return None
     except Exception as e:
         logger.error("Failed to re-acquire %s advisory lock: %s", name, e)
+        _close_lock_connection(conn)
         return None
 
 
@@ -168,17 +174,19 @@ def _release_db_lock(conn: "mysql.connector.connection.MySQLConnection") -> None
 
 def is_scrape_running() -> bool:
     """Return True if another worker currently holds the scrape advisory lock."""
+    conn = None
     try:
         conn = mysql.connector.connect(**db_config)
         cursor = conn.cursor()
         cursor.execute("SELECT IS_USED_LOCK(%s)", (_LOCK_NAME,))
         result = cursor.fetchone()
         cursor.close()
-        conn.close()
         return result is not None and result[0] is not None
     except Exception as e:
         logger.error(f"Failed to check DB advisory lock: {e}")
         return False
+    finally:
+        _close_lock_connection(conn)
 
 SCRAPE_INTERVAL_HOURS = int(os.environ.get('SCRAPE_INTERVAL_HOURS', '24'))
 SCRAPE_ON_STARTUP = os.environ.get('SCRAPE_ON_STARTUP', 'false').lower() == 'true'
@@ -623,7 +631,10 @@ def _fetch_pass(urls: list[dict], log_id: int, state: _PassState,
     def should_stop() -> bool:
         return stop_event.is_set() or time.time() > deadline or state.lock_lost
 
+    pool_kind = current_pool_kind()
+
     def worker() -> None:
+        set_pool_kind(pool_kind)
         try:
             while not should_stop():
                 row = lanes.take()
@@ -918,7 +929,7 @@ def start_enrichment_worker() -> None:
 
     _enrichment_stop_event.clear()
     _enrichment_thread = threading.Thread(
-        target=_enrichment_worker_loop,
+        target=as_worker(_enrichment_worker_loop),
         name="enrichment-worker",
         daemon=True,
     )
@@ -937,12 +948,13 @@ def stop_enrichment_worker() -> None:
     logger.info("Enrichment worker thread stopped")
 
 
-def _persist_extraction_failure(row: dict) -> None:
+def _persist_extraction_failure(row: dict, immediate: bool = False) -> None:
     """Record a page failure in the database so the poison-pill guard
     survives restarts (deploys restart the worker often). The in-memory
-    counters in _extraction_worker_loop still pace retries within a process."""
+    counters in _extraction_worker_loop still pace retries within a process.
+    immediate: the attempt ran out of time; the page cools down at once."""
     try:
-        state = record_extraction_failure(row['id'], row.get('content_hash'))
+        state = record_extraction_failure(row['id'], row.get('content_hash'), immediate=immediate)
     except Exception as e:
         logger.error("Could not persist extraction failure for url_id=%s: %s: %s",
                      row['id'], type(e).__name__, e)
@@ -1053,10 +1065,13 @@ def _extraction_worker_loop(claims: "_ExtractionClaims | None" = None) -> None:
                 # an outage (5xx/connection) or an unexpected error (outcome
                 # None, e.g. a database blip) must not park every page it
                 # touches for hours. They still count in memory below.
+                timed_out = outcome is not None and outcome.timed_out
                 if outcome is not None and not outcome.provider_error:
-                    _persist_extraction_failure(row)
+                    _persist_extraction_failure(row, immediate=timed_out)
                 url_failures[url_id] = url_failures.get(url_id, 0) + 1
-                if url_failures[url_id] >= _EXTRACTION_MAX_URL_FAILURES:
+                # An attempt that ran out of time held this loop for up to the
+                # page budget: don't spend two more on it before cooling down.
+                if timed_out or url_failures[url_id] >= _EXTRACTION_MAX_URL_FAILURES:
                     retry_at[url_id] = time.monotonic() + _EXTRACTION_URL_COOLDOWN_SECONDS
                     failed_hashes[url_id] = row.get('content_hash')
                     logger.warning("Extraction worker: cooling down url_id=%s (%s) after %d failures for %ds",
@@ -1091,7 +1106,7 @@ def start_extraction_worker() -> None:
     _extraction_threads = []
     for n in range(_EXTRACTION_CONCURRENCY):
         thread = threading.Thread(
-            target=_extraction_worker_loop,
+            target=as_worker(_extraction_worker_loop),
             args=(claims,),
             name="extraction-worker" if n == 0 else f"extraction-worker-{n + 1}",
             daemon=True,
@@ -1132,6 +1147,7 @@ def start_scheduler() -> None:
     # Acquire a non-blocking advisory lock so only one worker runs the scheduler.
     # The lock is held for the lifetime of the connection; if the worker dies,
     # the connection drops and another worker can acquire it.
+    conn = None
     try:
         conn = mysql.connector.connect(**db_config)
         cursor = conn.cursor()
@@ -1147,6 +1163,8 @@ def start_scheduler() -> None:
             _scheduler_lock_conn = conn  # keep connection alive to hold the lock
     except Exception as e:
         logger.warning("Could not acquire scheduler lock: %s — skipping scheduler", e)
+        if _scheduler_lock_conn is not conn:
+            _close_lock_connection(conn)
         return
 
     _cleanup_stale_scrape_logs()
@@ -1156,7 +1174,11 @@ def start_scheduler() -> None:
     signal.signal(signal.SIGINT, _handle_sigterm)
 
     _scrape_stop_event.clear()
-    _scheduler = BackgroundScheduler()
+    # Scheduler jobs are background work: their connections come from the
+    # worker pool, so a stuck job cannot starve the API's request handlers.
+    _scheduler = BackgroundScheduler(executors={
+        'default': ThreadPoolExecutor(10, pool_kwargs={'initializer': mark_worker_thread}),
+    })
     if SCRAPE_IN_API:
         _scheduler.add_job(
             run_scrape_job,
@@ -1198,7 +1220,7 @@ def start_scheduler() -> None:
         # Resumes a pass the last restart interrupted, or starts one if due;
         # a restart no longer begins a new full pass.
         logger.info("SCRAPE_ON_STARTUP is true, resuming or starting a due scrape in background")
-        threading.Thread(target=_run_scrape_if_due, name="startup-scrape").start()
+        threading.Thread(target=as_worker(_run_scrape_if_due), name="startup-scrape").start()
 
     if ENRICHMENT_WORKER_ENABLED:
         start_enrichment_worker()

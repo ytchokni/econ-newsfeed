@@ -1,6 +1,8 @@
 """Cleanup of the candidates the first Searlo apply (#299) overwrote or keyed like the miner's."""
 import gzip
 import json
+import shutil
+import subprocess
 from datetime import timedelta
 
 import pytest
@@ -59,6 +61,8 @@ def write_dump(path, rows, gz=False):
     if gz:
         with gzip.open(path, "wt", encoding="utf-8") as f:
             f.write(text)
+    elif str(path).endswith(".zst"):   # as backup.sh writes it
+        subprocess.run(["zstd", "-q", "-12", "--long=27", "-o", str(path)], input=text.encode(), check=True)
     else:
         path.write_text(text, encoding="utf-8")
     return path
@@ -86,6 +90,42 @@ def test_read_candidates_from_dump_stops_at_the_table_end(tmp_path, gz):
     original = json.loads(rows[50]["evidence"])
     assert original["anchor"] == 'Alice\'s "co-author"' and rows[50]["status"] == "pending"
     assert rows[50]["attempts"] == 1 and rows[50]["reason"] is None
+
+
+needs_zstd = pytest.mark.skipif(shutil.which("zstd") is None, reason="zstd CLI not installed")
+
+
+@needs_zstd
+def test_read_candidates_from_a_zstd_dump(tmp_path):
+    path = write_dump(tmp_path / "d.sql.zst", [dump_row(50), dump_row(51), dump_row(52)])
+    rows = searlo_cleanup.read_candidates_from_dump(path, {50, 52, 999})
+    assert sorted(rows) == [50, 52] and json.loads(rows[50]["evidence"])["anchor"] == 'Alice\'s "co-author"'
+
+
+@needs_zstd
+def test_a_zstd_dump_read_past_the_table_end_stops_the_decoder(tmp_path):
+    # Far more output after the table than a pipe holds: the reader stops early and must not hang.
+    path = write_dump(tmp_path / "d.sql.zst", [dump_row(50)])
+    big = tmp_path / "big.sql.zst"
+    with open(big, "wb") as out:
+        out.write(path.read_bytes())
+        out.write(subprocess.run(["zstd", "-q", "-c"], input=b"-- filler\n" * 2_000_000,
+                                 capture_output=True, check=True).stdout)
+    assert sorted(searlo_cleanup.read_candidates_from_dump(big, {50})) == [50]
+
+
+@needs_zstd
+def test_a_corrupt_zstd_dump_raises(tmp_path):
+    path = tmp_path / "d.sql.zst"
+    path.write_bytes(write_dump(tmp_path / "ok.sql.zst", [dump_row(50)]).read_bytes()[:-8])
+    with pytest.raises(RuntimeError, match="zstd failed"):
+        searlo_cleanup.read_candidates_from_dump(path, {50})
+
+
+def test_a_zstd_dump_without_the_cli_says_how_to_proceed(tmp_path, monkeypatch):
+    monkeypatch.setattr(searlo_cleanup.shutil, "which", lambda name: None)
+    with pytest.raises(RuntimeError, match="zstd -dc --long=27"):
+        searlo_cleanup.read_candidates_from_dump(tmp_path / "d.sql.zst", {50})
 
 
 def test_dry_run_writes_nothing_and_counts_each_step(db, tmp_path):

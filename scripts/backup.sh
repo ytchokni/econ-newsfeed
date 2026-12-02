@@ -3,7 +3,8 @@ set -euo pipefail
 umask 077  # dumps hold the whole database
 
 # Daily MySQL backup for econ-newsfeed
-# Cron: 0 3 * * * /opt/econ-newsfeed/scripts/backup.sh >> /backups/backup.log 2>&1
+# Cron: 0 3 * * * KEEP_BACKUPS=1 /opt/econ-newsfeed/scripts/backup.sh >> /backups/backup.log 2>&1
+# (production keeps only the newest dump; the default of 3 is for manual runs)
 #
 # The log MUST live somewhere the ubuntu user can write (/backups, not
 # /var/log) — a failing redirect kills the cron job before this script
