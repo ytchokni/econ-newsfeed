@@ -101,6 +101,9 @@ def _open_zstd(path: str):
     The reader stops at the table's end, so the decoder usually has more to send
     when we leave: it is killed then.  If the output was read to its end, the
     decoder's exit status decides (a corrupt or truncated frame raises).
+    zstd checks a frame's checksum only at the frame's end, and backup.sh
+    writes one frame, so an early stop does not verify the dump.  That is fine:
+    backup.sh decompresses and verifies every dump in full before keeping it.
     """
     if shutil.which("zstd") is None:
         raise RuntimeError(f"{path}: reading a .zst dump needs the zstd CLI (apt install zstd / brew install zstd); "

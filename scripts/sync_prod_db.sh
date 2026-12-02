@@ -120,16 +120,20 @@ echo "=== Importing $(basename "$DUMP") ==="
 # Put back whatever compose set (mem_limit, 1536m today) instead of a hard-coded size.
 ORIG_MEMORY=$(docker inspect -f '{{.HostConfig.Memory}}' "$DB_CONTAINER")
 ORIG_SWAP=$(docker inspect -f '{{.HostConfig.MemorySwap}}' "$DB_CONTAINER")
-docker update --memory "$IMPORT_MEMORY" --memory-swap "$IMPORT_MEMORY" "$DB_CONTAINER" >/dev/null
 restore_memory() {
     if [ "$ORIG_MEMORY" = 0 ]; then return; fi  # no limit to put back
     local swap="$ORIG_SWAP"; [ "$swap" = 0 ] && swap="$ORIG_MEMORY"
-    docker update --memory "$ORIG_MEMORY" --memory-swap "$swap" "$DB_CONTAINER" >/dev/null 2>&1 || true
+    # Lowering the limit can be refused after a large import (usage above it).
+    if ! docker update --memory "$ORIG_MEMORY" --memory-swap "$swap" "$DB_CONTAINER" >/dev/null; then
+        echo "WARNING: could not restore the db container's memory limit. Run by hand:" >&2
+        echo "  docker update --memory $ORIG_MEMORY --memory-swap $swap $DB_CONTAINER" >&2
+    fi
 }
-trap restore_memory EXIT
+trap restore_memory EXIT  # set before the bump, so no exit path leaves it raised
+docker update --memory "$IMPORT_MEMORY" --memory-swap "$IMPORT_MEMORY" "$DB_CONTAINER" >/dev/null
 decompress "$DUMP" | docker exec -i "$DB_CONTAINER" mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$DB_NAME"
-restore_memory
 trap - EXIT
+restore_memory
 echo "Import complete."
 
 # ── 5. Apply migrations from this checkout ──────────────────────────────────
