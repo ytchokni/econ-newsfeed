@@ -7,6 +7,9 @@ Dry run by default; prints how many rows each step would change.
       python scripts/cleanup_searlo_candidates.py --dump /backups/econ_newsfeed_20261127_030002.sql.gz \
       --apply --backup /backups/searlo-cleanup.jsonl
     ... --undo /backups/searlo-cleanup.jsonl [--apply]
+
+A .sql.zst dump is streamed through the zstd CLI. The api image has none, so for a
+run in the container decompress on the host first (zstd -dc --long=27 F > F.sql).
 """
 import argparse
 import json
@@ -20,7 +23,7 @@ from backend.discovery import searlo_cleanup  # noqa: E402
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--dump", help="mysqldump (.sql or .sql.gz) taken before the Searlo apply")
+    p.add_argument("--dump", help="mysqldump (.sql, .sql.gz or .sql.zst) taken before the Searlo apply")
     p.add_argument("--steps", default="restore,rekey", help="comma list of: restore, rekey")
     p.add_argument("--apply", action="store_true", help="write (requires --backup); default is a dry run")
     p.add_argument("--backup", help="JSONL file that records every replaced row")
