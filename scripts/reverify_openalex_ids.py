@@ -19,12 +19,24 @@ dry run, --apply and reruns after a deploy pay once; --purge-cache when done.
     poetry run python scripts/reverify_openalex_ids.py --paper-ids 135479,56037 --apply
     poetry run python scripts/reverify_openalex_ids.py --undo --reason book_mismatch           # dry run
     poetry run python scripts/reverify_openalex_ids.py --undo --paper-ids 87182 --apply
+    poetry run python scripts/reverify_openalex_ids.py --reclassify-cleared   # dry run, cached works only
+    poetry run python scripts/reverify_openalex_ids.py --reclassify-cleared --apply
     poetry run python scripts/reverify_openalex_ids.py --purge-cache
+
+--reclassify-cleared re-runs today's rules on earlier book_mismatch and
+no_author_overlap clears against the cached works (no OpenAlex requests) and,
+with --apply, restores the ones no longer cleared as review/"<new reason> (was
+<old reason>)", logging each line to /backups/reverify-reclassify-<time>.log
+(it refuses to apply without /backups or --log FILE). In production:
+
+    docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm --user root \
+        -v /backups:/backups api python scripts/reverify_openalex_ids.py --reclassify-cleared --apply
 """
 import argparse
 import collections
 import csv
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -99,6 +111,64 @@ def _undo(args):
         print(f"  Would restore {len(candidates)} cleared identifiers (add --apply)")
 
 
+def _reclassify_log_path(args):
+    """--log, or with --apply a timestamped file under /backups.
+
+    --apply refuses to run without a writable log location: in the api
+    container /backups exists only when mounted (-v /backups:/backups).
+    """
+    if args.log:
+        return Path(args.log)
+    if not args.apply:
+        return None
+    backups = Path("/backups")
+    if not (backups.is_dir() and os.access(backups, os.W_OK)):
+        raise SystemExit("--reclassify-cleared --apply needs a log: mount /backups "
+                         "(docker compose run -v /backups:/backups ...) or pass --log FILE")
+    from datetime import datetime, timezone
+    return backups / f"reverify-reclassify-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.log"
+
+
+def _reclassify_cleared(args):
+    log_path = _reclassify_log_path(args)
+    log = open(log_path, "a", encoding="utf-8") if log_path else None
+
+    def out(line):
+        print(line)
+        if log:
+            log.write(line + "\n")
+            log.flush()
+
+    try:
+        papers = iv.get_cleared_for_reclassification()
+        works = iv.load_cached_works([p["openalex_id"] for p in papers])
+        uncached = [p for p in papers if p["openalex_id"] not in works]
+        outcomes = collections.Counter()
+        for paper, work, verdict in iv.plan_batch([p for p in papers if p["openalex_id"] in works], works):
+            if verdict.verdict == "cleared":
+                outcomes["still cleared"] += 1
+                continue
+            reason = f"{verdict.reason} (was {paper['cleared_reason']})"[:64]
+            line = (f"  {paper['cleared_reason']:18} -> {verdict.verdict}/{verdict.reason:36} [{paper['id']}] "
+                    f"{paper['title'][:60]!r}  ->  {paper['openalex_id']} "
+                    f"{str(work['title'] if work else None)[:60]!r}")
+            if args.apply:
+                result = iv.undo_clear(paper["id"], paper["openalex_id"], reason=reason)
+                outcomes[result] += 1
+                line += f"  [{result}]"
+            else:
+                outcomes[f"would restore ({verdict.reason})"] += 1
+            out(line)
+        if uncached:
+            outcomes["not in work cache (skipped)"] = len(uncached)
+        out(f"  {len(papers)} clears re-checked: {dict(outcomes)}")
+        if log_path:
+            print(f"  Log written to {log_path}")
+    finally:
+        if log:
+            log.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--apply", action="store_true", help="Record decisions and clear wrong IDs (default: dry run)")
@@ -113,6 +183,10 @@ def main():
     parser.add_argument("--refused-groups", action="store_true",
                         help="Check the papers in shared-ID groups that #251's merge refuses")
     parser.add_argument("--status", action="store_true", help="Show recorded decisions and what is left")
+    parser.add_argument("--reclassify-cleared", action="store_true",
+                        help="Re-check earlier book_mismatch/no_author_overlap clears against cached works")
+    parser.add_argument("--log", help="With --reclassify-cleared: also write the output here "
+                                      "(default with --apply: /backups/reverify-reclassify-<UTC time>.log)")
     args = parser.parse_args()
 
     if args.status:
@@ -123,6 +197,9 @@ def main():
         return
     if args.undo:
         _undo(args)
+        return
+    if args.reclassify_cleared:
+        _reclassify_cleared(args)
         return
 
     if args.paper_ids:
