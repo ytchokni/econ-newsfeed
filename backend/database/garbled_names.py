@@ -109,9 +109,14 @@ def _known(token: str) -> int:
     return sum(1 for c in token if c != WILDCARD)
 
 
+# A lost letter is an accented one: a vowel, or a consonant that usually
+# carries an accent (ç č ć, ğ, ñ ň ń, ş š ś, ž ż ź, ł ľ, ř, ď đ, ť).
+_LOST_LETTERS = "aeiouycgnszlrdt"
+
+
 def _pattern(token: str) -> re.Pattern:
-    """A wildcard stands for one letter or for none (M&uller is M\\"uller)."""
-    return re.compile("".join("[a-z]?" if c == WILDCARD else re.escape(c) for c in token))
+    """A wildcard stands for one accented letter or for none (M&uller is M\\"uller)."""
+    return re.compile("".join(f"[{_LOST_LETTERS}]?" if c == WILDCARD else re.escape(c) for c in token))
 
 
 def token_matches(garbled: str, clean: str) -> bool:

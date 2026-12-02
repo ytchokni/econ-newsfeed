@@ -60,9 +60,19 @@ def test_garbled_names_match_their_clean_twin(garbled, clean, kind):
     ("Zoran Ivković", "Zoran Ivkovich"),
     ("Mich&le Tertilt", "Mich&le Tertilt"),   # the "clean" side must itself be clean
     ("Karsten M&uller", "Karsten Muhler"),
+    ("Ma&k Smith", "Mahk Smith"),             # 'h' is never an accented letter
 ])
 def test_garbled_matcher_rejects_different_names(garbled, clean):
     assert _match(garbled, clean) is None
+
+
+@pytest.mark.parametrize("garbled, clean", [
+    ("Battal Do&an", "Battal Dogan"),   # clean twin stored without the accent
+    ("J. Da±vila", "Julio Davila"),     # the symbol stood for no letter
+    ("Yener Altunba±", "Yener Altunbas"),
+])
+def test_wildcard_still_matches_unaccented_twins(garbled, clean):
+    assert "wildcard" in (_match(garbled, clean) or set())
 
 
 def test_bo_li_and_bo_lu_never_match_in_either_direction():
@@ -154,17 +164,17 @@ URLS = {3: ["https://sites.google.com/view/rbourles/home"],
 WEIGHTS = {1: (2, 30), 2: (0, 1), 3: (0, 5), 4: (1, 2), 15: (0, 1), 16: (1, 9)}
 
 
-def _routes(monkeypatch):
+def _routes(monkeypatch, people=PEOPLE, papers=PAPERS):
     def fetch_all(sql, params=None):
         if "SELECT id, first_name, last_name, openalex_author_id FROM researchers" in sql:
-            return PEOPLE
+            return people
         if "SELECT researcher_id, publication_id FROM authorship" in sql:
-            return [{"researcher_id": r, "publication_id": p} for r in params for p in PAPERS.get(r, ())]
+            return [{"researcher_id": r, "publication_id": p} for r in params for p in papers.get(r, ())]
         if "SELECT researcher_id, url FROM researcher_urls" in sql:
             return [{"researcher_id": r, "url": u} for r in params for u in URLS.get(r, ())]
         if "AS n_urls" in sql:
-            people = {p["id"]: p for p in PEOPLE}
-            return [{**people[r], "n_urls": WEIGHTS.get(r, (0, 0))[0], "n_follows": 0,
+            by_id = {p["id"]: p for p in people}
+            return [{**by_id[r], "n_urls": WEIGHTS.get(r, (0, 0))[0], "n_follows": 0,
                      "n_pubs": WEIGHTS.get(r, (0, 0))[1]} for r in params]
         raise AssertionError(f"unexpected query: {sql[:120]}")
     monkeypatch.setattr(repair, "fetch_all", fetch_all)
@@ -179,7 +189,8 @@ def test_step_merges_only_with_evidence_and_lists_the_rest(monkeypatch, dry_run)
     assert plan[1]["evidence"] == {"2": ["shared_papers=1"]}
     # The corrupted record survives (it tracks the URL) but takes the clean name.
     assert plan[4]["name"] == "Renaud Bourlès" and plan[4]["merge"] == [{"id": 3, "name": "Renaud Bourlès"}]
-    assert plan[4]["evidence"] == {"4": ["shared_site=sites.google.com/view/rbourles"]}
+    # Evidence is listed under the merged record, here the clean one.
+    assert plan[4]["evidence"] == {"3": ["shared_site=sites.google.com/view/rbourles"]}
     assert plan[16]["evidence"] == {"15": ["same_openalex_id"]}
     assert counts["records_merged"] == 3 and counts["applied"] == 0
     review = repair.REPORT
@@ -188,6 +199,30 @@ def test_step_merges_only_with_evidence_and_lists_the_rest(monkeypatch, dry_run)
     assert [e["garbled"]["id"] for e in review["merge_garbled_name_twins_review_given_name_dropped_letter"]] == [13]
     merged = {d["id"] for m in plan.values() for d in m["merge"]} | set(plan)
     assert not merged & {5, 6}  # Bo Li / Bo Lu share a paper but never match by name
+
+
+MULLERS = [
+    _person(21, "Max", "Müller"),
+    _person(22, "Gernot", "Müller"),
+    _person(23, "M.", 'M"ller'),
+]
+
+
+def test_initials_with_only_some_papers_shared_go_to_review(monkeypatch, dry_run):
+    """'M. M"ller' sits on paper 50 with Max and Gernot Müller, plus paper 51
+    Max is not on: one shared paper does not make the initial Max."""
+    _routes(monkeypatch, MULLERS, {21: {50}, 22: {50}, 23: {50, 51}})
+    counts = repair.merge_garbled_name_twins()
+    assert counts["records_merged"] == 0
+    held = repair.REPORT["merge_garbled_name_twins_review_initials_some_papers_shared"]
+    assert [(e["garbled"]["id"], e["clean"]["id"]) for e in held] == [(23, 21)]
+
+
+def test_initials_merge_when_all_their_papers_are_shared(monkeypatch, dry_run):
+    _routes(monkeypatch, MULLERS, {21: {50, 51, 52}, 22: {50}, 23: {50, 51}})
+    counts = repair.merge_garbled_name_twins()
+    assert counts["records_merged"] == 1
+    assert repair.REPORT["merge_garbled_name_twins"][0]["merge"] == [{"id": 23, "name": 'M. M"ller'}]
 
 
 def test_step_apply_merges_with_backup_and_renames_survivor(monkeypatch, dry_run):

@@ -961,8 +961,11 @@ def _garbled_candidates(rows: list[dict]) -> list[tuple[dict, dict, set[str]]]:
     return out
 
 
-def _evidence(pairs: list[tuple[dict, dict, set[str]]]) -> dict[tuple[int, int], list[str]]:
-    """Independent evidence that two records are one person, per (garbled, clean) id pair."""
+def _evidence(pairs: list[tuple[dict, dict, set[str]]]
+              ) -> tuple[dict[tuple[int, int], list[str]], set[tuple[int, int]]]:
+    """Independent evidence that two records are one person, per (garbled, clean)
+    id pair, and the pairs where the garbled record also has papers the clean
+    one lacks."""
     ids = sorted({r["id"] for g, c, _ in pairs for r in (g, c)})
     papers: dict[int, set[int]] = collections.defaultdict(set)
     urls: dict[int, set[str]] = collections.defaultdict(set)
@@ -978,12 +981,14 @@ def _evidence(pairs: list[tuple[dict, dict, set[str]]]) -> dict[tuple[int, int],
             site = site_key(u["url"])
             if site:
                 sites[u["researcher_id"]].add(site)
-    out = {}
+    out, partial = {}, set()
     for g, c, _ in pairs:
         ev = []
         shared = papers[g["id"]] & papers[c["id"]]
         if shared:
             ev.append(f"shared_papers={len(shared)}")
+        if papers[g["id"]] - papers[c["id"]]:
+            partial.add((g["id"], c["id"]))
         if urls[g["id"]] & urls[c["id"]]:
             ev.append("shared_url")
         elif sites[g["id"]] & sites[c["id"]]:
@@ -991,7 +996,14 @@ def _evidence(pairs: list[tuple[dict, dict, set[str]]]) -> dict[tuple[int, int],
         if g.get("openalex_author_id") and g["openalex_author_id"] == c.get("openalex_author_id"):
             ev.append("same_openalex_id")
         out[(g["id"], c["id"])] = ev
-    return out
+    return out, partial
+
+
+def _initials_only(r: dict) -> bool:
+    """Given names are initials only ("M.", "J.-M."): one shared paper says less."""
+    from backend.database.garbled_names import mask
+    given = split_name(mask(r["first_name"]), mask(r["last_name"]))[0]
+    return bool(given) and all(len(t) == 1 for t in given)
 
 
 def merge_garbled_name_twins() -> dict:
@@ -1001,14 +1013,16 @@ def merge_garbled_name_twins() -> dict:
     spelling, but only with independent evidence: a shared paper, a shared URL
     or personal site, or the same OpenAlex author ID. A name match alone, a
     corrupted record matching several clean ones, a given name that is only a
-    lost letter ("‰. Fize") and a lost letter in a given name (André/Andrés
-    are different names) are listed for review."""
+    lost letter ("‰. Fize"), a lost letter in a given name (André/Andrés are
+    different names), and initials whose only evidence is some of their papers
+    ("M. M\"ller" on a paper that also has Gernot Müller is not Max Müller)
+    are listed for review."""
     rows = fetch_all("SELECT id, first_name, last_name, openalex_author_id FROM researchers")
     pairs = _garbled_candidates(rows)
     # A record that is itself the corrupted side of a pair is not a clean twin.
     garbled_ids = {g["id"] for g, _, _ in pairs}
     pairs = [(g, c, k) for g, c, k in pairs if c["id"] not in garbled_ids]
-    evidence = _evidence(pairs)
+    evidence, partial = _evidence(pairs)
     by_garbled: dict[int, list[tuple[dict, dict, set[str]]]] = collections.defaultdict(list)
     for p in pairs:
         by_garbled[p[0]["id"]].append(p)
@@ -1030,6 +1044,9 @@ def merge_garbled_name_twins() -> dict:
                 review["given_name_lost"].append(entry(g, c, kinds))
             elif "dropped_letter" in kinds and _dropped_in_given(g, c):
                 review["given_name_dropped_letter"].append(entry(g, c, kinds))
+            elif (_initials_only(g) and (g["id"], c["id"]) in partial
+                  and all(e.startswith("shared_papers=") for e in evidence[(g["id"], c["id"])])):
+                review["initials_some_papers_shared"].append(entry(g, c, kinds))
             else:
                 accepted[c["id"]].append((g, kinds, evidence[(g["id"], c["id"])]))
 
@@ -1041,23 +1058,28 @@ def merge_garbled_name_twins() -> dict:
         if not clean or not members:
             continue
         ranked = sorted([clean, *members], key=canonical_order)
-        plan.append((ranked[0], ranked[1:], clean, gs))
+        # Evidence per merged record: a garbled record's own pair, or for the
+        # clean record (when a garbled one survives) the survivor's pair.
+        info = {g["id"]: (sorted(k), ev) for g, k, ev in gs}
+        per_dup = {d["id"]: info.get(d["id"], info.get(ranked[0]["id"])) for d in ranked[1:]}
+        plan.append((ranked[0], ranked[1:], clean, per_dup))
 
     for reason, items in review.items():
         for item in items[:SAMPLES]:
             log.info("  review (%s): %s %r ~ %s %r %s %s", reason, item["garbled"]["id"], item["garbled"]["name"],
                      item["clean"]["id"], item["clean"]["name"], item["kinds"], item["evidence"])
         REPORT[f"merge_garbled_name_twins_review_{reason}"].extend(items)
-    for keep, dups, clean, gs in plan[:SAMPLES]:
+    for keep, dups, clean, per_dup in plan[:SAMPLES]:
         log.info("  keep %s %r as %r <- %s", keep["id"], _name(keep), _name(clean),
-                 "; ".join(f"{g['id']} {_name(g)!r} {sorted(k)} {ev}" for g, k, ev in gs))
+                 "; ".join(f"{d['id']} {_name(d)!r} {per_dup[d['id']][0]} {per_dup[d['id']][1]}" for d in dups))
 
     applied = 0
-    for keep, dups, clean, gs in plan:
+    for keep, dups, clean, per_dup in plan:
         REPORT["merge_garbled_name_twins"].append(
             {"keep": keep["id"], "name": _name(clean),
              "merge": [{"id": d["id"], "name": _name(d)} for d in dups],
-             "evidence": {str(g["id"]): ev for g, _, ev in gs}, "kinds": {str(g["id"]): sorted(k) for g, k, _ in gs}})
+             "evidence": {str(i): ev for i, (_, ev) in per_dup.items()},
+             "kinds": {str(i): k for i, (k, _) in per_dup.items()}})
         if not APPLY:
             continue
 
