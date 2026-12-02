@@ -336,9 +336,8 @@ def prefetch_disambiguation(first_name: str, last_name: str) -> None:
     last_name, _ = fix_encoding(last_name)
     first_name = normalize_name_case(first_name)
     last_name = normalize_name_case(last_name)
-    if fetch_one("SELECT id FROM researchers WHERE first_name = %s AND last_name = %s ORDER BY id LIMIT 1",
-                 (first_name, last_name)):
-        return
+    if exact_name_match(fetch_one(_EXACT_NAME_SQL, (first_name, last_name)), first_name, last_name):
+        return  # tier 1 resolves it
     candidates = fetch_all("SELECT id, first_name, last_name FROM researchers WHERE last_name = %s",
                            (last_name,))
     if not candidates:
@@ -351,6 +350,33 @@ def prefetch_disambiguation(first_name: str, last_name: str) -> None:
     key = _disambiguation_key(first_name, last_name, candidates)
     if key not in answers:
         answers[key] = _ask_disambiguation(first_name, last_name, candidates)
+
+
+# One row however many records share the name, so nothing is ever left
+# unread on the connection; HAVING drops the all-NULL row when none match.
+_EXACT_NAME_SQL = """SELECT MIN(id) AS id, COUNT(*) AS n, GROUP_CONCAT(id ORDER BY id) AS ids
+                     FROM researchers WHERE first_name = %s AND last_name = %s
+                     HAVING COUNT(*) > 0"""
+_duplicate_names_logged: set[tuple[str, str]] = set()
+
+
+def exact_name_match(row: dict | None, first_name: str, last_name: str) -> int | None:
+    """The researcher id for an exact-name lookup (_EXACT_NAME_SQL): the oldest record.
+
+    Duplicate exact names are real (263 groups in production, Dec 2026: one
+    person split into two records, or two people). The oldest record is
+    used, as before by accident of row order, and each name is logged once
+    so scripts/repair_researcher_identity.py can merge the split ones.
+    Reading only the first row of a several-row result on an unbuffered
+    cursor lost a pooled connection each time (2 Dec 2026 outage).
+    """
+    if not row or row.get('id') is None:
+        return None
+    if int(row.get('n') or 1) > 1 and (first_name, last_name) not in _duplicate_names_logged:
+        _duplicate_names_logged.add((first_name, last_name))
+        logging.info("Several researchers named %s %s (ids %s); using id %s",
+                     first_name, last_name, row.get('ids'), row['id'])
+    return row['id']
 
 
 class DisambiguationNeeded(Exception):
@@ -517,13 +543,10 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
             return lid
         return execute_query(query, params)
 
-    # 1. Exact match
-    result = _fetch_one(
-        "SELECT id FROM researchers WHERE first_name = %s AND last_name = %s ORDER BY id LIMIT 1",
-        (first_name, last_name),
-    )
-    if result:
-        return result['id']
+    # 1. Exact match (several records can share a name: see exact_name_match)
+    exact = exact_name_match(_fetch_one(_EXACT_NAME_SQL, (first_name, last_name)), first_name, last_name)
+    if exact is not None:
+        return exact
 
     # Existing IDs can be contaminated by old surname-only backfills. Never
     # treat an ID as stronger evidence than a conflicting person's name.
