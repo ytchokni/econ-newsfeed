@@ -20,15 +20,15 @@ set -euo pipefail
 #      the compose mem_limit — see CLAUDE.md gotchas)
 #   5. Apply schema migrations from the current checkout (create_tables)
 #
-# Overrides: LIGHTSAIL_HOST, LIGHTSAIL_KEY, PYTHON_BIN (e.g. a venv python
+# Overrides: PROD_HOST, PROD_SSH_KEY (default: the Hetzner host), PYTHON_BIN (e.g. a venv python
 # when poetry is not set up in this checkout).
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 cd "$PROJECT_DIR"
 
-LIGHTSAIL_HOST="${LIGHTSAIL_HOST:-ubuntu@18.195.185.188}"
-LIGHTSAIL_KEY="${LIGHTSAIL_KEY:-$HOME/.ssh/LightsailDefaultKey-eu-central-1.pem}"
+PROD_HOST="${PROD_HOST:-root@167.233.132.217}"
+PROD_SSH_KEY="${PROD_SSH_KEY:-$HOME/.ssh/hetzner}"
 PYTHON_BIN="${PYTHON_BIN:-poetry run python}"
 # Pin the compose project so the same containers/volume are targeted no
 # matter which checkout (main repo or worktree) this script runs from.
@@ -48,8 +48,8 @@ fi
 
 # ── 1. Download latest backup (before touching anything local) ──────────────
 mkdir -p "$WORK_DIR"
-echo "=== Finding latest prod backup on $LIGHTSAIL_HOST ==="
-LATEST=$(ssh -i "$LIGHTSAIL_KEY" -o ConnectTimeout=15 "$LIGHTSAIL_HOST" \
+echo "=== Finding latest prod backup on $PROD_HOST ==="
+LATEST=$(ssh -i "$PROD_SSH_KEY" -o ConnectTimeout=15 "$PROD_HOST" \
     'ls -t /backups/econ_newsfeed_*.sql.zst /backups/econ_newsfeed_*.sql.gz 2>/dev/null | head -1')
 if [ -z "$LATEST" ]; then
     echo "ERROR: no backups found in /backups on the server" >&2
@@ -68,7 +68,7 @@ esac
 if [ -f "$DUMP" ]; then
     echo "Already downloaded: $DUMP"
 else
-    scp -i "$LIGHTSAIL_KEY" "$LIGHTSAIL_HOST:$LATEST" "$DUMP.partial"
+    scp -i "$PROD_SSH_KEY" "$PROD_HOST:$LATEST" "$DUMP.partial"
     mv "$DUMP.partial" "$DUMP"
 fi
 # Decompressing all of it checks the gzip/zstd checksums. A file that passes
