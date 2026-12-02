@@ -11,6 +11,7 @@ import unicodedata
 from contextlib import contextmanager
 
 from backend.database.connection import execute_query, fetch_one, fetch_all, get_connection
+from backend.database.garbled_names import repair_text
 from backend.database.identity import merge_researcher_into, same_person, strip_repeated_surname
 from backend.database.llm import log_llm_usage
 from backend.database.extraction_queue import prioritise
@@ -332,8 +333,8 @@ def prefetch_disambiguation(first_name: str, last_name: str) -> None:
     answers = getattr(_prefetch_local, "answers", None)
     if answers is None or is_bad_researcher_name(first_name, last_name):
         return
-    first_name, _ = fix_encoding(first_name)
-    last_name, _ = fix_encoding(last_name)
+    first_name = repair_text(fix_encoding(first_name)[0])
+    last_name = repair_text(fix_encoding(last_name)[0])
     first_name = normalize_name_case(first_name)
     last_name = normalize_name_case(last_name)
     if fetch_one("SELECT id FROM researchers WHERE first_name = %s AND last_name = %s",
@@ -436,9 +437,11 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
         )
         return None
 
-    # Fix any mojibake in name/affiliation fields
-    first_name, _ = fix_encoding(first_name)
-    last_name, _ = fix_encoding(last_name)
+    # Fix any mojibake in name/affiliation fields; also HTML entities the
+    # model copied ("J&aacutecome") and UTF-8 read as Latin-1 ("Ã…smund")
+    # that ftfy leaves alone in short strings.
+    first_name = repair_text(fix_encoding(first_name)[0])
+    last_name = repair_text(fix_encoding(last_name)[0])
     if position:
         position, _ = fix_encoding(position)
     if affiliation:

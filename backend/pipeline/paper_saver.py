@@ -17,6 +17,7 @@ from backend.database.researchers import (
     disambiguation_prefetch, is_abbreviation_of, is_compatible_name, merge_researchers,
     prefetch_disambiguation, refresh_has_top5_for,
 )
+from backend.database.garbled_names import garbled_match
 from backend.database.identity import (
     SHARED_PAGE, match_score, on_merge, page_ownership_problem, same_person, strip_repeated_surname,
 )
@@ -271,6 +272,14 @@ def _page_owners(cursor, url: str) -> tuple[list[dict], str | None]:
     return owners, page_ownership_problem(owners, text, raw, url, page_type)
 
 
+def _garbled_owner(owner: dict, first: str, last: str) -> bool:
+    """A byline that is the owner's name with a corrupted letter ("Battal
+    Do&an" on battaldogan.com, "Jaanika Merik\"ll"). The page is the evidence,
+    as for strong matching; a given name lost entirely ("‰. Fize") is not enough."""
+    kinds = garbled_match(first, last, owner['first_name'], owner['last_name'])
+    return bool(kinds) and "unknown_token" not in kinds
+
+
 def _owner_byline_index(owners: list[dict], authors: list[tuple[str, str]]) -> dict[int, int]:
     """Map byline positions to the page owner they name ({index: owner_id}).
 
@@ -284,7 +293,8 @@ def _owner_byline_index(owners: list[dict], authors: list[tuple[str, str]]) -> d
         for idx, (first, last) in enumerate(authors):
             if idx in routed or not first:
                 continue
-            if not same_person(owner['first_name'], owner['last_name'], first, last, strong=True):
+            if not (same_person(owner['first_name'], owner['last_name'], first, last, strong=True)
+                    or _garbled_owner(owner, first, last)):
                 continue
             score = match_score(owner['first_name'], owner['last_name'], first, last)
             if best is None or score > best[0]:
