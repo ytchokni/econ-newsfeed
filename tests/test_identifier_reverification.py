@@ -253,6 +253,38 @@ class TestTitleVariants:
         book = _book("Filière foret-bois et atténuation du changement climatique", ["Bertrand Schmitt"])
         assert classify(paper, book, authors).reason == "book_mismatch"
 
+    @pytest.mark.parametrize("ours, theirs", [
+        # Short words one letter apart are different words (review of #310).
+        ("Trade Shocks", "Track Shocks"),
+        ("Price Dispersion", "Pride Dispersion"),
+        ("Risk Sharing", "Rise Sharing"),
+        ("Trade Policy", "Trade Politics"),
+        ("Firm Exit and Risk", "Fire Exit and Rise"),
+        ("Content Analysis", "Context Analysis"),
+    ])
+    def test_short_word_typos_are_not_variants(self, ours, theirs):
+        assert not iv._title_variant(ours, theirs)
+        verdict = classify({"id": 22, "title": ours}, _book(theirs, ["Jane Doe"]), self.DOE)
+        assert verdict == Verdict("cleared", "book_mismatch")
+        verdict = classify({"id": 22, "title": ours}, work("W23", theirs, ["Wei Zhang"]), self.DOE)
+        assert verdict == Verdict("cleared", "no_author_overlap")
+
+    @pytest.mark.parametrize("x, y, expected", [
+        ("development", "developmen", True),   # typo: one letter dropped, long word
+        ("crisis", "crises", True),
+        ("analysis", "analyses", True),
+        ("markets", "market", True),          # inflection
+        ("policies", "policy", True),
+        ("labour", "labor", True),             # spelling
+        ("health", "wealth", False),           # one letter swapped: real words
+        ("content", "context", False),
+        ("microeconomic", "macroeconomic", False),
+        ("trade", "track", False),
+        ("policy", "politics", False),
+    ])
+    def test_word_variant(self, x, y, expected):
+        assert iv._word_variant(x, y) is expected
+
     def test_garbled_variant_needs_non_ascii_on_both_sides(self):
         assert iv._garbled_variant("forât", "forêt")
         assert not iv._garbled_variant("forat", "foret")
@@ -330,6 +362,18 @@ class TestTitleVariants:
     def test_no_author_overlap_clears_that_were_right_stay_cleared(self, pid, ours, theirs, type_):
         w = work("W21", theirs, ["Wei Zhang"], type_=type_)
         verdict = classify({"id": pid, "title": ours}, w, [{"first_name": "Jane", "last_name": "Doe"}])
+        assert verdict == Verdict("cleared", "no_author_overlap")
+
+    @pytest.mark.parametrize("ours, theirs, type_", [
+        # Generic thesis titles by someone else are other works, typo-level match or not.
+        ("Essays in Labor Economics", "Essays on Labor Economics", "dissertation"),
+        ("Three Essays in Development Economics", "Three Essays on Development Economics", "dissertation"),
+        ("Essays in Labor Economics", "Essays in Labor Economics: Evidence from Brazil", "dissertation"),
+        ("Three Essays in Development Economics", "Three Essays in Development Economic", "article"),
+    ])
+    def test_generic_thesis_titles_without_shared_author_stay_cleared(self, ours, theirs, type_):
+        w = work("W24", theirs, ["Wei Zhang"], type_=type_)
+        verdict = classify({"id": 23, "title": ours}, w, [{"first_name": "Jane", "last_name": "Doe"}])
         assert verdict == Verdict("cleared", "no_author_overlap")
 
     def test_369052_dissertation_main_title_is_review(self):
@@ -535,7 +579,7 @@ class TestWorkCache:
 class TestReclassifyCleared:
     """--reclassify-cleared restores earlier clears today's rules send to review."""
 
-    def test_restores_only_clears_now_sent_to_review(self, capsys):
+    def test_restores_only_clears_now_sent_to_review(self, capsys, tmp_path):
         from scripts import reverify_openalex_ids as script
 
         papers = [
@@ -556,18 +600,30 @@ class TestReclassifyCleared:
         }
         authors = {127606: [{"first_name": "Jean-Paul", "last_name": "Faguet"}],
                    87182: [{"first_name": "Andre", "last_name": "Dorsman"}]}
-        args = MagicMock(apply=True)
+        args = MagicMock(apply=True, log=None)
         with patch.object(iv, "get_cleared_for_reclassification", return_value=papers), \
              patch.object(iv, "load_cached_works", return_value=works), \
              patch.object(iv, "_authors_for", side_effect=lambda ids: {i: authors.get(i, []) for i in ids}), \
              patch.object(iv, "_title_owners", return_value={}), \
              patch.object(iv, "undo_clear", return_value="restored") as undo, \
-             patch.object(iv, "fetch_works") as fetch:
+             patch.object(iv, "fetch_works") as fetch, \
+             patch.object(script, "_reclassify_log_path", return_value=tmp_path / "reclassify.log"):
             script._reclassify_cleared(args)
-        undo.assert_called_once_with(127606, "W4220701339", reason="book_title_variant")
+        undo.assert_called_once_with(127606, "W4220701339", reason="book_title_variant (was book_mismatch)")
+        logged = (tmp_path / "reclassify.log").read_text()
+        assert "book_mismatch" in logged and "[127606]" in logged and "[restored]" in logged
         fetch.assert_not_called()
         out = capsys.readouterr().out
         assert "'still cleared': 1" in out and "'not in work cache (skipped)': 1" in out
+
+    def test_log_defaults_to_backups_only_with_apply(self, tmp_path):
+        from scripts import reverify_openalex_ids as script
+
+        assert script._reclassify_log_path(MagicMock(apply=False, log=None)) is None
+        assert script._reclassify_log_path(MagicMock(apply=False, log=str(tmp_path / "x.log"))) == tmp_path / "x.log"
+        with patch.object(script.Path, "is_dir", return_value=True):
+            path = script._reclassify_log_path(MagicMock(apply=True, log=None))
+        assert str(path).startswith("/backups/reverify-reclassify-")
 
     def test_undo_clear_records_the_new_reason(self):
         with patch.object(iv, "get_connection") as get_conn:

@@ -127,15 +127,39 @@ def _garbled_variant(x: str, y: str) -> bool:
     return bool(diffs) and all(not c.isascii() and not d.isascii() for c, d in diffs)
 
 
-def _word_variant(x: str, y: str) -> bool:
-    """One word replaced by an inflection or spelling variant of itself
-    (rule/rules, labor/labour, decentralized/decentralised, forât/forêt).
-    Shared prefix of max(3, shorter length - 2) catches inflections and typos;
-    content swaps (Trade/Aid, Micro/Macroeconomic, Health/Wealth) differ early."""
-    if _same_spelling(x, y) or _garbled_variant(x, y):
+_INFLECTIONS = ('s', 'es', 'ed', 'ing', 'al')
+
+
+def _inflected(x: str, y: str) -> bool:
+    """One word is the other plus an inflection suffix (rule/rules,
+    market/markets), -ies/-y (policies/policy) or -is/-es (crisis/crises)."""
+    short, long_ = sorted((x, y), key=len)
+    if long_.endswith('ies') and short == long_[:-3] + 'y':
         return True
-    need = max(3, min(len(x), len(y)) - 2)
-    return len(x) >= need and len(y) >= need and x[:need] == y[:need]
+    if len(x) == len(y) >= 5 and {x[-2:], y[-2:]} == {'is', 'es'} and x[:-2] == y[:-2]:
+        return True  # crisis/crises, analysis/analyses
+    return len(short) >= 3 and any(long_ == short + suffix for suffix in _INFLECTIONS)
+
+
+def _one_letter_dropped(x: str, y: str) -> bool:
+    """One word is the other with one letter left out (Developmen). A swapped
+    letter is not accepted: Content/Context, Health/Wealth are real words."""
+    if abs(len(x) - len(y)) != 1:
+        return False
+    short, long_ = sorted((x, y), key=len)
+    i = next((k for k, (c, d) in enumerate(zip(short, long_)) if c != d), len(short))
+    return short[i:] == long_[i + 1:]
+
+
+def _word_variant(x: str, y: str) -> bool:
+    """One word replaced by an inflection, spelling variant or typo of itself
+    (rule/rules, labor/labour, decentralized/decentralised, forât/forêt,
+    Developmen). A typo is one dropped letter in words of 6+ letters that keep
+    their first four letters, so Health/Wealth, Micro/Macroeconomic,
+    Content/Context, Trade/Track and Risk/Rise stay different words."""
+    if _same_spelling(x, y) or _garbled_variant(x, y) or _inflected(x, y):
+        return True
+    return min(len(x), len(y)) >= 6 and x[:4] == y[:4] and _one_letter_dropped(x, y)
 
 
 _MAX_WORD_CHANGES = 2
@@ -206,12 +230,33 @@ def _title_variant(title: str | None, work_title: str | None) -> bool:
     return len(a.split()) >= 2 and len(b.split()) >= 2 and _main_titles_variant(a, b)
 
 
+# Words that make thesis-like titles look alike without naming a topic: with no
+# shared author, "Essays in Labor Economics" is someone else's thesis.
+_GENERIC_TITLE_WORDS = {
+    'essays', 'essay', 'two', 'three', 'four', 'five', 'topics', 'studies', 'dissertation',
+    'thesis', 'chapters', 'evidence', 'from',
+}
+_FIELD_WORDS = {
+    'economics', 'economic', 'economy', 'labor', 'labour', 'development', 'public', 'finance',
+    'financial', 'macroeconomics', 'microeconomics', 'macroeconomic', 'microeconomic', 'applied',
+    'empirical', 'theoretical', 'international', 'trade', 'monetary', 'political', 'health',
+    'environmental', 'urban', 'industrial', 'organization', 'organisation', 'behavioral',
+    'behavioural', 'experimental', 'econometrics', 'policy', 'policies', 'markets', 'market',
+    'history', 'growth', 'theory',
+}
+
+
+def _specific_title(title: str | None) -> bool:
+    """At least two words that are neither function, generic thesis nor field words,
+    so a typo-level or main-title match without a shared author means something."""
+    words = [w for w in _clean_title(title).split()
+             if w not in _FUNCTION_WORDS and w not in _GENERIC_TITLE_WORDS and w not in _FIELD_WORDS]
+    return len(words) >= 2
+
+
 def _is_dissertation_main_title(title: str | None, work_title: str | None) -> bool:
-    """The paper's whole title is the thesis's main title, with at least two
-    content words (a one-word "Editorial" or "Introduction" never counts)."""
-    ours = _clean_title(title)
-    return ours == _main_title(work_title) and \
-        len([w for w in ours.split() if w not in _FUNCTION_WORDS]) >= 2
+    """The paper's whole title is the thesis's main title ("AI at work")."""
+    return _clean_title(title) == _main_title(work_title)
 
 
 def _surname_overlap(authors: list[dict], work_names: list[str]) -> bool:
@@ -316,11 +361,13 @@ def classify(paper: dict, work: dict | None, authors: list[dict],
         if title_ok:
             # Same title, no shared surname: a namesake work or a name we cannot match.
             return Verdict('review', 'title_match_no_author_overlap')
-        if _title_variant(paper.get('title'), work_title):
+        specific = _specific_title(paper.get('title'))
+        if specific and _title_variant(paper.get('title'), work_title):
             # A typo or respelling of the title (Developmen/Development): a
             # corporate or unmatched author name, not another work.
             return Verdict('review', 'title_variant_no_author_overlap')
-        if (work.get('type') or '') == 'dissertation' and _is_dissertation_main_title(paper.get('title'), work_title):
+        if specific and (work.get('type') or '') == 'dissertation' and \
+                _is_dissertation_main_title(paper.get('title'), work_title):
             # The paper is the thesis's main title ("AI at work: how AI reshapes ...").
             return Verdict('review', 'dissertation_title_no_author_overlap')
         if _romanisation_ambiguous(authors, work_names):
