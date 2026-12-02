@@ -27,6 +27,8 @@ class TestComponentDois:
         ("10.1093/qje/qjab001/suppl", None),
         ("10.7717/peerj.1234/supp-1", None),
         ("10.1234/abc.suppl.1", None),
+        ("10.1257/aer.20181234.supp", None),     # AEA-style, like .suppl and /supp
+        ("10.1257/aer.20181234.supp-1", None),
         # Article DOIs are untouched.
         ("10.1371/journal.pone.0239523", "10.1371/journal.pone.0239523"),
         ("10.1186/s12889-020-08123-5", "10.1186/s12889-020-08123-5"),
@@ -147,6 +149,15 @@ class TestReresolve:
             assert openalex.search_work(CHOYEROS, ["Jane Doe", "Wei Zhang"])["openalex_id"] == "W222"
         assert session.get.call_count == 1 and reserve.call_count == 1  # one budgeted request
 
+    def test_dry_run_reports_a_needed_search_without_making_it(self):
+        with patch.object(iv, "_fetch_single", return_value=None), \
+             patch.object(iv.openalex, "_get_session"), \
+             patch.object(openalex, "lookup_by_doi", return_value=None), \
+             patch.object(openalex, "search_work") as search:
+            assert iv.resolve_missing_work(PAPER, AUTHORS, allow_search=False) == ("search_needed", None)
+            assert iv.resolve_missing_work(PAPER, [], allow_search=False) == ("missing", None)
+        search.assert_not_called()
+
     @pytest.mark.parametrize("single, found, expected", [
         ({"id": "https://openalex.org/W111", "title": CHOYEROS, "authorships": []}, None, "exists"),
         (False, None, "error"),
@@ -176,7 +187,8 @@ class TestReplaceDeadId:
 
     def test_replaces_id_doi_coauthors_topics_and_records_both_ids(self, cursor):
         conn, cur, backfill = cursor
-        cur.fetchone.return_value = {"openalex_id": "W111", "doi": "10.1371/journal.pone.0239523.s001"}
+        cur.fetchone.return_value = {"openalex_id": "W111", "doi": "10.1371/journal.pone.0239523.s001",
+                                     "year": None}
         cur.fetchall.side_effect = [[{"display_name": "Old Name", "openalex_author_id": "A9"}], []]
         assert iv.replace_dead_id(PAPER, parsed("W222"))
         calls = cur.execute.call_args_list
@@ -186,6 +198,7 @@ class TestReplaceDeadId:
         old_row, new_row = checks
         assert old_row[1:5] == ("W111", None, "cleared", "dead_id_replaced")
         assert json.loads(old_row[6])["replaced_by"] == "W222"
+        assert json.loads(old_row[6])["year"] is None
         assert json.loads(old_row[6])["coauthors"][0]["display_name"] == "Old Name"
         assert new_row[1:5] == ("W222", "10.1371/journal.pone.0239523", "verified", "replaced_dead_id")
         assert json.loads(new_row[6]) == {"replaced_openalex_id": "W111"}
@@ -208,6 +221,76 @@ class TestReplaceDeadId:
         conn.rollback.assert_called_once()
         conn.commit.assert_not_called()
         backfill.assert_not_called()
+
+
+class TestUndoReplacement:
+    BACKUP = json.dumps({
+        "doi": "10.1371/journal.pone.0239523.s001", "year": None, "replaced_by": "W222",
+        "coauthors": [{"display_name": "Old Name", "openalex_author_id": "A9"}],
+        "topics": [{"openalex_topic_id": "T9", "topic_name": "Old", "subfield_name": None, "field_name": None,
+                    "domain_name": None, "score": "0.5"}],
+    })
+
+    @pytest.fixture
+    def cursor(self):
+        with patch.object(iv, "get_connection") as get_conn:
+            conn = MagicMock()
+            conn.__enter__.return_value = conn
+            get_conn.return_value = conn
+            yield conn, conn.cursor.return_value
+
+    def test_restores_the_dead_id_and_drops_the_replacement_row(self, cursor):
+        conn, cur = cursor
+        cur.fetchone.side_effect = [{"backup": self.BACKUP, "reason": "dead_id_replaced"}, {"openalex_id": "W222"}]
+        assert iv.undo_clear(39294, "W111") == "restored"
+        calls = [(c.args[0], c.args[1]) for c in cur.execute.call_args_list]
+        update = next(args for sql, args in calls if sql.startswith("UPDATE papers"))
+        assert update == ("W111", "10.1371/journal.pone.0239523.s001", None, 39294)
+        assert any(sql.startswith("DELETE FROM openalex_coauthors") for sql, _ in calls)
+        assert any(sql.startswith("DELETE FROM paper_topics") for sql, _ in calls)
+        dropped = next(args for sql, args in calls if "DELETE FROM openalex_identifier_checks" in sql)
+        assert dropped == (39294, "W222", "replaced_dead_id")
+        marked = next(args for sql, args in calls if sql.lstrip().startswith("UPDATE openalex_identifier_checks"))
+        assert marked == ("undone", 39294, "W111")
+        inserted = [c.args[1] for c in cur.executemany.call_args_list]
+        assert inserted[0] == [(39294, "Old Name", "A9")] and inserted[1][0][1] == "T9"
+        conn.commit.assert_called_once()
+
+    def test_skips_once_the_paper_moved_on(self, cursor):
+        conn, cur = cursor
+        cur.fetchone.side_effect = [{"backup": self.BACKUP, "reason": "dead_id_replaced"}, {"openalex_id": "W333"}]
+        assert iv.undo_clear(39294, "W111") == "re_enriched"
+        conn.rollback.assert_called_once()
+        conn.commit.assert_not_called()
+
+
+class TestSingletonCost:
+    @pytest.mark.parametrize("headers, charged", [
+        ({"x-ratelimit-cost-usd": "0"}, False),
+        ({}, False),
+        ({"x-ratelimit-cost-usd": "0.0001"}, True),
+    ])
+    def test_charged_singleton_is_counted_and_logged(self, headers, charged, caplog):
+        resp = MagicMock(headers=headers, url="https://api.openalex.org/works/doi:10.1/x")
+        with patch.object(openalex, "_reserve_budget", return_value=True) as reserve:
+            openalex.account_singleton_cost(resp)
+        assert reserve.called is charged
+        assert ("singleton lookup" in caplog.text) is charged
+
+    def test_mock_like_headers_are_ignored(self):
+        with patch.object(openalex, "_reserve_budget") as reserve:
+            openalex.account_singleton_cost(MagicMock())
+        reserve.assert_not_called()
+
+    def test_doi_lookup_and_id_refetch_check_the_cost(self):
+        resp = MagicMock(status_code=404, headers={"x-ratelimit-cost-usd": "0.001"})
+        session = MagicMock()
+        session.get.return_value = resp
+        with patch.object(openalex, "_get_session", return_value=session), \
+             patch.object(openalex, "_reserve_budget", return_value=True) as reserve:
+            assert openalex.lookup_by_doi("10.1257/aer.20181234") is None
+            assert iv._fetch_single(session, "W111") is None
+        assert reserve.call_count == 2
 
 
 class TestScript:
@@ -242,6 +325,21 @@ class TestScript:
         _, apply_verdict, store = self._run(("exists", work), apply=True)
         store.assert_called_once()
         assert apply_verdict.call_args.args[2].verdict == "verified"
+
+    def test_dry_run_reports_would_search(self, capsys):
+        replace, apply_verdict, _ = self._run(("search_needed", None), apply=False)
+        replace.assert_not_called()
+        apply_verdict.assert_not_called()
+        out = capsys.readouterr().out
+        assert "--apply would try one title search" in out and "would_search_title" in out
+
+    def test_dry_run_does_not_allow_the_search(self):
+        from scripts import reverify_openalex_ids as script
+        with patch.object(iv, "_authors_for", return_value={39294: AUTHORS}), \
+             patch.object(iv, "resolve_missing_work", return_value=("missing", None)) as resolve:
+            script._resolve_missing(dict(PAPER), MagicMock(apply=False))
+            script._resolve_missing(dict(PAPER), MagicMock(apply=True))
+        assert [c.kwargs["allow_search"] for c in resolve.call_args_list] == [False, True]
 
     def test_still_missing_stays_in_review(self, capsys):
         replace, apply_verdict, _ = self._run(("missing", None), apply=True)

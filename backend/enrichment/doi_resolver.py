@@ -16,7 +16,7 @@ _session = None
 # information), .g001 (figure) or .t001 (table), so the article is clear.
 _PLOS_COMPONENT = re.compile(r'^(10\.1371/journal\.[a-z]+\.\d{7})\.[sgt]\d{3,4}$', re.I)
 # Elsewhere the parent is not reliably the article: drop these.
-_COMPONENT = re.compile(r'\.s\d{3,4}$|/suppl?(?:[-_./]|$)|\.suppl(?:[-_./]|$)', re.I)
+_COMPONENT = re.compile(r'\.s\d{3,4}$|[/.]suppl?(?:[-_./]|$)', re.I)
 
 
 def is_component_doi(value: str | None) -> bool:

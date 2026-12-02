@@ -537,6 +537,7 @@ def _fetch_single(session, oid: str):
     try:
         resp = session.get(f'{openalex.OPENALEX_BASE_URL}/works/{oid}',
                            params={'select': _SELECT}, timeout=10)
+        openalex.account_singleton_cost(resp)
         if resp.status_code == 404:
             return None
         resp.raise_for_status()
@@ -680,14 +681,16 @@ def undo_clear(paper_id: int, openalex_id: str, reason: str = 'undone') -> str:
     """Restore a clear from its backup. Returns 'restored' or why it was skipped.
 
     Only while the paper is still unenriched; the check becomes review/`reason`
-    so later runs skip it and it stays on the review list.
+    so later runs skip it and it stays on the review list. A dead-ID
+    replacement (dead_id_replaced) is undone while the paper still holds the
+    replacement: see _undo_replacement.
     """
     import json
     with get_connection() as conn:
         cursor = conn.cursor(dictionary=True)
         try:
             cursor.execute(
-                """SELECT backup FROM openalex_identifier_checks
+                """SELECT backup, reason FROM openalex_identifier_checks
                    WHERE paper_id = %s AND openalex_id = %s AND verdict = 'cleared'
                      AND restored_at IS NULL FOR UPDATE""", (paper_id, openalex_id))
             check = cursor.fetchone()
@@ -699,10 +702,12 @@ def undo_clear(paper_id: int, openalex_id: str, reason: str = 'undone') -> str:
             if not row:
                 conn.rollback()
                 return 'paper_gone'
+            backup = json.loads(check['backup']) if isinstance(check['backup'], (str, bytes)) else check['backup']
+            if check.get('reason') == DEAD_ID_REASON:
+                return _undo_replacement(conn, cursor, paper_id, openalex_id, row, backup, reason)
             if row['openalex_id']:
                 conn.rollback()
                 return 're_enriched'
-            backup = json.loads(check['backup']) if isinstance(check['backup'], (str, bytes)) else check['backup']
             cursor.execute(
                 """UPDATE papers SET openalex_id = %s, doi = COALESCE(doi, %s),
                        abstract = COALESCE(abstract, %s), enrichment_attempted_at = %s
@@ -737,6 +742,41 @@ def undo_clear(paper_id: int, openalex_id: str, reason: str = 'undone') -> str:
             raise
         finally:
             cursor.close()
+
+
+def _undo_replacement(conn, cursor, paper_id, old_id, row, backup, reason) -> str:
+    """Put the dead ID back: the paper's ID, DOI, year, OpenAlex coauthors and
+    topics as they were, and drop the replacement's verified check row. Only
+    while the paper still holds the replacement (otherwise 're_enriched')."""
+    new_id = backup.get('replaced_by')
+    if not new_id or row['openalex_id'] != new_id:
+        conn.rollback()
+        return 're_enriched'
+    cursor.execute('UPDATE papers SET openalex_id = %s, doi = %s, year = %s WHERE id = %s',
+                   (old_id, backup.get('doi'), backup.get('year'), paper_id))
+    cursor.execute('DELETE FROM openalex_coauthors WHERE paper_id = %s', (paper_id,))
+    if backup.get('coauthors'):
+        cursor.executemany(
+            'INSERT IGNORE INTO openalex_coauthors (paper_id, display_name, openalex_author_id) VALUES (%s, %s, %s)',
+            [(paper_id, c['display_name'], c.get('openalex_author_id')) for c in backup['coauthors']],
+        )
+    cursor.execute('DELETE FROM paper_topics WHERE paper_id = %s', (paper_id,))
+    if backup.get('topics'):
+        cursor.executemany(
+            """INSERT IGNORE INTO paper_topics (paper_id, openalex_topic_id, topic_name, subfield_name,
+                   field_name, domain_name, score) VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+            [(paper_id, t['openalex_topic_id'], t['topic_name'], t.get('subfield_name'),
+              t.get('field_name'), t.get('domain_name'), t.get('score')) for t in backup['topics']],
+        )
+    cursor.execute("""DELETE FROM openalex_identifier_checks
+                      WHERE paper_id = %s AND openalex_id = %s AND reason = %s""",
+                   (paper_id, new_id, REPLACED_ID_REASON))
+    cursor.execute(
+        """UPDATE openalex_identifier_checks SET verdict = 'review', reason = %s,
+               restored_at = UTC_TIMESTAMP() WHERE paper_id = %s AND openalex_id = %s""",
+        (reason, paper_id, old_id))
+    conn.commit()
+    return 'restored'
 
 
 # --- dead identifiers -----------------------------------------------------------
@@ -798,6 +838,8 @@ def resolve_missing_work(paper: dict, authors: list[dict], allow_search: bool = 
 
     ('exists', compact work) when OpenAlex now returns it after all (index lag),
     ('replacement', parsed work) on a verified match under a new ID,
+    ('search_needed', None) when the DOI gave nothing and allow_search is
+    False (a dry run: the budgeted search is left to --apply),
     ('missing', None) when it is gone and nothing verified replaces it,
     ('error', None) on a transient failure (retry later).
     """
@@ -807,7 +849,11 @@ def resolve_missing_work(paper: dict, authors: list[dict], allow_search: bool = 
     if work:
         return 'exists', compact_work(work)
     found = reresolve_dead_id(paper, authors, allow_search)
-    return ('replacement', found) if found else ('missing', None)
+    if found:
+        return 'replacement', found
+    if not allow_search and _author_names(authors) and has_title_identity(paper.get('title')):
+        return 'search_needed', None
+    return 'missing', None
 
 
 def replace_dead_id(paper: dict, found: dict) -> bool:
@@ -816,9 +862,9 @@ def replace_dead_id(paper: dict, found: dict) -> bool:
     The paper takes the new work's ID, DOI (kept if the work has none; a
     supplement DOI is dropped), OpenAlex coauthors and topics; its abstract is
     kept. Two check rows record it: the old ID as cleared/dead_id_replaced
-    (with the replaced data as backup) and the new ID as
-    verified/replaced_dead_id (naming the old ID). Skips (False) when the
-    paper's ID changed since it was read.
+    (with the replaced data as backup, which undo_clear restores) and the new
+    ID as verified/replaced_dead_id (naming the old ID). Skips (False) when
+    the paper's ID changed since it was read.
     """
     from backend.config import fix_encoding
 
@@ -827,7 +873,7 @@ def replace_dead_id(paper: dict, found: dict) -> bool:
     with get_connection() as conn:
         cursor = conn.cursor(dictionary=True)
         try:
-            cursor.execute('SELECT openalex_id, doi FROM papers WHERE id = %s FOR UPDATE', (paper['id'],))
+            cursor.execute('SELECT openalex_id, doi, year FROM papers WHERE id = %s FOR UPDATE', (paper['id'],))
             row = cursor.fetchone()
             if not row or row['openalex_id'] != old_id:
                 conn.rollback()
@@ -859,7 +905,8 @@ def replace_dead_id(paper: dict, found: dict) -> bool:
                     [(paper['id'], t['openalex_topic_id'], t['topic_name'], t.get('subfield_name'),
                       t.get('field_name'), t.get('domain_name'), t.get('score')) for t in topics],
                 )
-            backup = {'doi': row['doi'], 'coauthors': old_coauthors, 'topics': old_topics, 'replaced_by': new_id}
+            backup = {'doi': row['doi'], 'year': row.get('year'), 'coauthors': old_coauthors,
+                      'topics': old_topics, 'replaced_by': new_id}
             upsert = """INSERT INTO openalex_identifier_checks
                            (paper_id, openalex_id, doi, verdict, reason, work_title, matched_paper_id,
                             cleared_abstract, backup, restored_at, checked_at)

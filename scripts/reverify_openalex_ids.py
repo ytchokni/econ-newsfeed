@@ -29,9 +29,11 @@ dry run, --apply and reruns after a deploy pay once; --purge-cache when done.
 (review/work_not_found; the main run does the same for new ones, up to
 --max-reresolve per run): the ID is fetched again (free), and if OpenAlex still
 answers 404 the paper is re-resolved by its DOI (free) and then one title
-search (budgeted). Only a verified match (exact title and an author's full
+search (budgeted; --apply only, a dry run reports "would search"). Only a verified match (exact title and an author's full
 name) replaces the ID; the old ID's check row becomes cleared/dead_id_replaced
-and the new one verified/replaced_dead_id. Otherwise it stays in review.
+and the new one verified/replaced_dead_id (--undo --reason dead_id_replaced puts
+the old ID back while the paper still holds the replacement). Otherwise it
+stays in review.
 
 --reclassify-cleared re-runs today's rules on earlier book_mismatch and
 no_author_overlap clears against the cached works (no OpenAlex requests) and,
@@ -183,7 +185,8 @@ def _resolve_missing(paper, args):
     """Re-check a paper whose stored work was not found. Returns the (verdict,
     reason) it ends with when something changed, None to keep work_not_found."""
     authors = iv._authors_for([paper["id"]]).get(paper["id"], [])
-    status, work = iv.resolve_missing_work(paper, authors)
+    # A dry run makes no budgeted title search, so dry run + --apply pay once.
+    status, work = iv.resolve_missing_work(paper, authors, allow_search=args.apply)
     if status == "exists":
         # Only missing from the filter index (new works lag there): judge it normally.
         iv.store_cached_works({paper["openalex_id"]: work})
@@ -199,6 +202,10 @@ def _resolve_missing(paper, args):
         if args.apply and not iv.replace_dead_id(paper, work):
             return "review", "skipped_id_changed"
         return "verified", iv.REPLACED_ID_REASON
+    if status == "search_needed":
+        print(f"SEARCH   dead ID {paper['openalex_id']}: no DOI match; --apply would try one title search "
+              f"[{paper['id']}] {paper['title'][:70]!r}")
+        return "review", "would_search_title"
     return None
 
 

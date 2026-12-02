@@ -148,13 +148,30 @@ def is_component_work(work: dict) -> bool:
     return (work.get("type") or "").lower() in _COMPONENT_TYPES or is_component_doi(work.get("doi"))
 
 
+def account_singleton_cost(resp) -> None:
+    """Singleton lookups are free today (x-ratelimit-cost-usd: 0). If OpenAlex
+    starts charging for them, count each against the daily budget and warn."""
+    raw = getattr(resp, "headers", {}).get("x-ratelimit-cost-usd")
+    if not isinstance(raw, (str, int, float)):
+        return
+    try:
+        cost = float(raw)
+    except ValueError:
+        return
+    if cost > 0:
+        logger.warning("OpenAlex charged %s USD for a singleton lookup (%s); counting it against the daily budget",
+                       raw, getattr(resp, "url", ""))
+        _reserve_budget()
+
+
 def lookup_by_doi(doi: str) -> dict | None:
     """Look up a work in OpenAlex by exact DOI.
 
     Returns a dict with keys: doi, openalex_id, coauthors, abstract, title
     or None if not found. Does not consume the daily search budget: a
     singleton lookup is free (OpenAlex answers x-ratelimit-cost-usd: 0), and
-    enrichment_daily_budget counts paid list/search requests only.
+    enrichment_daily_budget counts paid list/search requests only. A charged
+    response is still counted and logged (account_singleton_cost).
     """
     doi = normalize_doi(doi)
     if not doi:
@@ -162,6 +179,7 @@ def lookup_by_doi(doi: str) -> dict | None:
     session = _get_session()
     try:
         resp = session.get(f"{OPENALEX_BASE_URL}/works/doi:{doi}", timeout=10)
+        account_singleton_cost(resp)
         if resp.status_code == 404:
             return None
         resp.raise_for_status()
