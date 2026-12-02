@@ -194,7 +194,8 @@ def test_fetch_one_matching_several_rows_does_not_leak(pools):
 
 def test_connection_returned_with_unread_rows_is_not_lost(pools, caplog):
     """Any caller leaving rows unread (an unbuffered cursor and one fetchone)
-    gets its connection reset by reconnecting, not dropped from the pool."""
+    gets the rows discarded (or, failing that, a reconnect), never loses the
+    connection."""
     from backend.database.connection import fetch_one, get_connection
     _duplicate_names()
     with caplog.at_level(logging.WARNING, logger="backend.database.connection"):
@@ -207,7 +208,6 @@ def test_connection_returned_with_unread_rows_is_not_lost(pools, caplog):
     assert fetch_one("SELECT COUNT(*) AS n FROM researchers")["n"] == 2
     assert pools.api.checked_out() == 0
     assert pools.api._cnx_queue.qsize() == API_POOL_SIZE
-    assert any("could not reset" in r.getMessage() for r in caplog.records)
 
 
 def test_disambiguation_prefetch_with_duplicate_names_keeps_the_pool(pools):
@@ -220,6 +220,53 @@ def test_disambiguation_prefetch_with_duplicate_names_keeps_the_pool(pools):
             _in_worker_thread(lambda: prefetch_disambiguation("Mariana", "Macedo"))
     assert _all_returned(pools)
     assert pools.worker._cnx_queue.qsize() == WORKER_POOL_SIZE
+
+
+@pytest.fixture
+def pool_of_two(pools, monkeypatch):
+    """The reviewer's repro: a pool of 2 and two researchers with one name."""
+    from backend.database import connection
+    params = dict(database=pools.db, charset="utf8mb4", collation="utf8mb4_unicode_ci", **_server_params())
+    small = connection.TrackedPool(pool_size=2, pool_name=f"two_{pools.db}", kind=connection.API_POOL, **params)
+    monkeypatch.setattr(connection, "_pool", small)
+    monkeypatch.setattr(connection, "_WORKER_POOL_SIZE", 0)  # workers share it: one pool to watch
+    _duplicate_names()
+    try:
+        yield small
+    finally:
+        small._remove_connections()
+
+
+def _pool_intact(pool) -> bool:
+    from backend.database.connection import fetch_one
+    assert fetch_one("SELECT COUNT(*) AS n FROM researchers")["n"] >= 2  # a following query works
+    return pool.checked_out() == 0 and pool._cnx_queue.qsize() == pool.pool_size
+
+
+def test_reviewer_repro_fetch_one_ten_times_on_a_pool_of_two(pool_of_two):
+    from backend.database.connection import fetch_one
+    for _ in range(10):
+        assert fetch_one("SELECT id FROM researchers WHERE last_name = %s", ("Macedo",)) is not None
+    assert _pool_intact(pool_of_two)
+
+
+def test_reviewer_repro_prefetch_on_a_pool_of_two(pool_of_two):
+    from backend.database.researchers import disambiguation_prefetch, prefetch_disambiguation
+    with disambiguation_prefetch():
+        for _ in range(10):
+            prefetch_disambiguation("Mariana", "Macedo")
+    assert _pool_intact(pool_of_two)
+
+
+def test_reviewer_repro_get_researcher_id_on_a_pool_of_two(pool_of_two):
+    """Tier 1 with duplicate names returns the oldest record, every time."""
+    from backend.database.connection import fetch_all
+    from backend.database.researchers import get_researcher_id
+    oldest = min(r["id"] for r in fetch_all(
+        "SELECT id FROM researchers WHERE first_name = 'Mariana' AND last_name = 'Macedo'"))
+    for _ in range(10):
+        assert get_researcher_id("Mariana", "Macedo") == oldest
+    assert _pool_intact(pool_of_two)
 
 
 def test_nested_scope_reuses_the_outer_connection(pools):
