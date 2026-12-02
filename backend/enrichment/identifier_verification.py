@@ -737,3 +737,149 @@ def undo_clear(paper_id: int, openalex_id: str, reason: str = 'undone') -> str:
             raise
         finally:
             cursor.close()
+
+
+# --- dead identifiers -----------------------------------------------------------
+# OpenAlex merges and deletes works; the old ID then answers 404 on /works/{id}
+# (not just missing from the filter index, which lags for new works). Such a
+# paper is re-resolved once by its DOI, then by title search, and the ID is
+# replaced only on a verified match: exact title and an author's full name.
+
+DEAD_ID_REASON = 'dead_id_replaced'          # check row of the old, dead ID
+REPLACED_ID_REASON = 'replaced_dead_id'      # check row of the new ID
+
+
+def get_missing_work_papers(limit: int) -> list[dict]:
+    """Papers that still hold an ID the re-check could not fetch (review/work_not_found)."""
+    return fetch_all(
+        """SELECT p.id, p.title, p.doi, p.openalex_id, p.abstract
+           FROM openalex_identifier_checks c
+           JOIN papers p ON p.id = c.paper_id AND p.openalex_id = c.openalex_id
+           WHERE c.verdict = 'review' AND c.reason = 'work_not_found'
+           ORDER BY p.id
+           LIMIT %s""",
+        (limit,),
+    )
+
+
+def _author_names(authors: list[dict]) -> list[str]:
+    names = [f"{a.get('first_name') or ''} {a.get('last_name') or ''}".strip() for a in authors]
+    return [n for n in names if len(n.split()) >= 2]
+
+
+def reresolve_dead_id(paper: dict, authors: list[dict], allow_search: bool = True) -> dict | None:
+    """The paper's current OpenAlex work (openalex._parse_work form), or None.
+
+    First the paper's own DOI (a free singleton lookup), then one title search
+    (one request from the daily budget). Only a work that passes
+    openalex.work_matches_paper for one of the paper's authors, and is not the
+    dead ID itself, counts.
+    """
+    title = paper.get('title')
+    names = _author_names(authors)
+    if not names or not has_title_identity(title):
+        return None
+    old = (paper.get('openalex_id') or '').upper()
+    doi = normalize_doi(paper.get('doi'))
+    if doi:
+        found = openalex.lookup_by_doi(doi)
+        if found and (found.get('openalex_id') or '').upper() not in ('', old) and \
+                any(openalex.work_matches_paper(found, title, name) for name in names):
+            return found
+    if allow_search:
+        found = openalex.search_work(title, names)
+        if found and (found.get('openalex_id') or '').upper() not in ('', old):
+            return found
+    return None
+
+
+def resolve_missing_work(paper: dict, authors: list[dict], allow_search: bool = True) -> tuple[str, dict | None]:
+    """For a paper whose stored work was not found:
+
+    ('exists', compact work) when OpenAlex now returns it after all (index lag),
+    ('replacement', parsed work) on a verified match under a new ID,
+    ('missing', None) when it is gone and nothing verified replaces it,
+    ('error', None) on a transient failure (retry later).
+    """
+    work = _fetch_single(openalex._get_session(), paper['openalex_id'])
+    if work is False:
+        return 'error', None
+    if work:
+        return 'exists', compact_work(work)
+    found = reresolve_dead_id(paper, authors, allow_search)
+    return ('replacement', found) if found else ('missing', None)
+
+
+def replace_dead_id(paper: dict, found: dict) -> bool:
+    """Swap a dead OpenAlex ID for its verified replacement, in one transaction.
+
+    The paper takes the new work's ID, DOI (kept if the work has none; a
+    supplement DOI is dropped), OpenAlex coauthors and topics; its abstract is
+    kept. Two check rows record it: the old ID as cleared/dead_id_replaced
+    (with the replaced data as backup) and the new ID as
+    verified/replaced_dead_id (naming the old ID). Skips (False) when the
+    paper's ID changed since it was read.
+    """
+    from backend.config import fix_encoding
+
+    old_id, new_id = paper['openalex_id'], found['openalex_id']
+    new_doi = normalize_doi(found.get('doi'))
+    with get_connection() as conn:
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute('SELECT openalex_id, doi FROM papers WHERE id = %s FOR UPDATE', (paper['id'],))
+            row = cursor.fetchone()
+            if not row or row['openalex_id'] != old_id:
+                conn.rollback()
+                return False
+            cursor.execute('SELECT display_name, openalex_author_id FROM openalex_coauthors '
+                           'WHERE paper_id = %s ORDER BY id FOR UPDATE', (paper['id'],))
+            old_coauthors = cursor.fetchall()
+            cursor.execute('SELECT openalex_topic_id, topic_name, subfield_name, field_name, domain_name, score '
+                           'FROM paper_topics WHERE paper_id = %s ORDER BY id FOR UPDATE', (paper['id'],))
+            old_topics = cursor.fetchall()
+            doi = new_doi or normalize_doi(row['doi'])
+            cursor.execute('UPDATE papers SET openalex_id = %s, doi = %s, year = COALESCE(year, %s) WHERE id = %s',
+                           (new_id, doi, found.get('year'), paper['id']))
+            cursor.execute('DELETE FROM openalex_coauthors WHERE paper_id = %s', (paper['id'],))
+            coauthors = found.get('coauthors') or []
+            if coauthors:
+                cursor.executemany(
+                    'INSERT IGNORE INTO openalex_coauthors (paper_id, display_name, openalex_author_id) '
+                    'VALUES (%s, %s, %s)',
+                    [(paper['id'], fix_encoding(c['display_name'])[0], c.get('openalex_author_id'))
+                     for c in coauthors],
+                )
+            cursor.execute('DELETE FROM paper_topics WHERE paper_id = %s', (paper['id'],))
+            topics = found.get('topics') or []
+            if topics:
+                cursor.executemany(
+                    """INSERT IGNORE INTO paper_topics (paper_id, openalex_topic_id, topic_name, subfield_name,
+                           field_name, domain_name, score) VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                    [(paper['id'], t['openalex_topic_id'], t['topic_name'], t.get('subfield_name'),
+                      t.get('field_name'), t.get('domain_name'), t.get('score')) for t in topics],
+                )
+            backup = {'doi': row['doi'], 'coauthors': old_coauthors, 'topics': old_topics, 'replaced_by': new_id}
+            upsert = """INSERT INTO openalex_identifier_checks
+                           (paper_id, openalex_id, doi, verdict, reason, work_title, matched_paper_id,
+                            cleared_abstract, backup, restored_at, checked_at)
+                       VALUES (%s, %s, %s, %s, %s, %s, NULL, FALSE, %s, NULL, UTC_TIMESTAMP())
+                       ON DUPLICATE KEY UPDATE doi = VALUES(doi), verdict = VALUES(verdict),
+                           reason = VALUES(reason), work_title = VALUES(work_title),
+                           matched_paper_id = NULL, cleared_abstract = FALSE, backup = VALUES(backup),
+                           restored_at = NULL, checked_at = VALUES(checked_at)"""
+            cursor.execute(upsert, (paper['id'], old_id, None, 'cleared', DEAD_ID_REASON, None, _json(backup)))
+            cursor.execute(upsert, (paper['id'], new_id, new_doi, 'verified', REPLACED_ID_REASON,
+                                    (found.get('title') or '')[:1000] or None,
+                                    _json({'replaced_openalex_id': old_id})))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cursor.close()
+    try:
+        openalex._backfill_researcher_openalex_ids(paper['id'], coauthors)
+    except Exception:
+        logger.warning('Could not backfill author IDs for paper %s', paper['id'], exc_info=True)
+    return True

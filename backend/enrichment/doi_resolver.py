@@ -11,14 +11,38 @@ _CROSSREF_BASE = "https://api.crossref.org"
 _session = None
 
 
+# A component DOI names a supplement, figure or table of an article, never the
+# article itself. PLOS gives them the article DOI plus .s001 (supporting
+# information), .g001 (figure) or .t001 (table), so the article is clear.
+_PLOS_COMPONENT = re.compile(r'^(10\.1371/journal\.[a-z]+\.\d{7})\.[sgt]\d{3,4}$', re.I)
+# Elsewhere the parent is not reliably the article: drop these.
+_COMPONENT = re.compile(r'\.s\d{3,4}$|/suppl?(?:[-_./]|$)|\.suppl(?:[-_./]|$)', re.I)
+
+
+def is_component_doi(value: str | None) -> bool:
+    """A supplement/figure/table DOI (…pone.0239523.s001, …/suppl_file/x.pdf)."""
+    value = (value or '').strip()
+    value = re.sub(r'^https?://(?:dx\.)?doi\.org/|^doi:\s*', '', value, flags=re.I)
+    return bool(_PLOS_COMPONENT.match(value) or _COMPONENT.search(value))
+
+
 def normalize_doi(value: str | None) -> str | None:
-    """Remove known publisher URL suffixes without truncating valid DOI paths."""
+    """Remove known publisher URL suffixes without truncating valid DOI paths.
+
+    A PLOS component DOI becomes its article's DOI; other supplement DOIs are
+    dropped (None), so they are never stored as a paper's DOI.
+    """
     if not value:
         return None
     value = unquote(value).strip()
     value = re.sub(r'^https?://(?:dx\.)?doi\.org/|^doi:\s*', '', value, flags=re.I)
     value = re.split(r'[?#]|&[A-Za-z_][\w.-]*=', value, maxsplit=1)[0].rstrip('/')
     if not re.fullmatch(r'10\.\d{4,9}/\S+', value):
+        return None
+    plos = _PLOS_COMPONENT.match(value)
+    if plos:
+        return plos.group(1)
+    if _COMPONENT.search(value):
         return None
     # OUP appends a numeric article-route ID after its DOI.
     if value.lower().startswith('10.1093/'):
@@ -47,8 +71,8 @@ def extract_doi_from_url(url: str) -> str | None:
     if not url:
         return None
 
-    # Reject supplementary material / asset URLs
-    if '/asset/' in url or '/supinfo/' in url or '/supp/' in url:
+    # Reject supplementary material / asset URLs (/doi/suppl/…, /suppl_file/…)
+    if re.search(r'/(?:asset|supinfo|supp|suppl|suppl_file)/', url, flags=re.I):
         return None
 
     # Strip fragment
@@ -86,7 +110,7 @@ def resolve_pii_via_crossref(pii: str) -> str | None:
         resp.raise_for_status()
         items = resp.json().get("message", {}).get("items", [])
         if items:
-            return items[0].get("DOI")
+            return normalize_doi(items[0].get("DOI"))
     except (requests.RequestException, ValueError, KeyError) as e:
         logger.warning("Crossref PII lookup failed for %s: %s", pii, e)
     return None

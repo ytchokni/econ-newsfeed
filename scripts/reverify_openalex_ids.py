@@ -21,7 +21,17 @@ dry run, --apply and reruns after a deploy pay once; --purge-cache when done.
     poetry run python scripts/reverify_openalex_ids.py --undo --paper-ids 87182 --apply
     poetry run python scripts/reverify_openalex_ids.py --reclassify-cleared   # dry run, cached works only
     poetry run python scripts/reverify_openalex_ids.py --reclassify-cleared --apply
+    poetry run python scripts/reverify_openalex_ids.py --reresolve-missing   # dry run
+    poetry run python scripts/reverify_openalex_ids.py --reresolve-missing --apply
     poetry run python scripts/reverify_openalex_ids.py --purge-cache
+
+--reresolve-missing handles papers whose stored work was not found
+(review/work_not_found; the main run does the same for new ones, up to
+--max-reresolve per run): the ID is fetched again (free), and if OpenAlex still
+answers 404 the paper is re-resolved by its DOI (free) and then one title
+search (budgeted). Only a verified match (exact title and an author's full
+name) replaces the ID; the old ID's check row becomes cleared/dead_id_replaced
+and the new one verified/replaced_dead_id. Otherwise it stays in review.
 
 --reclassify-cleared re-runs today's rules on earlier book_mismatch and
 no_author_overlap clears against the cached works (no OpenAlex requests) and,
@@ -169,6 +179,40 @@ def _reclassify_cleared(args):
             log.close()
 
 
+def _resolve_missing(paper, args):
+    """Re-check a paper whose stored work was not found. Returns the (verdict,
+    reason) it ends with when something changed, None to keep work_not_found."""
+    authors = iv._authors_for([paper["id"]]).get(paper["id"], [])
+    status, work = iv.resolve_missing_work(paper, authors)
+    if status == "exists":
+        # Only missing from the filter index (new works lag there): judge it normally.
+        iv.store_cached_works({paper["openalex_id"]: work})
+        [(_, work, verdict)] = iv.plan_batch([paper], {paper["openalex_id"]: work})
+        print(f"FOUND    {verdict.verdict}/{verdict.reason:28} [{paper['id']}] {paper['title'][:70]!r}"
+              f"  ->  {paper['openalex_id']} {work['title'][:70]!r}")
+        if args.apply:
+            iv.apply_verdict(paper, work, verdict)
+        return verdict.verdict, verdict.reason
+    if status == "replacement":
+        print(f"REPLACE  dead ID {paper['openalex_id']} -> {work['openalex_id']} {work.get('doi')} "
+              f"[{paper['id']}] {paper['title'][:70]!r}")
+        if args.apply and not iv.replace_dead_id(paper, work):
+            return "review", "skipped_id_changed"
+        return "verified", iv.REPLACED_ID_REASON
+    return None
+
+
+def _reresolve_missing(args):
+    papers = iv.get_missing_work_papers(args.max_reresolve)
+    counts = collections.Counter()
+    for paper in papers:
+        counts[_resolve_missing(paper, args) or ("review", "work_not_found")] += 1
+    action = "Applied" if args.apply else "Would apply"
+    for (verdict, reason), n in sorted(counts.items()):
+        print(f"  {action}: {verdict:9} {reason:32} {n}")
+    print(f"  {len(papers)} papers with a missing work re-checked (cap --max-reresolve {args.max_reresolve})")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--apply", action="store_true", help="Record decisions and clear wrong IDs (default: dry run)")
@@ -185,6 +229,12 @@ def main():
     parser.add_argument("--status", action="store_true", help="Show recorded decisions and what is left")
     parser.add_argument("--reclassify-cleared", action="store_true",
                         help="Re-check earlier book_mismatch/no_author_overlap clears against cached works")
+    parser.add_argument("--reresolve-missing", action="store_true",
+                        help="Re-check papers whose stored work was not found: re-fetch it, else replace a dead ID "
+                             "with a verified match by DOI, then title search")
+    parser.add_argument("--max-reresolve", type=int, default=25,
+                        help="Papers with a missing work to re-resolve per run (each costs at most one budgeted "
+                             "title search; ID and DOI lookups are free; default 25)")
     parser.add_argument("--log", help="With --reclassify-cleared: also write the output here "
                                       "(default with --apply: /backups/reverify-reclassify-<UTC time>.log)")
     args = parser.parse_args()
@@ -201,6 +251,9 @@ def main():
     if args.reclassify_cleared:
         _reclassify_cleared(args)
         return
+    if args.reresolve_missing:
+        _reresolve_missing(args)
+        return
 
     if args.paper_ids:
         explicit = _papers_by_ids(sorted({int(x) for x in args.paper_ids.split(",") if x.strip()}))
@@ -213,6 +266,7 @@ def main():
     counts = collections.Counter()
     report = []
     requests_left = args.max_requests
+    reresolve_left = args.max_reresolve
     after_id = 0
     while True:
         if explicit is not None:
@@ -234,6 +288,12 @@ def main():
             break
         requests_left -= 1 if uncached else 0
         for paper, work, verdict in iv.plan_batch(batch, works):
+            if verdict.reason == "work_not_found" and reresolve_left > 0:
+                reresolve_left -= 1
+                outcome = _resolve_missing(paper, args)
+                if outcome:
+                    counts[outcome] += 1
+                    continue
             counts[(verdict.verdict, verdict.reason)] += 1
             if verdict.verdict != "verified":
                 title = work["title"] if work else None
