@@ -61,6 +61,7 @@ def _throttle_completions(client: OpenAI) -> None:
     create = completions.create
 
     def throttled_create(*args, **kwargs):
+        _warn_if_connection_held()
         share, lane = throttle.current_share()
         reservation = throttle.limiter.acquire(
             throttle.estimate_prompt_tokens(kwargs.get("messages")), share, lane,
@@ -76,6 +77,24 @@ def _throttle_completions(client: OpenAI) -> None:
         return response
 
     completions.create = throttled_create
+
+
+_held_warned: set[str] = set()
+
+
+def _warn_if_connection_held() -> None:
+    """An LLM call takes up to the 300 s timeout: a pooled DB connection held
+    across it is unavailable to everyone else that long (production, 2 Dec
+    2026). Log each offending call site once."""
+    try:
+        from backend.database.connection import connections_held_by_current_thread
+        held = connections_held_by_current_thread()
+    except Exception:
+        return
+    new = [h for h in held if h.split(" from ", 1)[-1] not in _held_warned]
+    if new:
+        _held_warned.update(h.split(" from ", 1)[-1] for h in new)
+        logging.warning("LLM call while holding %d DB connection(s): %s", len(held), "; ".join(held))
 
 
 def get_model() -> str:
@@ -112,6 +131,8 @@ class StructuredResponse(Generic[T]):
     # A server-side (5xx) or connection failure: not this prompt's fault, so
     # it must not count toward the persisted per-page backoff.
     provider_error: bool = False
+    # The request hit its timeout (also sets truncated).
+    timed_out: bool = False
 
 
 _SCHEMA_METADATA_KEYS = {"$defs", "title", "description", "default"}
@@ -193,6 +214,7 @@ def extract_json(
     max_tokens: int = 8000,
     retries: int = 1,
     temperature: float = 0.0,
+    timeout: float | None = None,
 ) -> StructuredResponse[T]:
     """Call the LLM with JSON-schema-guided decoding and return a validated Pydantic instance.
 
@@ -201,9 +223,10 @@ def extract_json(
     JSONDecodeError we retry up to `retries` times with a clarification
     appended to the prompt. Returns a StructuredResponse whose `parsed`
     is None on unrecoverable failure (callers treat this like an empty
-    extraction).
+    extraction). `timeout` caps this request below the client's 300 s.
     """
     client = get_client()
+    extra = {"timeout": timeout} if timeout is not None else {}
     model = get_model()
     response_format = build_json_schema_format(model_class)
 
@@ -229,6 +252,7 @@ def extract_json(
                     response_format=response_format,
                     max_tokens=max_tokens,
                     temperature=temperature,
+                    **extra,
                 )
         except RateLimitError as e:
             retry_delay = _parse_retry_after(e)
@@ -239,7 +263,7 @@ def extract_json(
             # before max_tokens does (a dense 20k-char list of ~130 papers):
             # the same "too much output" failure as finish_reason "length".
             logging.warning("LLM call timed out (output too long for the timeout?): %s", e)
-            return StructuredResponse(parsed=None, usage=None, truncated=True)
+            return StructuredResponse(parsed=None, usage=None, truncated=True, timed_out=True)
         except OpenAIError as e:
             if getattr(e, "status_code", None) in _ACCOUNT_ERROR_STATUS_CODES:
                 logging.error(

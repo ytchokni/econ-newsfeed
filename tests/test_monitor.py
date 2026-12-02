@@ -261,8 +261,27 @@ class TestAlertIssue:
     def test_same_failures_do_not_notify_again_once_alerted(self):
         assert self._plan(["backup", "disk_space"], self._issue("disk_space", "backup")) == "none"
 
-    def test_changed_failures_update_an_alerted_issue(self):
-        assert self._plan(["backup", "llm_provider"], self._issue("backup")) == "update"
+    def test_recovered_checks_update_an_alerted_issue_quietly(self):
+        assert self._plan(["backup"], self._issue("backup", "llm_provider")) == "update"
+
+    def test_new_failure_on_an_alerted_issue_asks_claude_again(self):
+        """28 Nov - 2 Dec 2026: extraction_throughput and the API's pool
+        exhaustion only got a quiet note on an issue open for another check."""
+        issue = self._issue("snapshot_guard_trigger")
+        failing = ["snapshot_guard_trigger", "extraction_throughput", "api_ready"]
+        assert self._plan(failing, issue) == "reask"
+        assert monitor.new_failures(failing, monitor.read_state(issue["body"])) == [
+            "extraction_throughput", "api_ready"]
+
+    def test_new_failure_on_an_alerted_issue_alerts_the_owner_without_claude(self):
+        issue = self._issue("snapshot_guard_trigger")
+        assert self._plan(["snapshot_guard_trigger", "extraction_throughput"], issue,
+                          can_ask=False) == "alert_new"
+
+    def test_reasked_issue_escalates_the_next_day(self):
+        issue = self._issue("snapshot_guard_trigger", "extraction_throughput",
+                            stage="claude", asked_hours_ago=24)
+        assert self._plan(["snapshot_guard_trigger", "extraction_throughput"], issue) == "escalate"
 
     def test_recovery_closes_the_issue(self):
         assert self._plan([], self._issue("backup")) == "close"
@@ -354,6 +373,23 @@ class TestReportFlow:
         assert comment[1] is None, "a mention posted with the owner's own token sends no email"
         assert self._body(comment).startswith("@octocat ")
         assert "@claude" not in self._body(comment), "would start another Claude run"
+
+    def test_new_failure_on_an_open_issue_asks_claude_as_the_user(self, tmp_path, monkeypatch):
+        state = {"failing": ["snapshot_guard_trigger"], "stage": "alerted", "asked_at": None}
+        issue = {"number": 7, "body": f"<!-- monitor-state: {json.dumps(state)} -->"}
+        edit, comment = self._run(tmp_path, monkeypatch, failing=True, open_issue=issue)
+        state = monitor.read_state(self._body(edit))
+        assert state["stage"] == "claude" and state["asked_at"]
+        assert comment[0] == ("issue", "comment") and comment[1] == "pat"
+        assert self._body(comment).startswith(monitor.CLAUDE_REQUEST)
+        assert "Newly failing" in self._body(comment) and "backup" in self._body(comment)
+
+    def test_new_failure_without_a_token_alerts_the_owner(self, tmp_path, monkeypatch):
+        state = {"failing": ["snapshot_guard_trigger"], "stage": "alerted", "asked_at": None}
+        issue = {"number": 7, "body": f"<!-- monitor-state: {json.dumps(state)} -->"}
+        edit, comment = self._run(tmp_path, monkeypatch, failing=True, open_issue=issue, ask_token="")
+        assert comment[1] is None and self._body(comment).startswith("@octocat New failing checks")
+        assert "backup" in self._body(comment)
 
     def test_recovery_closes_with_a_single_call(self, tmp_path, monkeypatch):
         issue = {"number": 7, "body": '<!-- monitor-state: {"failing": ["backup"], "stage": "alerted"} -->'}
