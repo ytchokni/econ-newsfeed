@@ -46,6 +46,10 @@ TLS_MIN_DAYS = 10                 # Caddy renews with ~30 days left
 DISK_MAX_PERCENT = 90
 BACKUP_MAX_AGE_HOURS = 30         # daily at 03:00 UTC
 BACKUP_MIN_BYTES = 100 * 1024 * 1024
+# scripts/offsite/pull_backup.sh on the owner's Mac lists the dumps it holds,
+# verified, in this file. The Mac may sleep through a day; two is a real gap.
+OFFSITE_FILE = "offsite-verified.txt"
+OFFSITE_MAX_AGE_HOURS = 48
 SCRAPE_MAX_AGE_HOURS = 36         # daily scrape
 # A full fetch pass takes ~3 h and starts every SCRAPE_INTERVAL_HOURS (24), so a
 # completed pass is normally under ~27 h old; 36 h means one cycle failed to finish
@@ -246,6 +250,25 @@ def backup_check(backup_dir: Path = BACKUP_DIR, now: float | None = None) -> dic
     return check("backup", True, f"newest backup is {age_hours:.0f}h old, {size / 1024 ** 3:.1f} GB")
 
 
+def offsite_backup_check(backup_dir: Path = BACKUP_DIR, now: float | None = None) -> dict:
+    """The newest dump verified off the server, dated by its name (UTC on the server)."""
+    now = now or time.time()
+    path = backup_dir / OFFSITE_FILE
+    if not path.exists():
+        return check("offsite_backup", False, f"no off-server copy recorded ({path} missing)")
+    stamps = []
+    for line in path.read_text(errors="replace").splitlines():
+        m = re.match(r"econ_newsfeed_(\d{8}_\d{6})\.sql\.gz\s+[0-9a-f]{64}\b", line)
+        if m:
+            stamps.append(datetime.strptime(m.group(1), "%Y%m%d_%H%M%S").replace(tzinfo=timezone.utc))
+    if not stamps:
+        return check("offsite_backup", False, f"{path} lists no verified dump")
+    newest = max(stamps)
+    age_hours = (now - newest.timestamp()) / 3600
+    detail = f"newest off-server copy is the {newest:%Y-%m-%d %H:%M} UTC dump, {age_hours:.0f}h old"
+    return check("offsite_backup", age_hours <= OFFSITE_MAX_AGE_HOURS, detail)
+
+
 def parse_pipeline_row(output: str) -> dict:
     """Parse one tab-separated `mysql -N -B` row into named integers."""
     fields = output.strip().splitlines()[-1].split("\t")
@@ -395,6 +418,7 @@ def host_checks() -> list[dict]:
         http_check("api_ready", f"{LOCAL_API_URL}/api/ready"),
         disk_check(),
         backup_check(),
+        offsite_backup_check(),
         *pipeline_checks(),
         llm_provider_check(),
         api_traffic_check(),

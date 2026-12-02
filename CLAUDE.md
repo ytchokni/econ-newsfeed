@@ -275,7 +275,8 @@ Researcher URLs (DB) → HTMLFetcher (fetch + hash-based change detection)
 | `scripts/check_env.py` | Validates required env vars (used by the check suite) |
 | `scripts/deploy.sh` | Production deploy: git pull + docker-compose rebuild + health check |
 | `scripts/monitor.py` | Production health checks behind the daily Monitor workflow; opens/closes the `monitor-alert` issue |
-| `scripts/backup.sh` | Daily MySQL backup with gzip, keeps newest 3 (`KEEP_BACKUPS`); skips with an ERROR in `/backups/backup.log` rather than fill the disk (cron on Hetzner) |
+| `scripts/backup.sh` | Daily MySQL backup with gzip, keeps newest 3 (`KEEP_BACKUPS`; cron uses 1); skips with an ERROR in `/backups/backup.log` rather than fill the disk (cron on Hetzner). When space is short it first deletes dumps listed with a matching SHA-256 in `/backups/offsite-verified.txt` |
+| `scripts/offsite/pull_backup.sh` | Off-server copy: launchd job on the owner's Mac (`org.econnewsfeed.backup-pull`) pulls the newest dump to `/Volumes/Crucial X9/econ-newsfeed-backups` (outside Dropbox), verifies it, keeps 3, and writes `offsite-verified.txt` on the server; the monitor flags a copy older than 48h |
 | `Caddyfile` | Reverse proxy config for auto-SSL on Hetzner |
 | `docker-compose.prod.yml` | Production override: no frontend, `restart: always`, 2 workers |
 
@@ -312,7 +313,7 @@ Live MVP: **Vercel** (free frontend) + **Hetzner** (4GB VPS backend).
 | Backend API | `https://econ-newsfeed.duckdns.org` (Hetzner, manual deploy via SSH) |
 | SSH | `ssh -i ~/.ssh/hetzner root@167.233.132.217` |
 | App directory | `/opt/econ-newsfeed` on the Hetzner instance |
-| Backups | `/backups/` on Hetzner, daily at 3am UTC, newest 3 kept (~2GB each) |
+| Backups | `/backups/` on Hetzner, daily at 3am UTC, newest 1 kept (~5GB); off-server copies (newest 3) on the owner's Mac via `scripts/offsite/pull_backup.sh` |
 
 **How it works:**
 - Vercel serves Next.js frontend via SSR, rewrites `/api/*` server-side to the Hetzner backend (env var `API_INTERNAL_URL`)

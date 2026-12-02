@@ -199,6 +199,32 @@ class TestBackupCheck:
         assert monitor.backup_check(tmp_path, now=self.NOW)["ok"]
 
 
+class TestOffsiteBackupCheck:
+    NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc).timestamp()
+    SHA = "a" * 64
+
+    def _marker(self, tmp_path, *names):
+        (tmp_path / monitor.OFFSITE_FILE).write_text(
+            "".join(f"{n} {self.SHA} 2026-12-02T05:40:00Z\n" for n in names))
+
+    def test_recent_copy_passes(self, tmp_path):
+        self._marker(tmp_path, "econ_newsfeed_20261201_030001.sql.gz", "econ_newsfeed_20261203_030001.sql.gz")
+        result = monitor.offsite_backup_check(tmp_path, now=self.NOW)
+        assert result["ok"] and "2026-12-03 03:00" in result["detail"]
+
+    def test_copy_older_than_two_days_fails(self, tmp_path):
+        self._marker(tmp_path, "econ_newsfeed_20261202_030001.sql.gz")  # 57h old
+        result = monitor.offsite_backup_check(tmp_path, now=self.NOW)
+        assert not result["ok"] and "57h old" in result["detail"]
+
+    def test_missing_marker_fails(self, tmp_path):
+        assert not monitor.offsite_backup_check(tmp_path, now=self.NOW)["ok"]
+
+    def test_lines_without_a_checksum_do_not_count(self, tmp_path):
+        (tmp_path / monitor.OFFSITE_FILE).write_text("econ_newsfeed_20261204_030001.sql.gz\n")
+        assert not monitor.offsite_backup_check(tmp_path, now=self.NOW)["ok"]
+
+
 class TestLoadResults:
     def test_merges_result_files(self, tmp_path):
         a, b = tmp_path / "external.json", tmp_path / "host.json"

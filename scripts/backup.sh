@@ -18,6 +18,13 @@ umask 077  # dumps hold the whole database
 # written, timeouts so a hung dump can't hold the lock, and a free-space check
 # that skips the dump (with an ERROR in the log) rather than fill the disk.
 #
+# Off-server copy: scripts/offsite/pull_backup.sh on the owner's Mac pulls each
+# new dump, verifies it and lists it in $BACKUP_DIR/offsite-verified.txt as
+# "<name> <sha256> <verified-at>". When the disk has no room for a new dump
+# beside the kept ones, dumps whose checksum matches that list are deleted
+# first, oldest first, so the server never needs space for two. A dump without
+# a matching line is never deleted before the new one is verified.
+#
 # Requires: MYSQL_ROOT_PASSWORD set in environment or sourced from .env
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" >/dev/null && pwd)"
@@ -117,14 +124,40 @@ if [ -n "$LARGEST_BYTES" ]; then
 else
     EST_MB=$FALLBACK_DUMP_MB
 fi
-AVAIL_MB=$(df -B1 --output=avail "$BACKUP_DIR" | awk 'NR == 2 && $1 ~ /^[0-9]+$/ {print int($1 / 1048576)}')
+avail_mb() {
+    df -B1 --output=avail "$BACKUP_DIR" | awk 'NR == 2 && $1 ~ /^[0-9]+$/ {print int($1 / 1048576)}'
+}
+# True when the off-server list holds this dump with the same SHA-256.
+OFFSITE_FILE="$BACKUP_DIR/offsite-verified.txt"
+offsite_confirmed() {
+    local want have
+    [ -f "$OFFSITE_FILE" ] || return 1
+    want=$(awk -v n="$1" '$1 == n {h = $2} END {print h}' "$OFFSITE_FILE")
+    [[ "$want" =~ ^[0-9a-f]{64}$ ]] || return 1
+    have=$(sha256sum -- "$BACKUP_DIR/$1" | cut -d' ' -f1)
+    [ "$have" = "$want" ]
+}
+AVAIL_MB=$(avail_mb)
 if [ -z "$AVAIL_MB" ]; then
     echo "ERROR: could not read free space for $BACKUP_DIR — backup skipped" >&2
     exit 1
 fi
-if [ "$AVAIL_MB" -lt $(( EST_MB + MIN_FREE_MB )) ]; then
+NEED_MB=$(( EST_MB + MIN_FREE_MB ))
+if [ "$AVAIL_MB" -lt "$NEED_MB" ]; then
+    while read -r old; do
+        [ "$AVAIL_MB" -lt "$NEED_MB" ] || break
+        if offsite_confirmed "$old"; then
+            rm -f -- "$BACKUP_DIR/$old"
+            echo "Deleted old backup before the dump (verified copy off the server): $old" || true
+            AVAIL_MB=$(avail_mb)
+            [ -n "$AVAIL_MB" ] || { echo "ERROR: could not read free space for $BACKUP_DIR — backup skipped" >&2; exit 1; }
+        fi
+    done < <(list_backups | LC_ALL=C sort)
+fi
+if [ "$AVAIL_MB" -lt "$NEED_MB" ]; then
     echo "ERROR: only ${AVAIL_MB}MB free in $BACKUP_DIR; need ~${EST_MB}MB for the dump" \
-         "plus ${MIN_FREE_MB}MB headroom for MySQL — backup skipped" >&2
+         "plus ${MIN_FREE_MB}MB headroom for MySQL — backup skipped" \
+         "(no older dump has a verified off-server copy to delete first)" >&2
     exit 1
 fi
 

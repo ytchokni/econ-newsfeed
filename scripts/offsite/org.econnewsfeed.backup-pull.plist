@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Off-server copy of the production DB dump (scripts/offsite/pull_backup.sh).
+  The server dumps at 03:00 UTC (about 3:10 done). Four runs a day, local time:
+  a run missed while the Mac sleeps fires once on wake (launchd coalesces
+  missed calendar intervals), and a run with nothing new is a quick no-op.
+  Runs only while the user is logged in; a Mac that is shut down misses them.
+  Replace USER_HOME with the home directory before installing.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>org.econnewsfeed.backup-pull</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>USER_HOME/Library/Application Support/econ-newsfeed-backup/pull_backup.sh</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Hour</key><integer>5</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Hour</key><integer>11</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Hour</key><integer>17</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Hour</key><integer>23</integer><key>Minute</key><integer>30</integer></dict>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>Nice</key><integer>10</integer>
+  <key>StandardOutPath</key><string>USER_HOME/Library/Logs/econ-newsfeed-backup-pull.log</string>
+  <key>StandardErrorPath</key><string>USER_HOME/Library/Logs/econ-newsfeed-backup-pull.log</string>
+</dict>
+</plist>
