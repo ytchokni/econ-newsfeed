@@ -225,7 +225,8 @@ def disk_check(path: str = "/") -> dict:
 
 def backup_check(backup_dir: Path = BACKUP_DIR, now: float | None = None) -> dict:
     now = now or time.time()
-    dumps = sorted(backup_dir.glob("econ_newsfeed_*.sql.gz"), key=lambda p: p.stat().st_mtime)
+    dumps = sorted((p for ext in ("gz", "zst") for p in backup_dir.glob(f"econ_newsfeed_*.sql.{ext}")),
+                   key=lambda p: p.stat().st_mtime)
     if not dumps:
         return check("backup", False, f"no backup files in {backup_dir}")
     newest = dumps[-1]

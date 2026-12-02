@@ -6,7 +6,8 @@ set -euo pipefail
 #   ./scripts/sync_prod_db.sh
 #
 # DESTRUCTIVE to local data: drops the local docker volume and rebuilds it
-# from the newest /backups/econ_newsfeed_*.sql.gz on the Lightsail host.
+# from the newest /backups/econ_newsfeed_*.sql.zst (or older .sql.gz) on the
+# server. Reading a .zst dump needs zstd locally (`brew install zstd`).
 # The dump is downloaded and verified BEFORE anything local is touched,
 # so a failed download leaves the local DB exactly as it was.
 #
@@ -49,27 +50,35 @@ fi
 mkdir -p "$WORK_DIR"
 echo "=== Finding latest prod backup on $LIGHTSAIL_HOST ==="
 LATEST=$(ssh -i "$LIGHTSAIL_KEY" -o ConnectTimeout=15 "$LIGHTSAIL_HOST" \
-    'ls -t /backups/econ_newsfeed_*.sql.gz 2>/dev/null | head -1')
+    'ls -t /backups/econ_newsfeed_*.sql.zst /backups/econ_newsfeed_*.sql.gz 2>/dev/null | head -1')
 if [ -z "$LATEST" ]; then
     echo "ERROR: no backups found in /backups on the server" >&2
     exit 1
 fi
 DUMP="$WORK_DIR/$(basename "$LATEST")"
 echo "Latest: $LATEST"
+# backup.sh writes zstd since 2026-12; older dumps are gzip.
+case "$DUMP" in
+    *.zst)
+        command -v zstd >/dev/null || { echo "ERROR: zstd not installed (brew install zstd)" >&2; exit 1; }
+        decompress() { zstd -q -dc -- "$1"; } ;;
+    *.gz) decompress() { gunzip -c -- "$1"; } ;;
+    *) echo "ERROR: unexpected backup name: $LATEST" >&2; exit 1 ;;
+esac
 if [ -f "$DUMP" ]; then
     echo "Already downloaded: $DUMP"
 else
     scp -i "$LIGHTSAIL_KEY" "$LIGHTSAIL_HOST:$LATEST" "$DUMP.partial"
     mv "$DUMP.partial" "$DUMP"
 fi
-gunzip -t "$DUMP"
-# A gzip-valid file can still be a TRUNCATED dump (mysqldump died mid-stream
-# but gzip closed cleanly — happened with the 2026-06-01 prod backup, which
-# silently lacked researchers/papers). Only a '-- Dump completed' trailer
-# proves mysqldump finished.
-if ! gunzip -c "$DUMP" | tail -1 | grep -q '^-- Dump completed'; then
+# Decompressing all of it checks the gzip/zstd checksums. A file that passes
+# can still be a TRUNCATED dump (mysqldump died mid-stream but the compressor
+# closed cleanly — happened with the 2026-06-01 prod backup, which silently
+# lacked researchers/papers). Only a '-- Dump completed' trailer proves
+# mysqldump finished.
+if ! decompress "$DUMP" | tail -1 | grep -q '^-- Dump completed'; then
     mv "$DUMP" "$DUMP.truncated"
-    echo "ERROR: backup is TRUNCATED — no '-- Dump completed' trailer." >&2
+    echo "ERROR: backup is TRUNCATED or corrupt — no '-- Dump completed' trailer." >&2
     echo "The server-side mysqldump died mid-dump. Fix backups on the server" >&2
     echo "(scripts/backup.sh) and create a fresh one. Local DB left untouched." >&2
     echo "Truncated file kept at $DUMP.truncated for inspection." >&2
@@ -108,7 +117,7 @@ echo "=== Importing $(basename "$DUMP") ==="
 docker update --memory 1500m --memory-swap 1500m "$DB_CONTAINER" >/dev/null
 restore_memory() { docker update --memory 1024m --memory-swap 1024m "$DB_CONTAINER" >/dev/null 2>&1 || true; }
 trap restore_memory EXIT
-gunzip -c "$DUMP" | docker exec -i "$DB_CONTAINER" mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$DB_NAME"
+decompress "$DUMP" | docker exec -i "$DB_CONTAINER" mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$DB_NAME"
 restore_memory
 trap - EXIT
 echo "Import complete."

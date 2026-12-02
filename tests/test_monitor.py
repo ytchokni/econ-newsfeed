@@ -157,8 +157,8 @@ class TestApiTraffic:
 class TestBackupCheck:
     NOW = 1_800_000_000.0
 
-    def _dump(self, tmp_path, age_hours, size=monitor.BACKUP_MIN_BYTES):
-        path = tmp_path / "econ_newsfeed_20261116_030001.sql.gz"
+    def _dump(self, tmp_path, age_hours, size=monitor.BACKUP_MIN_BYTES, ext="gz"):
+        path = tmp_path / f"econ_newsfeed_20261116_030001.sql.{ext}"
         with open(path, "wb") as f:
             f.truncate(size)  # sparse: no real disk use
         mtime = self.NOW - age_hours * 3600
@@ -167,6 +167,11 @@ class TestBackupCheck:
 
     def test_recent_full_size_backup_passes(self, tmp_path):
         self._dump(tmp_path, age_hours=10)
+        assert monitor.backup_check(tmp_path, now=self.NOW)["ok"]
+
+    def test_zstd_backup_counts(self, tmp_path):
+        self._dump(tmp_path, age_hours=40)
+        self._dump(tmp_path, age_hours=10, ext="zst")
         assert monitor.backup_check(tmp_path, now=self.NOW)["ok"]
 
     def test_missing_backup_fails(self, tmp_path):
