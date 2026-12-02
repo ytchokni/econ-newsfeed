@@ -17,11 +17,13 @@ set -euo pipefail
 #      stray econ-dq-mysql container holding the volume)
 #   3. Recreate db via docker compose (pinned image, fresh volume)
 #   4. Import as root with a temporary memory bump (large imports OOM at
-#      the compose mem_limit — see CLAUDE.md gotchas)
+#      the compose mem_limit — see CLAUDE.md gotchas); the container's own
+#      limit is put back afterwards
 #   5. Apply schema migrations from the current checkout (create_tables)
 #
-# Overrides: PROD_HOST, PROD_SSH_KEY (default: the Hetzner host), PYTHON_BIN (e.g. a venv python
-# when poetry is not set up in this checkout).
+# Overrides: PROD_HOST, PROD_SSH_KEY (default: the Hetzner host),
+# IMPORT_MEMORY (container memory during the import, default 2560m),
+# PYTHON_BIN (e.g. a venv python when poetry is not set up in this checkout).
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
@@ -30,6 +32,7 @@ cd "$PROJECT_DIR"
 PROD_HOST="${PROD_HOST:-root@167.233.132.217}"
 PROD_SSH_KEY="${PROD_SSH_KEY:-$HOME/.ssh/hetzner}"
 PYTHON_BIN="${PYTHON_BIN:-poetry run python}"
+IMPORT_MEMORY="${IMPORT_MEMORY:-2560m}"
 # Pin the compose project so the same containers/volume are targeted no
 # matter which checkout (main repo or worktree) this script runs from.
 COMPOSE=(docker compose -p econ-newsfeed)
@@ -114,8 +117,15 @@ docker exec "$DB_CONTAINER" mysqladmin ping -uroot -p"$MYSQL_ROOT_PASSWORD" --si
 
 # ── 4. Import with temporary memory bump ────────────────────────────────────
 echo "=== Importing $(basename "$DUMP") ==="
-docker update --memory 1500m --memory-swap 1500m "$DB_CONTAINER" >/dev/null
-restore_memory() { docker update --memory 1024m --memory-swap 1024m "$DB_CONTAINER" >/dev/null 2>&1 || true; }
+# Put back whatever compose set (mem_limit, 1536m today) instead of a hard-coded size.
+ORIG_MEMORY=$(docker inspect -f '{{.HostConfig.Memory}}' "$DB_CONTAINER")
+ORIG_SWAP=$(docker inspect -f '{{.HostConfig.MemorySwap}}' "$DB_CONTAINER")
+docker update --memory "$IMPORT_MEMORY" --memory-swap "$IMPORT_MEMORY" "$DB_CONTAINER" >/dev/null
+restore_memory() {
+    if [ "$ORIG_MEMORY" = 0 ]; then return; fi  # no limit to put back
+    local swap="$ORIG_SWAP"; [ "$swap" = 0 ] && swap="$ORIG_MEMORY"
+    docker update --memory "$ORIG_MEMORY" --memory-swap "$swap" "$DB_CONTAINER" >/dev/null 2>&1 || true
+}
 trap restore_memory EXIT
 decompress "$DUMP" | docker exec -i "$DB_CONTAINER" mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$DB_NAME"
 restore_memory
@@ -124,7 +134,8 @@ echo "Import complete."
 
 # ── 5. Apply migrations from this checkout ──────────────────────────────────
 echo "=== Applying schema migrations ($PYTHON_BIN) ==="
-$PYTHON_BIN -c "from database import Database; Database.create_tables(); print('Migrations applied')"
+# From the repo root (cd above), like CLAUDE.md's seed command.
+$PYTHON_BIN -c "from backend.database import Database; Database.create_tables(); print('Migrations applied')"
 
 echo
 echo "=== Summary ==="
