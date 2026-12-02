@@ -729,12 +729,22 @@ class TestPersistedExtractionFailures:
             r.record_extraction_failure(7, "hash1")
         sql, params = ex.call_args.args
         flat = " ".join(sql.split())
-        assert "extraction_failures = IF(extraction_failed_hash <=> %s, extraction_failures + 1, 1)" in flat
+        assert ("extraction_failures = GREATEST( IF(extraction_failed_hash <=> %s, "
+                "extraction_failures + 1, 1), %s)") in flat
         assert "POW(2, extraction_failures - %s)" in flat
         # The count is assigned before retry_at reads it (MySQL SET is left to right).
-        assert flat.index("extraction_failures = IF") < flat.index("extraction_retry_at = IF")
-        assert params == ("hash1", "hash1", r.EXTRACTION_MAX_FAILURES, r.EXTRACTION_COOLDOWN_SECONDS,
+        assert flat.index("extraction_failures = GREATEST") < flat.index("extraction_retry_at = IF")
+        assert params == ("hash1", 1, "hash1", r.EXTRACTION_MAX_FAILURES, r.EXTRACTION_COOLDOWN_SECONDS,
                           r.EXTRACTION_MAX_FAILURES, r.EXTRACTION_MAX_COOLDOWN_SECONDS, 7)
+
+    def test_timed_out_attempt_cools_down_at_once(self):
+        """A page that ran out of time starts at the failure threshold, so
+        extraction_retry_at is set by its first failed attempt."""
+        from backend.database import researchers as r
+        with patch.object(r, "execute_query") as ex, patch.object(r, "fetch_one", return_value=None):
+            r.record_extraction_failure(7, "hash1", immediate=True)
+        _sql, params = ex.call_args.args
+        assert params[:2] == ("hash1", r.EXTRACTION_MAX_FAILURES)
 
     def test_queue_skips_cooled_down_version_by_id(self):
         """The cooldown lookup is a separate indexed query; the main queue query
@@ -785,7 +795,7 @@ class TestPersistedExtractionFailures:
                 scheduler._extraction_worker_loop()
         finally:
             scheduler._extraction_stop_event.clear()
-        rec.assert_called_once_with(1, "h1")
+        rec.assert_called_once_with(1, "h1", immediate=False)
 
     @pytest.mark.parametrize("outcome", ["provider_error", "exception"])
     def test_worker_does_not_persist_outages_or_crashes(self, outcome):

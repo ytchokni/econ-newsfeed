@@ -353,16 +353,57 @@ def prefetch_disambiguation(first_name: str, last_name: str) -> None:
         answers[key] = _ask_disambiguation(first_name, last_name, candidates)
 
 
-def _disambiguate_researcher(first_name: str, last_name: str, candidates: list[dict]) -> int | None:
+class DisambiguationNeeded(Exception):
+    """get_researcher_id() inside a save transaction needs a model answer
+    that was not prefetched. The caller rolls back, gives its connection back,
+    asks (answer_disambiguation) and saves again: a model call (up to 300 s)
+    never runs while a pooled connection and row locks are held."""
+
+    def __init__(self, first_name: str, last_name: str, candidates: list[dict]):
+        super().__init__(f"disambiguation needed for {first_name} {last_name}")
+        self.first_name = first_name
+        self.last_name = last_name
+        self.candidates = candidates
+
+
+@contextmanager
+def allow_disambiguation_in_transaction():
+    """Last resort for a page that keeps needing answers: ask inside the
+    transaction as before rather than loop."""
+    previous = getattr(_prefetch_local, "allow_in_transaction", False)
+    _prefetch_local.allow_in_transaction = True
+    try:
+        yield
+    finally:
+        _prefetch_local.allow_in_transaction = previous
+
+
+def answer_disambiguation(need: DisambiguationNeeded) -> None:
+    """Ask the model the question a save transaction stopped for, outside any
+    transaction, and cache the answer in the current disambiguation_prefetch()."""
+    answers = getattr(_prefetch_local, "answers", None)
+    if answers is None:
+        return
+    key = _disambiguation_key(need.first_name, need.last_name, need.candidates)
+    if key not in answers:
+        answers[key] = _ask_disambiguation(need.first_name, need.last_name, need.candidates)
+
+
+def _disambiguate_researcher(first_name: str, last_name: str, candidates: list[dict],
+                             in_transaction: bool = False) -> int | None:
     """Return the matching researcher id among same-last-name candidates, or None.
 
     Uses an answer prefetched before the save transaction when there is one.
+    Inside a prefetch context, a transaction that misses the cache raises
+    DisambiguationNeeded instead of calling the model with its connection held.
     """
     answers = getattr(_prefetch_local, "answers", None)
-    if answers:
+    if answers is not None:
         key = _disambiguation_key(first_name, last_name, candidates)
         if key in answers:
             return answers[key]
+        if in_transaction and not getattr(_prefetch_local, "allow_in_transaction", False):
+            raise DisambiguationNeeded(first_name, last_name, candidates)
     return _ask_disambiguation(first_name, last_name, candidates)
 
 
@@ -534,7 +575,8 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
 
     # 3. Same-last-name candidates — let LLM decide if any is the same person
     if candidates:
-        match_id = _disambiguate_researcher(first_name, last_name, candidates)
+        match_id = _disambiguate_researcher(first_name, last_name, candidates,
+                                            in_transaction=conn is not None)
         if match_id is not None:
             logging.info(
                 f"LLM matched '{first_name} {last_name}' to existing researcher id={match_id}"
@@ -845,7 +887,8 @@ EXTRACTION_COOLDOWN_SECONDS = 3600
 EXTRACTION_MAX_COOLDOWN_SECONDS = 7 * 24 * 3600
 
 
-def record_extraction_failure(url_id: int, content_hash: str | None) -> dict | None:
+def record_extraction_failure(url_id: int, content_hash: str | None,
+                              immediate: bool = False) -> dict | None:
     """Count a failed extraction of one page version, persisted across restarts.
 
     The count is per content hash: a new page version starts again at one.
@@ -855,18 +898,26 @@ def record_extraction_failure(url_id: int, content_hash: str | None) -> dict | N
     page that always fails costs a few calls a week instead of one per poll.
     mark_extracted clears the state.
 
+    immediate: the attempt ran out of time (LLM timeouts, the page budget).
+    Each such attempt holds an extraction loop for up to
+    EXTRACTION_PAGE_BUDGET_SECONDS, so the page cools down at once instead of
+    after EXTRACTION_MAX_FAILURES attempts (2 Dec 2026: two pages whose calls
+    kept timing out held both loops for hours).
+
     MySQL applies SET clauses left to right: the count is updated first, and
     extraction_retry_at deliberately reads the new count.
     """
+    floor = EXTRACTION_MAX_FAILURES if immediate else 1
     execute_query(
         """UPDATE html_content
-           SET extraction_failures = IF(extraction_failed_hash <=> %s, extraction_failures + 1, 1),
+           SET extraction_failures = GREATEST(
+                   IF(extraction_failed_hash <=> %s, extraction_failures + 1, 1), %s),
                extraction_failed_hash = %s,
                extraction_retry_at = IF(extraction_failures >= %s,
                    NOW() + INTERVAL LEAST(%s * POW(2, extraction_failures - %s), %s) SECOND,
                    NULL)
            WHERE url_id = %s""",
-        (content_hash, content_hash, EXTRACTION_MAX_FAILURES, EXTRACTION_COOLDOWN_SECONDS,
+        (content_hash, floor, content_hash, EXTRACTION_MAX_FAILURES, EXTRACTION_COOLDOWN_SECONDS,
          EXTRACTION_MAX_FAILURES, EXTRACTION_MAX_COOLDOWN_SECONDS, url_id),
     )
     return fetch_one(

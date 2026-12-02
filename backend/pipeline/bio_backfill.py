@@ -94,6 +94,7 @@ def _utcnow() -> datetime:
 
 
 def _acquire_lock():
+    conn = None
     try:
         conn = mysql.connector.connect(**db_config)
         cursor = conn.cursor()
@@ -105,6 +106,11 @@ def _acquire_lock():
         conn.close()
     except Exception as e:
         logger.error("Bio backfill: could not take advisory lock: %s", e)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
     return None
 
 

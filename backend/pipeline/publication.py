@@ -5,7 +5,9 @@ from backend.llm.client import get_model, extract_json
 from backend.publication_rules import is_working_paper_series
 from pydantic import BaseModel, field_validator
 from typing import Literal, Optional
+import contextlib
 import difflib
+import threading
 import re
 import logging
 import os
@@ -26,6 +28,58 @@ _CHUNK_RATE_LIMIT_WAIT_SECONDS = 90
 EXTRACTION_MAX_OUTPUT_TOKENS = 32000
 _MAX_TRUNCATION_SPLITS = 2
 _MIN_SPLIT_CHARS = 2000
+# Wall-clock budget for all LLM calls of one page (chunks, splits, diff
+# parts). Every call may run into the 300 s client timeout, and a long page
+# can make dozens of calls: without a budget two such pages held both
+# extraction loops for hours (production, 2 Dec 2026). 0 disables it.
+EXTRACTION_PAGE_BUDGET_SECONDS = float(os.environ.get('EXTRACTION_PAGE_BUDGET_SECONDS', '1800'))
+# Don't start a call with less time than this left in the page budget.
+_MIN_CALL_SECONDS = 60.0
+_LLM_CALL_TIMEOUT_SECONDS = 300.0
+
+_page = threading.local()
+
+
+@contextlib.contextmanager
+def page_deadline(seconds: float | None = None):
+    """Run one page's extraction under a wall-clock budget (see
+    EXTRACTION_PAGE_BUDGET_SECONDS); page_timed_out() then says whether a call
+    timed out or the budget ran out."""
+    seconds = EXTRACTION_PAGE_BUDGET_SECONDS if seconds is None else seconds
+    previous = (getattr(_page, "deadline", None), getattr(_page, "timed_out", False))
+    _page.deadline = time.monotonic() + seconds if seconds and seconds > 0 else None
+    _page.timed_out = False
+    try:
+        yield
+    finally:
+        _page.deadline, _page.timed_out = previous
+
+
+def page_timed_out() -> bool:
+    return getattr(_page, "timed_out", False)
+
+
+def _call_timeout(url: str) -> tuple[bool, float | None]:
+    """(may call, per-call timeout) under the current page budget."""
+    deadline = getattr(_page, "deadline", None)
+    if deadline is None:
+        return True, None
+    remaining = deadline - time.monotonic()
+    if remaining < _MIN_CALL_SECONDS:
+        _page.timed_out = True
+        logging.warning("Extraction budget of %.0fs used up for %s; giving up on this page for now",
+                        EXTRACTION_PAGE_BUDGET_SECONDS, url)
+        return False, None
+    return True, min(_LLM_CALL_TIMEOUT_SECONDS, remaining)
+
+
+def _timeout_kwargs(timeout: float | None) -> dict:
+    return {"timeout": timeout} if timeout is not None else {}
+
+
+def _note_timeout(result) -> None:
+    if getattr(result, "timed_out", False) is True:
+        _page.timed_out = True
 
 
 @dataclass
@@ -665,8 +719,12 @@ If no changes were detected, return an empty changes list."""
         for index, prompt in enumerate(prompts):
             if index and EXTRACTION_DELAY_SECONDS > 0:
                 time.sleep(EXTRACTION_DELAY_SECONDS)
+            may_call, timeout = _call_timeout(url)
+            if not may_call:
+                return ExtractionLLMResult(pubs=None)
             result = extract_json(prompt, PublicationChangeList,
-                                  max_tokens=EXTRACTION_MAX_OUTPUT_TOKENS)
+                                  max_tokens=EXTRACTION_MAX_OUTPUT_TOKENS, **_timeout_kwargs(timeout))
+            _note_timeout(result)
 
             if result.usage is not None:
                 log_llm_usage(
@@ -855,7 +913,12 @@ If no changes were detected, return an empty changes list."""
         model = get_model()
         logging.info(f"Extracting publications from {url} using LLM ({model})")
 
-        result = extract_json(prompt, PublicationExtractionList, max_tokens=EXTRACTION_MAX_OUTPUT_TOKENS)
+        may_call, timeout = _call_timeout(url)
+        if not may_call:
+            return ExtractionLLMResult(pubs=None)
+        result = extract_json(prompt, PublicationExtractionList, max_tokens=EXTRACTION_MAX_OUTPUT_TOKENS,
+                              **_timeout_kwargs(timeout))
+        _note_timeout(result)
 
         if result.usage is not None:
             log_llm_usage(

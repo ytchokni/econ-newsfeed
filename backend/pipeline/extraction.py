@@ -34,7 +34,7 @@ from backend.pipeline.chunking import chunk_page
 from backend.pipeline.html_fetcher import CONTENT_MAX_CHARS, HTMLFetcher
 from backend.enrichment.link_extractor import match_and_save_paper_links
 from backend.pipeline.paper_saver import PaperSaver, validate_title_change
-from backend.pipeline.publication import Publication
+from backend.pipeline.publication import Publication, page_deadline, page_timed_out
 from backend.publication_rules import (
     BACKFILL_STATUS_CHANGE_MAX_AGE_YEARS, INTERESTING_STATUS_TRANSITIONS, status_change_suppression_reason,
 )
@@ -57,6 +57,9 @@ class ExtractionOutcome:
     retry_after: float | None = None
     # Failed on the provider's side (5xx/connection), not because of the page.
     provider_error: bool = False
+    # Failed because a call timed out or the page budget ran out: the worker
+    # puts the page into its cooldown at once.
+    timed_out: bool = False
 
     @property
     def ok(self) -> bool:
@@ -78,8 +81,18 @@ def extract_one_url(url_row: dict, scrape_log_id: int | None = None) -> Extracti
 
     Uses diff-based extraction when a previous snapshot exists (non-seed),
     falling back to full extraction for seed URLs or when no snapshot is
-    available.
+    available. All LLM calls for the page share one wall-clock budget
+    (EXTRACTION_PAGE_BUDGET_SECONDS); a page that fails after a timeout is
+    marked timed_out.
     """
+    with page_deadline():
+        outcome = _extract_one_url(url_row, scrape_log_id)
+        if outcome.status == "failed" and outcome.retry_after is None and page_timed_out():
+            outcome.timed_out = True
+    return outcome
+
+
+def _extract_one_url(url_row: dict, scrape_log_id: int | None = None) -> ExtractionOutcome:
     url_id = url_row['id']
     url = url_row['url']
     researcher_id = url_row['researcher_id']
