@@ -336,7 +336,7 @@ def prefetch_disambiguation(first_name: str, last_name: str) -> None:
     last_name, _ = fix_encoding(last_name)
     first_name = normalize_name_case(first_name)
     last_name = normalize_name_case(last_name)
-    if fetch_one("SELECT id FROM researchers WHERE first_name = %s AND last_name = %s",
+    if fetch_one("SELECT id FROM researchers WHERE first_name = %s AND last_name = %s ORDER BY id LIMIT 1",
                  (first_name, last_name)):
         return
     candidates = fetch_all("SELECT id, first_name, last_name FROM researchers WHERE last_name = %s",
@@ -519,7 +519,7 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
 
     # 1. Exact match
     result = _fetch_one(
-        "SELECT id FROM researchers WHERE first_name = %s AND last_name = %s",
+        "SELECT id FROM researchers WHERE first_name = %s AND last_name = %s ORDER BY id LIMIT 1",
         (first_name, last_name),
     )
     if result:

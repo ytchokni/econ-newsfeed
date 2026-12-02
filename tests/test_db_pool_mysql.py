@@ -172,6 +172,56 @@ def test_exhausted_pool_names_the_holders(pools, caplog):
     assert "test_db_pool_mysql.py" in message and threading.current_thread().name in message
 
 
+def _duplicate_names(n: int = 2) -> None:
+    from backend.database.connection import execute_query
+    for _ in range(n):
+        execute_query("INSERT INTO researchers (first_name, last_name) VALUES ('Mariana', 'Macedo')")
+
+
+def test_fetch_one_matching_several_rows_does_not_leak(pools):
+    """The production leak (2 Dec 2026): two researchers share an exact name,
+    fetch_one read one row, closing raised "Unread result found", and the
+    connection was lost on its next checkout. ~40 of them emptied a pool of 20."""
+    from backend.database.connection import fetch_one
+    _duplicate_names()
+    for _ in range(API_POOL_SIZE * 4):
+        row = fetch_one("SELECT id FROM researchers WHERE first_name = %s AND last_name = %s",
+                        ("Mariana", "Macedo"))
+        assert row is not None
+    assert pools.api.checked_out() == 0
+    assert pools.api._cnx_queue.qsize() == API_POOL_SIZE
+
+
+def test_connection_returned_with_unread_rows_is_not_lost(pools, caplog):
+    """Any caller leaving rows unread (an unbuffered cursor and one fetchone)
+    gets its connection reset by reconnecting, not dropped from the pool."""
+    from backend.database.connection import fetch_one, get_connection
+    _duplicate_names()
+    with caplog.at_level(logging.WARNING, logger="backend.database.connection"):
+        for _ in range(API_POOL_SIZE * 4):
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute("SELECT id FROM researchers WHERE last_name = 'Macedo'")
+            cur.fetchone()
+            conn.close()  # rows left unread; the cursor is never closed
+    assert fetch_one("SELECT COUNT(*) AS n FROM researchers")["n"] == 2
+    assert pools.api.checked_out() == 0
+    assert pools.api._cnx_queue.qsize() == API_POOL_SIZE
+    assert any("could not reset" in r.getMessage() for r in caplog.records)
+
+
+def test_disambiguation_prefetch_with_duplicate_names_keeps_the_pool(pools):
+    """The call site from the production logs ("Disambiguation prefetch
+    failed for ...: Unread result found" on the cesarhidalgo.com coauthors)."""
+    from backend.database.researchers import disambiguation_prefetch, prefetch_disambiguation
+    _duplicate_names()
+    with disambiguation_prefetch():
+        for _ in range(WORKER_POOL_SIZE * 4):
+            _in_worker_thread(lambda: prefetch_disambiguation("Mariana", "Macedo"))
+    assert _all_returned(pools)
+    assert pools.worker._cnx_queue.qsize() == WORKER_POOL_SIZE
+
+
 def test_nested_scope_reuses_the_outer_connection(pools):
     from backend.database.connection import connection_scope, fetch_one
     with connection_scope() as outer:

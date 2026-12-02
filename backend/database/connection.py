@@ -119,11 +119,34 @@ class TrackedConnection(PooledMySQLConnection):
         self._checkout = checkout
 
     def close(self) -> None:
-        if self.__dict__.get("_cnx") is None:
+        """Return the connection to the pool; never raises, never loses it.
+
+        The library's close() resets the session and re-queues the connection
+        even when the reset fails, e.g. on "Unread result found" after a
+        fetchone() that left rows behind. That dirty connection then failed
+        its health check on the next checkout, after leaving the queue, and
+        was lost: production lost ~40 such connections in a minute on
+        2 Dec 2026. A connection that cannot be reset is disconnected before
+        it goes back, so the next checkout reconnects it.
+        """
+        cnx = self.__dict__.get("_cnx")
+        if cnx is None:
             return
         pool = self._cnx_pool
         pool._forget(self)
-        super().close()
+        self._cnx = None
+        try:
+            if pool.reset_session:
+                cnx.reset_session()
+        except Exception as e:
+            logger.warning("DB pool %s: could not reset a returned connection (%s: %s); reconnecting it "
+                           "(checked out from %s)", pool.kind, type(e).__name__, e,
+                           self._checkout.site if self._checkout else "?")
+            try:
+                cnx.disconnect()
+            except Exception:
+                pass
+        pool.add_connection(cnx)
 
     def __del__(self):
         cnx = self.__dict__.get("_cnx")
@@ -155,7 +178,17 @@ class TrackedPool(MySQLConnectionPool):
                 cnx = self._cnx_queue.get(block=False)
             except Exception as err:  # queue.Empty
                 raise PoolError("Failed getting connection; pool exhausted") from err
-            if not cnx.is_connected() or self._config_version != cnx.pool_config_version:
+            try:
+                healthy = cnx.is_connected()
+            except Exception:
+                # The ping itself can raise (unread results): never let the
+                # connection escape the pool here, reconnect it instead.
+                healthy = False
+                try:
+                    cnx.disconnect()
+                except Exception:
+                    pass
+            if not healthy or self._config_version != cnx.pool_config_version:
                 cnx.config(**self._cnx_config)
                 try:
                     cnx.reconnect()
@@ -391,10 +424,17 @@ def fetch_all(query: str, params: tuple | list | None = None) -> list[dict]:
 
 
 def fetch_one(query: str, params: tuple | list | None = None) -> dict | None:
-    """Execute a query and fetch one result as a dict, or None."""
+    """Execute a query and fetch one result as a dict, or None.
+
+    The cursor is buffered: with an unbuffered cursor a query matching more
+    than one row left rows unread, closing raised "Unread result found", and
+    the connection was lost to the pool (production, 2 Dec 2026: duplicate
+    researcher names). A query that may match several rows should still say
+    which one it wants (ORDER BY ... LIMIT 1).
+    """
     conn, should_close = _get_scoped_or_new_connection()
     try:
-        with conn.cursor(dictionary=True) as cursor:
+        with conn.cursor(dictionary=True, buffered=True) as cursor:
             cursor.execute(query, params)
             return cursor.fetchone()
     finally:
