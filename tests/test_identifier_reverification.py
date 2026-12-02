@@ -279,6 +279,9 @@ class TestTitleVariants:
         ("health", "wealth", False),           # one letter swapped: real words
         ("content", "context", False),
         ("microeconomic", "macroeconomic", False),
+        ("margin", "marginal", False),         # not an inflection
+        ("person", "personal", False),
+        ("nation", "national", False),
         ("trade", "track", False),
         ("policy", "politics", False),
     ])
@@ -370,6 +373,12 @@ class TestTitleVariants:
         ("Three Essays in Development Economics", "Three Essays on Development Economics", "dissertation"),
         ("Essays in Labor Economics", "Essays in Labor Economics: Evidence from Brazil", "dissertation"),
         ("Three Essays in Development Economics", "Three Essays in Development Economic", "article"),
+        # Thesis-like titles with specific topics too (second review of #310).
+        ("Essays on Firm Dynamics", "Essays in Firm Dynamics", "dissertation"),
+        ("Essays on Education and Inequality", "Essays in Education and Inequality", "dissertation"),
+        ("Three Essays on Household Behavior", "Three Essays in Household Behaviour", "dissertation"),
+        ("Essays on Firm Dynamics", "Essays on Firm Dynamics: Evidence from Chile", "dissertation"),
+        ("Essays on Firm Dynamics", "Essays in Firm Dynamics", "article"),
     ])
     def test_generic_thesis_titles_without_shared_author_stay_cleared(self, ours, theirs, type_):
         w = work("W24", theirs, ["Wei Zhang"], type_=type_)
@@ -621,9 +630,18 @@ class TestReclassifyCleared:
 
         assert script._reclassify_log_path(MagicMock(apply=False, log=None)) is None
         assert script._reclassify_log_path(MagicMock(apply=False, log=str(tmp_path / "x.log"))) == tmp_path / "x.log"
-        with patch.object(script.Path, "is_dir", return_value=True):
+        with patch.object(script.Path, "is_dir", return_value=True), patch.object(script.os, "access", return_value=True):
             path = script._reclassify_log_path(MagicMock(apply=True, log=None))
         assert str(path).startswith("/backups/reverify-reclassify-")
+
+    def test_apply_refuses_without_a_writable_log_location(self):
+        from scripts import reverify_openalex_ids as script
+
+        with patch.object(script.Path, "is_dir", return_value=False), pytest.raises(SystemExit, match="--log"):
+            script._reclassify_log_path(MagicMock(apply=True, log=None))
+        with patch.object(script.Path, "is_dir", return_value=True), patch.object(script.os, "access", return_value=False), \
+                pytest.raises(SystemExit):
+            script._reclassify_log_path(MagicMock(apply=True, log=None))
 
     def test_undo_clear_records_the_new_reason(self):
         with patch.object(iv, "get_connection") as get_conn:

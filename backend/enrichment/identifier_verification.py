@@ -127,7 +127,7 @@ def _garbled_variant(x: str, y: str) -> bool:
     return bool(diffs) and all(not c.isascii() and not d.isascii() for c, d in diffs)
 
 
-_INFLECTIONS = ('s', 'es', 'ed', 'ing', 'al')
+_INFLECTIONS = ('s', 'es', 'ed', 'ing')
 
 
 def _inflected(x: str, y: str) -> bool:
@@ -246,10 +246,17 @@ _FIELD_WORDS = {
 }
 
 
+_THESIS_WORDS = {'essay', 'essays', 'thesis', 'dissertation'}
+
+
 def _specific_title(title: str | None) -> bool:
-    """At least two words that are neither function, generic thesis nor field words,
-    so a typo-level or main-title match without a shared author means something."""
-    words = [w for w in _clean_title(title).split()
+    """A title that a typo-level or main-title match without a shared author can
+    rest on: not thesis-like ("Essays on Firm Dynamics" is a common thesis title)
+    and with at least two words that are neither function, generic nor field words."""
+    words = _clean_title(title).split()
+    if _THESIS_WORDS & set(words):
+        return False
+    words = [w for w in words
              if w not in _FUNCTION_WORDS and w not in _GENERIC_TITLE_WORDS and w not in _FIELD_WORDS]
     return len(words) >= 2
 

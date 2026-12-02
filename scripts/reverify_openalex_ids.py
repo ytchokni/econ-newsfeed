@@ -26,12 +26,17 @@ dry run, --apply and reruns after a deploy pay once; --purge-cache when done.
 --reclassify-cleared re-runs today's rules on earlier book_mismatch and
 no_author_overlap clears against the cached works (no OpenAlex requests) and,
 with --apply, restores the ones no longer cleared as review/"<new reason> (was
-<old reason>)", logging each line to /backups/reverify-reclassify-<time>.log.
+<old reason>)", logging each line to /backups/reverify-reclassify-<time>.log
+(it refuses to apply without /backups or --log FILE). In production:
+
+    docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm --user root \
+        -v /backups:/backups api python scripts/reverify_openalex_ids.py --reclassify-cleared --apply
 """
 import argparse
 import collections
 import csv
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -107,14 +112,21 @@ def _undo(args):
 
 
 def _reclassify_log_path(args):
-    """--log, or with --apply a timestamped file under /backups when it exists."""
+    """--log, or with --apply a timestamped file under /backups.
+
+    --apply refuses to run without a writable log location: in the api
+    container /backups exists only when mounted (-v /backups:/backups).
+    """
     if args.log:
         return Path(args.log)
+    if not args.apply:
+        return None
     backups = Path("/backups")
-    if args.apply and backups.is_dir():
-        from datetime import datetime, timezone
-        return backups / f"reverify-reclassify-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.log"
-    return None
+    if not (backups.is_dir() and os.access(backups, os.W_OK)):
+        raise SystemExit("--reclassify-cleared --apply needs a log: mount /backups "
+                         "(docker compose run -v /backups:/backups ...) or pass --log FILE")
+    from datetime import datetime, timezone
+    return backups / f"reverify-reclassify-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.log"
 
 
 def _reclassify_cleared(args):
