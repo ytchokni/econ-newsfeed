@@ -437,6 +437,21 @@ class TestScrapeWorker:
 # Fetcher thread safety
 # ---------------------------------------------------------------------------
 
+class TestSchemaReady:
+    def test_waits_for_the_opt_out_table(self):
+        """deploy.sh restarts the scraper before the API migrates: on the first
+        #256 deploy the crawl list's opt-out table may not exist yet."""
+        def fetch(sql, params=None):
+            if "researcher_optout_urls" in sql:
+                raise RuntimeError("1146: Table 'researcher_optout_urls' doesn't exist")
+            return None
+        with patch.object(scrape_worker, "fetch_one", side_effect=fetch):
+            assert scrape_worker.schema_ready() is False
+        with patch.object(scrape_worker, "fetch_one", return_value=None) as fetch_one:
+            assert scrape_worker.schema_ready() is True
+        assert any("researcher_optout_urls" in c.args[0] for c in fetch_one.call_args_list)
+
+
 class TestDnsPinSharing:
     def test_pin_survives_until_last_user_exits(self):
         from backend.pipeline import html_fetcher as hf

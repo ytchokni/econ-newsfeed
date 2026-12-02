@@ -28,10 +28,12 @@ _SCHEMA_WAIT_SECONDS = 30
 
 
 def schema_ready() -> bool:
-    """True once the API has added the columns this worker writes."""
+    """True once the API has added the tables and columns this worker uses."""
     try:
         fetch_one("SELECT is_fetch_run, resumed_count FROM scrape_log LIMIT 1")
         fetch_one("SELECT scrape_checked_at FROM researcher_urls LIMIT 1")
+        # The crawl list skips opted-out URLs (Researcher.get_all_researcher_urls).
+        fetch_one("SELECT 1 FROM researcher_optout_urls LIMIT 1")
         return True
     except Exception as e:
         logger.warning("Waiting for the API's schema migrations: %s: %s", type(e).__name__, e)
