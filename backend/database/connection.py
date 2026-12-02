@@ -136,6 +136,9 @@ class TrackedConnection(PooledMySQLConnection):
         pool._forget(self)
         self._cnx = None
         try:
+            # Rows a caller left unread make the reset fail: discard them first.
+            if getattr(cnx, "unread_result", False):
+                cnx.consume_results()
             if pool.reset_session:
                 cnx.reset_session()
         except Exception as e:
