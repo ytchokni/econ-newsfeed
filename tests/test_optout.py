@@ -105,15 +105,17 @@ def test_add_researcher_url_inserts_other_urls():
     assert "INSERT IGNORE INTO researcher_urls" in execute.call_args.args[0]
 
 
-def test_searlo_approval_goes_through_the_guard():
+def test_searlo_approval_goes_through_the_miner_store_guard():
+    """Admin approval delegates to the miner store, whose enqueue/_preflight
+    refuse opted-out names and URLs (tests/test_mining_store.py)."""
     from backend.database import discoveries
-    row = {"researcher_id": 3, "url": "https://janedoe.example/", "subpages": None}
-    with patch("backend.database.discoveries.fetch_one", return_value=row), \
-         patch("backend.database.discoveries.execute_query"), \
-         patch("backend.database.researchers.fetch_one", side_effect=_optout_hit_for), \
+    with patch("backend.discovery.searlo_review.approve_one",
+               return_value={"approved": False, "reason": "URL belongs to a researcher who opted out"}) as approve, \
          patch("backend.database.researchers.execute_query") as insert:
-        discoveries.approve_discovery(9)
+        result = discoveries.approve_discovery(9)
+    approve.assert_called_once_with(9)
     insert.assert_not_called()
+    assert result["approved"] is False
 
 
 def _blocked_by(stored_first, stored_last, first, last):

@@ -5,7 +5,7 @@ from backend.database.researchers import RECHECK_REASONS_SQL, TOO_LARGE_RECHECK_
 
 class Researcher:
     @staticmethod
-    def get_all_researcher_urls() -> list[dict]:
+    def get_all_researcher_urls(checked_before=None) -> list[dict]:
         """Retrieve researcher URLs the scrape job should fetch.
 
         Active URLs, plus URLs deactivated as ``response_too_large`` or
@@ -14,6 +14,10 @@ class Researcher:
         moved off a heavy host (e.g. Google Sites) shrinks, a private one can
         be published again, and without a recheck it would stay off forever.
         A successful fetch reactivates it; a failing one resets the clock.
+
+        checked_before: only URLs a fetch pass has not processed since this
+        time (researcher_urls.scrape_checked_at), so a resumed pass skips
+        the URLs it already did before it was interrupted.
 
         URLs of researchers who opted out are never returned, whichever way
         they became eligible.
@@ -25,4 +29,8 @@ class Researcher:
             "AND ru.deactivated_at < NOW() - INTERVAL %s DAY)) "
             "AND " + url_not_opted_out_sql("ru.url")
         )
-        return fetch_all(query, (TOO_LARGE_RECHECK_DAYS,))
+        params: tuple = (TOO_LARGE_RECHECK_DAYS,)
+        if checked_before is not None:
+            query += " AND (scrape_checked_at IS NULL OR scrape_checked_at < %s)"
+            params += (checked_before,)
+        return fetch_all(query + " ORDER BY id", params)
