@@ -10,9 +10,11 @@ Each candidate's work is fetched by ID (50 per filter request, charged to the
 shared daily OpenAlex budget) and classified:
 
 - verified: the work's title and an author match the paper.
-- cleared: clear evidence the work is another one: no shared author surname,
-  a book whose title is not the paper's (a variant of the paper's title goes
-  to review when the book shares an author surname or lists no authors), or a
+- cleared: clear evidence the work is another one: no shared author surname
+  (unless the titles differ only by typos/spelling, or the paper is a thesis's
+  main title), a book whose title is not the paper's (a variant of the paper's
+  title, up to two respelled/inflected words, goes to review when the book
+  shares an author surname or lists no authors), or a
   title that exactly matches a different paper in the database. The DOI, OpenAlex ID, OpenAlex coauthors
   and topics, an abstract copied from the work, and the matching
   paper_links.doi are removed; the paper becomes eligible for enrichment again.
@@ -43,6 +45,9 @@ logger = logging.getLogger(__name__)
 CUTOFF = '2026-10-16'
 BATCH_SIZE = 50
 _SELECT = 'id,doi,title,display_name,type,authorships,abstract_inverted_index,publication_year'
+# Clears whose rules changed after they were applied (title variants, #306 and
+# later); belongs_to_other_paper is left alone, its owners may since be merged.
+RECLASSIFY_REASONS = ('book_mismatch', 'no_author_overlap')
 _BOOK_TYPES = {'book', 'edited-book', 'monograph', 'reference-book', 'book-set', 'book-series'}
 
 
@@ -89,44 +94,124 @@ def _romanisation_ambiguous(authors: list[dict], work_names: list[str]) -> bool:
 
 
 _FUNCTION_WORDS = {'and', 'for', 'of', 'the', 'in', 'on', 'a', 'an', 'to', 'with'}
+# British/American spellings, applied to both words: decentralised/decentralized,
+# organisation/organization, analyse/analyze, labour/labor, modelling/modeling.
+_SPELLING = [
+    (re.compile(r'isation(s?)$'), r'ization\1'),
+    (re.compile(r'is(e|ed|es|ing|er|ers)$'), r'iz\1'),
+    (re.compile(r'ys(e|ed|es|ing)$'), r'yz\1'),
+    (re.compile(r'our(s?)$'), r'or\1'),
+    (re.compile(r'll(ed|ing|er|ers)$'), r'l\1'),
+]
+
+
+def _spelling_key(word: str) -> str:
+    if len(word) < 6:
+        return word
+    for pattern, repl in _SPELLING:
+        word = pattern.sub(repl, word)
+    return word
+
+
+def _same_spelling(x: str, y: str) -> bool:
+    """The same word up to accents or British/American spelling."""
+    return _fold(x) == _fold(y) or _spelling_key(_fold(x)) == _spelling_key(_fold(y))
+
+
+def _garbled_variant(x: str, y: str) -> bool:
+    """Same word with accented letters garbled (mojibake): forât/forêt.
+    Every differing position holds a non-ASCII letter on both sides."""
+    if len(x) != len(y) or len(x) < 4:
+        return False
+    diffs = [(c, d) for c, d in zip(x, y) if c != d]
+    return bool(diffs) and all(not c.isascii() and not d.isascii() for c, d in diffs)
+
+
+def _word_variant(x: str, y: str) -> bool:
+    """One word replaced by an inflection or spelling variant of itself
+    (rule/rules, labor/labour, decentralized/decentralised, forât/forêt).
+    Shared prefix of max(3, shorter length - 2) catches inflections and typos;
+    content swaps (Trade/Aid, Micro/Macroeconomic, Health/Wealth) differ early."""
+    if _same_spelling(x, y) or _garbled_variant(x, y):
+        return True
+    need = max(3, min(len(x), len(y)) - 2)
+    return len(x) >= need and len(y) >= need and x[:need] == y[:need]
+
+
+_MAX_WORD_CHANGES = 2
 
 
 def _main_titles_variant(a: str, b: str) -> bool:
-    """Two main titles that differ only in function words, or in one word
-    replaced by an inflection or spelling variant (rule/rules, labor/labour)."""
+    """Two titles that differ only in function words, respellings
+    (labor/labour, -ized/-ised, accents) and at most two inflections or typos
+    (rule/rules, Developmen, forât/forêt, Industrialisierun g). At least one
+    content word must stay the same up to spelling."""
     from difflib import SequenceMatcher
     wa, wb = a.split(), b.split()
-    content_replacements = 0
+    changes = 0
+    shared_content = False
     for op, i1, i2, j1, j2 in SequenceMatcher(None, wa, wb, autojunk=False).get_opcodes():
+        x, y = wa[i1:i2], wb[j1:j2]
         if op == 'equal':
+            shared_content = shared_content or any(w not in _FUNCTION_WORDS for w in x)
             continue
-        changed = wa[i1:i2] + wb[j1:j2]
-        if all(w in _FUNCTION_WORDS for w in changed):
+        if all(w in _FUNCTION_WORDS for w in x + y):
             continue
-        if op == 'replace' and i2 - i1 == 1 and j2 - j1 == 1:
-            x, y = wa[i1], wb[j1]
-            need = max(3, min(len(x), len(y)) - 2)
-            if len(x) >= need and len(y) >= need and x[:need] == y[:need]:
-                content_replacements += 1
-                continue
-        return False
-    return content_replacements <= 1
+        if op != 'replace':
+            return False  # a content word added or dropped
+        if ''.join(x) == ''.join(y):
+            changes += 1  # a word split in two
+            continue
+        x = [w for w in x if w not in _FUNCTION_WORDS]
+        y = [w for w in y if w not in _FUNCTION_WORDS]
+        if len(x) != len(y) or not all(_word_variant(p, q) for p, q in zip(x, y)):
+            return False
+        for p, q in zip(x, y):
+            if _same_spelling(p, q):
+                shared_content = True  # labor/labour, accents: the same word
+            else:
+                changes += 1  # an inflection or typo
+    return shared_content and changes <= _MAX_WORD_CHANGES
 
 
-def _book_title_variant(title: str | None, book_title: str | None) -> bool:
+def _clean_title(title: str | None) -> str:
+    return normalize_title((title or '').replace('&', ' and '))
+
+
+def _main_title(title: str | None) -> str:
+    """The title before a subtitle (':' or a spaced dash)."""
+    return _clean_title(re.split(r':|\s[-\u2013\u2014]\s', title or '', maxsplit=1)[0])
+
+
+def _book_title_variant(title: str | None, book_title: str | None, allow_one_word: bool = False) -> bool:
     """The paper names the book itself: equal heads before ':'/',' or one a prefix,
-    or main titles (before ':') that differ only in function words or one
-    inflected/respelled word."""
-    clean = lambda t: normalize_title((t or '').replace('&', ' and '))
-    head = lambda t: clean(re.split(r'[:,]', t or '', maxsplit=1)[0])
+    or main titles (before ':' or a dash) that differ only in function words or
+    inflected/respelled words. With allow_one_word (the book shares an author
+    surname), a one-word title equal to the book's main title counts too."""
+    head = lambda t: _clean_title(re.split(r'[:,]', t or '', maxsplit=1)[0])
     a, b = head(title), head(book_title)
     if len(a.split()) >= 2 and len(b.split()) >= 2 and (a.startswith(b) or b.startswith(a)):
         return True
-    main = lambda t: clean((t or '').split(':', 1)[0])
-    a, b = main(title), main(book_title)
+    a, b = _main_title(title), _main_title(book_title)
+    if allow_one_word and a and a == b and has_title_identity(a):
+        return True
     if len(a.split()) < 2 or len(b.split()) < 2:
         return False
     return a.startswith(b) or b.startswith(a) or _main_titles_variant(a, b)
+
+
+def _title_variant(title: str | None, work_title: str | None) -> bool:
+    """Whole titles that differ only by typos, spelling or inflection."""
+    a, b = _clean_title(title), _clean_title(work_title)
+    return len(a.split()) >= 2 and len(b.split()) >= 2 and _main_titles_variant(a, b)
+
+
+def _is_dissertation_main_title(title: str | None, work_title: str | None) -> bool:
+    """The paper's whole title is the thesis's main title, with at least two
+    content words (a one-word "Editorial" or "Introduction" never counts)."""
+    ours = _clean_title(title)
+    return ours == _main_title(work_title) and \
+        len([w for w in ours.split() if w not in _FUNCTION_WORDS]) >= 2
 
 
 def _surname_overlap(authors: list[dict], work_names: list[str]) -> bool:
@@ -213,7 +298,8 @@ def classify(paper: dict, work: dict | None, authors: list[dict],
             if _book_title_variant(paper.get('title'), work_title):
                 return Verdict('review', 'book_has_no_authors')
             return Verdict('cleared', 'book_mismatch', clear_abstract=abstract_from_work)
-        if _surname_overlap(authors, work_names) and _book_title_variant(paper.get('title'), work_title):
+        if _surname_overlap(authors, work_names) and \
+                _book_title_variant(paper.get('title'), work_title, allow_one_word=True):
             # The author's own book or volume with a subtitle/volume number.
             return Verdict('review', 'book_title_variant')
         return Verdict('cleared', 'book_mismatch', clear_abstract=abstract_from_work)
@@ -230,6 +316,13 @@ def classify(paper: dict, work: dict | None, authors: list[dict],
         if title_ok:
             # Same title, no shared surname: a namesake work or a name we cannot match.
             return Verdict('review', 'title_match_no_author_overlap')
+        if _title_variant(paper.get('title'), work_title):
+            # A typo or respelling of the title (Developmen/Development): a
+            # corporate or unmatched author name, not another work.
+            return Verdict('review', 'title_variant_no_author_overlap')
+        if (work.get('type') or '') == 'dissertation' and _is_dissertation_main_title(paper.get('title'), work_title):
+            # The paper is the thesis's main title ("AI at work: how AI reshapes ...").
+            return Verdict('review', 'dissertation_title_no_author_overlap')
         if _romanisation_ambiguous(authors, work_names):
             return Verdict('review', 'possible_name_variant')
         return Verdict('cleared', 'no_author_overlap', clear_abstract=abstract_from_work)
@@ -516,11 +609,24 @@ def get_undo_candidates(paper_ids: list[int] | None = None, reason: str | None =
     )
 
 
-def undo_clear(paper_id: int, openalex_id: str) -> str:
+def get_cleared_for_reclassification(reasons: tuple[str, ...] = RECLASSIFY_REASONS) -> list[dict]:
+    """Cleared, not restored checks with these reasons, shaped like plan_batch's papers
+    (openalex_id is the cleared ID, which the paper itself no longer carries)."""
+    return fetch_all(
+        f"""SELECT p.id, p.title, p.doi, c.openalex_id, p.abstract, c.reason AS cleared_reason
+            FROM openalex_identifier_checks c JOIN papers p ON p.id = c.paper_id
+            WHERE c.verdict = 'cleared' AND c.restored_at IS NULL AND c.backup IS NOT NULL
+              AND c.reason IN ({','.join(['%s'] * len(reasons))})
+            ORDER BY p.id""",
+        tuple(reasons),
+    )
+
+
+def undo_clear(paper_id: int, openalex_id: str, reason: str = 'undone') -> str:
     """Restore a clear from its backup. Returns 'restored' or why it was skipped.
 
-    Only while the paper is still unenriched; the check becomes review/undone so
-    later runs skip it and it stays on the review list.
+    Only while the paper is still unenriched; the check becomes review/`reason`
+    so later runs skip it and it stays on the review list.
     """
     import json
     with get_connection() as conn:
@@ -567,9 +673,9 @@ def undo_clear(paper_id: int, openalex_id: str) -> str:
                 cursor.execute('UPDATE paper_links SET doi = %s WHERE id = %s AND paper_id = %s AND doi IS NULL',
                                (link['doi'], link['id'], paper_id))
             cursor.execute(
-                """UPDATE openalex_identifier_checks SET verdict = 'review', reason = 'undone',
+                """UPDATE openalex_identifier_checks SET verdict = 'review', reason = %s,
                        restored_at = UTC_TIMESTAMP() WHERE paper_id = %s AND openalex_id = %s""",
-                (paper_id, openalex_id))
+                (reason, paper_id, openalex_id))
             conn.commit()
             return 'restored'
         except Exception:
