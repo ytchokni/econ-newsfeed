@@ -134,12 +134,21 @@ def is_journal_venue(venue: str | None) -> bool:
 def status_change_suppression_reason(new_status: str | None, venue: str | None,
                                      year, reference_year: int,
                                      published_max_age_years: int | None = None,
-                                     max_age_years: int | None = None) -> str | None:
+                                     max_age_years: int | None = None,
+                                     old_status_observed: bool = True) -> str | None:
     """Why a forward status_change event would be spurious, or None if plausible.
 
     max_age_years, when given, bounds every status (the long-page backfill,
     whose entries may have sat unread on the page for years).
+
+    old_status_observed=False (passed only by the first full read of a page
+    earlier extractions saw cut off) means no earlier snapshot of the paper
+    recorded the status it moves away from, so the "change" may be years old
+    (a legacy row stored as a working paper while its page already said
+    "forthcoming").
     """
+    if not old_status_observed:
+        return "old status never observed"
     if new_status in JOURNAL_STATUSES and not is_journal_venue(venue):
         return "no journal venue"
     if max_age_years is not None:
