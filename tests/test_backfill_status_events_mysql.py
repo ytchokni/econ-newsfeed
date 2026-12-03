@@ -445,3 +445,51 @@ def test_cleanup_script_flags_events_from_unobserved_status(db):
     assert [(r["title"][:22], reason) for r, reason in found] == [
         ("Online Business Models", "old status never observed")]
     assert find_spurious(rows, unobserved_since=datetime(2026, 12, 3)) == []
+
+
+def _html_with_top(entry: str, extra: str = "") -> str:
+    """A long page whose first entry is `entry`, inside the 20k characters
+    earlier extractions saw (the MIT page: the JPE entry at character 598)."""
+    return _html(extra=extra).replace("<ul>", f"<ul><li>{entry}</li>", 1)
+
+
+def _changed_long_page_with_top(owner_id: int, old_entry: str, new_entry: str) -> int:
+    url_id = _long_page(owner_id, _html_with_top(old_entry))
+    _exec("UPDATE html_content SET raw_html = %s WHERE url_id = %s",
+          (_html_with_top(new_entry, extra="<li>A brand new study of monetary policy and housing. Mimeo.</li>"),
+           url_id))
+    return url_id
+
+
+ONLINE = "Online Business Models, Digital Ads, and User Welfare"
+JPE_ENTRY = f"{ONLINE} forthcoming, Journal of Political Economy. With D. Huttenlocher, A. Ozdaglar, J. Siderius."
+
+
+def test_unchanged_top_entry_on_changed_long_page_is_not_announced(db):
+    """Event 16462's shape on the changed-long-page path: the entry was in the
+    text earlier extractions read, it did not change, only the stored status
+    (a March misread) differs. Not news."""
+    kang = _researcher("Elliot", "Kang")
+    url_id = _changed_long_page_with_top(kang, JPE_ENTRY, JPE_ENTRY)
+    pid = _legacy_paper(ONLINE, "working_paper", kang)
+
+    outcome, _ = _extract(url_id, [_pub(ONLINE, "accepted", "Journal of Political Economy", year="2025")])
+
+    assert outcome.ok
+    assert _events() == []
+    assert _q("SELECT status FROM papers WHERE id = %s", (pid,))[0]["status"] == "accepted"
+
+
+def test_top_entry_changed_in_the_same_edit_is_announced(db):
+    """Review of #315: a seeded paper without a snapshot whose entry genuinely
+    changed in the edit that triggers the first full read is news."""
+    kang = _researcher("Elliot", "Kang")
+    url_id = _changed_long_page_with_top(
+        kang, f"{ONLINE} Working paper. With D. Huttenlocher, A. Ozdaglar, J. Siderius.", JPE_ENTRY)
+    pid = _legacy_paper(ONLINE, "working_paper", kang)
+
+    outcome, _ = _extract(url_id, [_pub(ONLINE, "accepted", "Journal of Political Economy", year="2025")])
+
+    assert outcome.ok
+    assert [(e["paper_id"], e["old_status"], e["new_status"]) for e in _events()] == [
+        (pid, "working_paper", "accepted")]

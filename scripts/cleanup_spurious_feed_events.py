@@ -354,7 +354,9 @@ def main(argv=None) -> int:
                         help="also flag status_change events recorded since this date whose old "
                              "status no earlier snapshot recorded (opt-in; review before deleting)")
     parser.add_argument("--event-ids", metavar="ID,ID",
-                        help="only these feed event ids (e.g. a reviewed subset of a dry run)")
+                        help="only these feed event ids (e.g. a reviewed subset of a dry run). Without "
+                             "--unobserved-since, the unobserved-status rule is on for these ids "
+                             "whatever their date")
     args = parser.parse_args(argv)
 
     from backend.database import fetch_all, get_connection

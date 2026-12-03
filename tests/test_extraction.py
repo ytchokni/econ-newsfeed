@@ -58,7 +58,7 @@ class TestExtractOneUrl:
         assert outcome.ok
         mocks["persist"].assert_called_once_with(
             "https://example.com/pubs", 1, pubs, is_seed=False, event_date=None, existing_status_events=False,
-            first_full_read=False,
+            require_observed_old_status=False,
         )
         mocks["mark"].assert_called_once_with(1, "h1")
 

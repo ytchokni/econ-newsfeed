@@ -361,3 +361,38 @@ class TestCleanupScript:
         from scripts.cleanup_spurious_feed_events import BACKED_UP_TABLES, _RESTORE_GUARDS
         assert [t for t, _ in BACKED_UP_TABLES] == ["feed_events", "digest_deliveries", "feed_event_reviews"]
         assert set(_RESTORE_GUARDS) == {t for t, _ in BACKED_UP_TABLES}
+
+
+class TestUnchangedEntryCheck:
+    """Which papers on a changed long page's first full read need a snapshot
+    that recorded their old status (backend.pipeline.extraction._unchanged_entry_check)."""
+
+    TITLE = "Online Business Models, Digital Ads, and User Welfare"
+
+    def _check(self, previous_text, text):
+        from backend.pipeline.extraction import _unchanged_entry_check
+        return _unchanged_entry_check(previous_text, text)
+
+    def _page(self, entry, at_tail=False):
+        filler = " ".join(f"Paper number {i} on trade and labor markets. Mimeo." for i in range(600))
+        return f"{filler} {entry}" if at_tail else f"{entry} {filler}"
+
+    def test_title_in_the_never_extracted_tail(self):
+        entry = f"{self.TITLE} forthcoming, Journal of Political Economy"
+        page = self._page(entry, at_tail=True)
+        assert len(page) > 20000
+        assert self._check(page, page + " A new paper.")(self.TITLE) is True
+
+    def test_unchanged_entry_in_the_extracted_text(self):
+        entry = f"{self.TITLE} forthcoming, Journal of Political Economy"
+        assert self._check(self._page(entry), self._page(entry) + " A new paper.")(self.TITLE) is True
+
+    def test_entry_changed_in_this_edit(self):
+        old = self._page(f"{self.TITLE} Working paper, 2024")
+        new = self._page(f"{self.TITLE} forthcoming, Journal of Political Economy")
+        assert self._check(old, new)(self.TITLE) is False
+
+    def test_entry_no_longer_found(self):
+        old = self._page(f"{self.TITLE} Working paper, 2024")
+        new = self._page("Online Business Models and Ads: forthcoming, Journal of Political Economy")
+        assert self._check(old, new)(self.TITLE) is False
