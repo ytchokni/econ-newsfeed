@@ -252,6 +252,14 @@ _EXTRACTION_BUDGET_SHARE = 0.8
 # JEL classification and the bio backfill share this lane.
 _BACKGROUND_BUDGET_SHARE = 0.2
 _EXTRACTION_CLAIMED_WAIT_SECONDS = 30
+# Long-page re-reads (backend.database.extraction_queue, `long_reread`) take
+# several calls each and are mostly silent; at most this many run at once so
+# the other loops keep extracting the changed pages that make the feed
+# (3 Dec 2026: both loops on re-reads, diff extractions down to a trickle).
+_EXTRACTION_LONG_REREAD_SLOTS = max(1, int(os.environ.get('EXTRACTION_LONG_REREAD_SLOTS', '1')))
+# A loop re-polls the queue after this long even mid-batch, so the order
+# reflects pages that changed or aged since (a 200-page batch takes a day).
+_EXTRACTION_REQUEUE_SECONDS = 900
 
 _extraction_thread = None
 _extraction_threads: list[threading.Thread] = []
@@ -264,14 +272,18 @@ class _ExtractionClaims:
     Each loop polls the same prioritised queue; a page is taken by one loop
     at a time, two pages of one researcher are never extracted at once (they
     often list the same papers), and a page another loop finished from a
-    stale batch is skipped rather than extracted twice.
+    stale batch is skipped rather than extracted twice. At most
+    `long_reread_slots` long-page re-reads run at once.
     """
 
-    def __init__(self):
+    def __init__(self, long_reread_slots: int | None = None):
         self._lock = threading.Lock()
         self._urls: set[int] = set()
         self._researchers: set = set()
         self._done: dict[int, str | None] = {}
+        self._long_slots = (long_reread_slots if long_reread_slots is not None
+                            else _EXTRACTION_LONG_REREAD_SLOTS)
+        self._long: set[int] = set()
 
     def claim(self, row: dict) -> bool:
         url_id, researcher_id = row['id'], row.get('researcher_id')
@@ -280,15 +292,20 @@ class _ExtractionClaims:
                 return False
             if url_id in self._done and self._done[url_id] == row.get('content_hash'):
                 return False
+            if row.get('long_reread') and len(self._long) >= self._long_slots:
+                return False
             self._urls.add(url_id)
             if researcher_id is not None:
                 self._researchers.add(researcher_id)
+            if row.get('long_reread'):
+                self._long.add(url_id)
             return True
 
     def release(self, row: dict, completed: bool) -> None:
         with self._lock:
             self._urls.discard(row['id'])
             self._researchers.discard(row.get('researcher_id'))
+            self._long.discard(row['id'])
             if completed:
                 self._done[row['id']] = row.get('content_hash')
 
@@ -1026,9 +1043,12 @@ def _extraction_worker_loop(claims: "_ExtractionClaims | None" = None) -> None:
                     len(pending), len(retry_at))
 
         attempted = 0
+        polled_at = time.monotonic()
         for row in pending:
             if _extraction_stop_event.is_set():
                 break
+            if attempted and time.monotonic() - polled_at >= _EXTRACTION_REQUEUE_SECONDS:
+                break  # re-poll: pages changed or aged since this batch was ordered
             url_id = row['id']
             if not claims.claim(row):
                 continue  # another loop has this page or researcher
