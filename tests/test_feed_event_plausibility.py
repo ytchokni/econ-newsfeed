@@ -361,3 +361,104 @@ class TestCleanupScript:
         from scripts.cleanup_spurious_feed_events import BACKED_UP_TABLES, _RESTORE_GUARDS
         assert [t for t, _ in BACKED_UP_TABLES] == ["feed_events", "digest_deliveries", "feed_event_reviews"]
         assert set(_RESTORE_GUARDS) == {t for t, _ in BACKED_UP_TABLES}
+
+
+class TestUnchangedEntryCheck:
+    """Which papers on a changed long page's first full read need a snapshot
+    that recorded their old status (backend.pipeline.extraction._unchanged_entry_check).
+
+    Pages are laid out like the MIT page behind event 16462: each entry reads
+    "fields, title, venue, authors, date", so the previous entry's date and
+    this entry's fields sit between two titles.
+    """
+
+    TITLE = "Online Business Models, Digital Ads, and User Welfare"
+    PREV = "Automation and Rent Dissipation: Implications for Wages, Inequality, and Productivity"
+    NEXT = "Eclipse of Rent-Sharing: The Effects of Managers Business Education on Wages"
+    JPE = "forthcoming, Journal of Political Economy"
+    BYLINE = "Daron Acemoglu, Daniel Huttenlocher, Asuman Ozdaglar, James Siderius"
+
+    def _entries(self, *, prev_date="November 2025", target=None, next_title=None, above=None):
+        entries = [f"Labor Economics, Macroeconomics {self.PREV} forthcoming, Quarterly Journal of "
+                   f"Economics Daron Acemoglu and Pascual Restrepo {prev_date}"]
+        if above:  # directly above the target entry
+            entries.append(above)
+        entries.append(target or f"Industrial Organization, Political Economy {self.TITLE} {self.JPE} "
+                                 f"{self.BYLINE} October 2025")
+        entries.append(f"Labor Economics, Organizational Economics {next_title or self.NEXT} American "
+                       f"Economic Review Daron Acemoglu and others September 2025")
+        return entries
+
+    def _page(self, entries, tail=""):
+        filler = " ".join(f"Growth Paper number {i} on trade and labor markets Mimeo 2019" for i in range(500))
+        page = " ".join(entries) + " " + filler + (" " + tail if tail else "")
+        assert len(page) > 20000
+        return page
+
+    def _titles(self, extra=()):
+        return [self.PREV, self.TITLE, self.NEXT, *extra]
+
+    def _requires(self, old, new, titles=None):
+        from backend.pipeline.extraction import _unchanged_entry_check
+        return _unchanged_entry_check(old, new, titles or self._titles())(self.TITLE)
+
+    def test_unchanged_entry_on_an_edited_page(self):
+        old = self._page(self._entries())
+        new = self._page(self._entries(), tail="A brand new study of housing")
+        assert self._requires(old, new) is True
+
+    def test_previous_entry_date_edited(self):
+        old = self._page(self._entries())
+        new = self._page(self._entries(prev_date="January 2026"))
+        assert self._requires(old, new) is True
+
+    def test_paper_inserted_directly_above(self):
+        added = "Political Economy Power and Progress in the Age of AI Econometrica Daron Acemoglu December 2026"
+        old = self._page(self._entries())
+        new = self._page(self._entries(above=added))
+        assert self._requires(old, new, self._titles(["Power and Progress in the Age of AI"])) is True
+
+    def test_next_entry_title_edited(self):
+        renamed = "Eclipse of Rent-Sharing: How Business Education Lowers Wages"
+        old = self._page(self._entries())
+        new = self._page(self._entries(next_title=renamed))
+        assert self._requires(old, new, [self.PREV, self.TITLE, renamed]) is True
+
+    def test_status_changed_in_this_edit(self):
+        old = self._page(self._entries(
+            target=f"Industrial Organization {self.TITLE} Working paper {self.BYLINE} October 2025"))
+        new = self._page(self._entries())
+        assert self._requires(old, new) is False
+
+    def test_status_after_a_long_abstract_changed(self):
+        abstract = ("We study how advertising-based business models shape platform design, data collection "
+                    "and the welfare of users who trade attention and privacy for free services. ") * 4
+        assert len(abstract) > 240
+        target = f"Industrial Organization {self.TITLE} {self.BYLINE} Abstract {abstract} {{}}"
+        old = self._page(self._entries(target=target.format("Working paper 2024")))
+        new = self._page(self._entries(target=target.format(self.JPE)))
+        assert self._requires(old, new) is False
+
+    def test_title_listed_twice(self):
+        """A "selected publications" list above the full entry: the entry cannot be told apart."""
+        selected = f"Selected publications {self.TITLE}"
+        old = self._page([selected, *self._entries(
+            target=f"Industrial Organization {self.TITLE} Working paper {self.BYLINE}")])
+        new = self._page([selected, *self._entries()])
+        assert self._requires(old, new) is True
+
+    def test_short_title_inside_another_entry(self):
+        from backend.pipeline.extraction import _unchanged_entry_check
+        old = self._page(["Essays Working paper 2024", "Essays on Growth and Trade Mimeo 2023"])
+        new = self._page(["Essays forthcoming, Journal of Political Economy", "Essays on Growth and Trade Mimeo 2023"])
+        assert _unchanged_entry_check(old, new, ["Essays", "Essays on Growth and Trade"])("Essays") is True
+
+    def test_title_in_the_never_extracted_tail(self):
+        entry = f"Industrial Organization {self.TITLE} {self.JPE} {self.BYLINE}"
+        old = self._page([], tail=entry)
+        assert self._requires(old, old + " A new paper") is True
+
+    def test_entry_no_longer_found(self):
+        old = self._page(self._entries())
+        new = self._page(self._entries(target=f"Online Business Models and Ads {self.JPE}"))
+        assert self._requires(old, new) is False
