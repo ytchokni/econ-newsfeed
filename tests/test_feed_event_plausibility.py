@@ -668,16 +668,50 @@ class TestEntryCheckCostAndLayoutVote:
         assert _changed_ranges(old, new) == [(500, 500, 500, 502)]
         assert _changed_ranges(old, list(old)) == []
 
-    def test_oversized_diff_falls_back_to_requiring_an_observed_status(self, monkeypatch):
+    def test_oversized_diff_compares_the_entry_in_place(self, monkeypatch):
+        """Without a page diff, the entry's own words decide; neighbours stay outside."""
         from backend.pipeline import extraction as e
         t = TestUnchangedEntryCheck()
-        old = t._page(t._entries(
+        changed_old = t._page(t._entries(
             target=f"Industrial Organization {t.TITLE} Working paper {t.BYLINE} October 2025"))
         new = "Top edit " + t._page(t._entries()) + " bottom edit"
-        assert e._unchanged_entry_check(old, new, t._pubs())(t.TITLE) is False
         monkeypatch.setattr(e, "_DIFF_MAX_TOKENS", 100)
+        assert e._changed_ranges(e._entry_tokens(changed_old), e._entry_tokens(new)) is None
+        assert e._unchanged_entry_check(changed_old, new, t._pubs())(t.TITLE) is False
+        unchanged_old = t._page(t._entries(prev_date="January 2026"))
+        assert e._unchanged_entry_check(unchanged_old, new, t._pubs())(t.TITLE) is True
+        renamed = new.replace(t.NEXT, "The " + t.NEXT, 1)
+        assert e._unchanged_entry_check(unchanged_old, renamed, t._pubs(next_title="The " + t.NEXT))(t.TITLE) is True
+
+    @staticmethod
+    def _big_page(entry_status=None, footer="Last updated 1 November 2026", far_edit=False):
+        """~100k words: 500 entries "Field, Title Working paper Authors 2024 abstract", a footer."""
+        abstract = " ".join(f"word{k % 97} theme{k % 13}" for k in range(90))
+        entries, pubs = [], []
+        for i in range(500):
+            title = f"Paper {i} on Topic {i * 7 % 101} and Markets {i % 17}"
+            status = (entry_status or {}).get(i, "Working paper")
+            year = "2025" if far_edit and i in (120, 400) else "2024"
+            entries.append(f"Field {i % 9} {title} {status} Author{i} Coauthor {year} {abstract}")
+            pubs.append({"title": title, "authors": [f"A Author{i}", "B Coauthor"], "year": year,
+                         "status": "accepted" if status != "Working paper" else "working_paper",
+                         "venue": "Econometrica" if status != "Working paper" else None})
+        return " ".join(entries) + " " + footer, pubs
+
+    def test_large_page_footer_date_and_far_edits(self):
+        """Review of #318: a change near the top, a "last updated" footer and edits
+        far down make the differing middle too long to diff; the change at
+        entry 3 is still news, and its unchanged neighbours are not."""
+        from backend.pipeline import extraction as e
+        old, _ = self._big_page()
+        new, pubs = self._big_page({3: "Forthcoming, Econometrica"}, footer="Last updated 2 December 2026",
+                                   far_edit=True)
+        assert len(new.split()) > 45_000
         assert e._changed_ranges(e._entry_tokens(old), e._entry_tokens(new)) is None
-        assert e._unchanged_entry_check(old, new, t._pubs())(t.TITLE) is True
+        check = e._unchanged_entry_check(old, new, pubs)
+        assert check(pubs[3]["title"]) is False
+        assert check(pubs[2]["title"]) is True
+        assert check(pubs[4]["title"]) is True
 
     def test_large_page_cost_per_advanced_paper(self, monkeypatch):
         """600 entries, ~100k words, 120 advanced papers: the title index and
@@ -703,3 +737,36 @@ class TestEntryCheckCostAndLayoutVote:
         elapsed = time.time() - t0
         assert results[60] is False and results.count(False) == 1
         assert elapsed < 10, elapsed
+
+
+class TestPrefixLayoutProbe:
+    """Review of #318: 12 "Working paper: Title. Authors (year)." entries, one
+    changed. Gaps between two working papers fit both alike and do not vote;
+    the list's first title (status just before it) does."""
+
+    TITLES = [f"Essay {k} on Trade Credit and Firm Growth Number {k}" for k in range(12)]
+
+    def _page(self, changed: int | None):
+        entries = []
+        for k, title in enumerate(self.TITLES):
+            status = "Forthcoming, Journal of Political Economy" if k == changed else "Working paper"
+            entries.append(f"{status}: {title}. Jane Author{k}, John Coauthor (2024).")
+        filler = " ".join(f"Growth Paper number {i} on trade and labor markets Mimeo 2019" for i in range(500))
+        return " ".join(entries) + " " + filler
+
+    def _pubs(self, changed: int | None):
+        return [{"title": t, "authors": [f"Jane Author{k}", "John Coauthor"], "year": "2024",
+                 "status": "accepted" if k == changed else "working_paper",
+                 "venue": "Journal of Political Economy" if k == changed else None}
+                for k, t in enumerate(self.TITLES)]
+
+    def test_own_prefix_status_change_is_news(self):
+        from backend.pipeline.extraction import _unchanged_entry_check
+        check = _unchanged_entry_check(self._page(None), self._page(5), self._pubs(5))
+        assert check(self.TITLES[5]) is False
+
+    def test_next_entry_prefix_change_is_not_this_entrys(self):
+        from backend.pipeline.extraction import _unchanged_entry_check
+        check = _unchanged_entry_check(self._page(None), self._page(6), self._pubs(6))
+        assert check(self.TITLES[5]) is True
+        assert check(self.TITLES[6]) is False

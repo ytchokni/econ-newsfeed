@@ -358,8 +358,9 @@ _ENTRY_MAX_TOKENS = 160
 _ENTRY_PREFIX_TOKENS = 12
 # Most edits are local: the diff runs on what lies between the pages' common
 # start and end. Above this many words there it is not run (about 0.4 s for
-# real text at this size, more for repetitive text) and every paper needs an
-# observed old status, as on the unchanged-page backfill.
+# real text at this size, more for repetitive text): each entry is then
+# compared with the same number of words at its old position instead, which
+# keeps neighbours out but cannot see a moved entry.
 _DIFF_MAX_TOKENS = 20000
 # A page counts as putting statuses before titles only with this many gap
 # votes for it, and twice as many as against it (_status_prefix_layout).
@@ -496,11 +497,23 @@ def _status_prefix_layout(tokens: list[str], placed: list[tuple[int, int, dict]]
     """Whether this page puts an entry's status before its title ("Forthcoming,
     JPE: Title. Authors (2025)."). Status words between one entry's last
     author/year and the next title belong to one of the two: each such gap
-    votes for the entry whose extracted status and venue the words fit.
-    Without at least _PREFIX_LAYOUT_MIN_VOTES votes for "before" and twice as
+    votes for the entry whose extracted status and venue the words fit. A gap
+    that fits both alike ("Working paper:" on every entry) does not vote, so
+    the list's ends do: status words just before the first title vote
+    "before", status words just after the last entry's last author or year
+    vote "after". Without at least _PREFIX_LAYOUT_MIN_VOTES votes for "before" and twice as
     many as for "after", status follows the title (the MIT layout): a stray
     entry the extraction missed must not flip a page."""
     before = after = 0
+    if placed:
+        first_start = placed[0][0]
+        if _is_status_text(tokens[max(0, first_start - _ENTRY_PREFIX_TOKENS):first_start]):
+            before += 1
+        _s, last_end, last = placed[-1]
+        limit = min(last_end + _ENTRY_MAX_TOKENS, len(tokens))
+        cut = _entry_end(tokens, last_end, limit, _pub_anchors(last), status_words=False)
+        if cut is not None and _is_status_text(tokens[cut:min(cut + _ENTRY_PREFIX_TOKENS, limit)]):
+            after += 1
     for (_s0, e0, prev), (s1, _e1, nxt) in zip(placed, placed[1:]):
         if s1 <= e0:
             continue
@@ -573,8 +586,7 @@ def _unchanged_entry_check(previous_text: str, text: str,
             diffed = True
             changes = _changed_ranges(old_tokens, new_tokens)
             if changes is None:
-                logger.info("Page diff over %d words; status changes need an observed old status",
-                            _DIFF_MAX_TOKENS)
+                logger.info("Page diff over %d words; comparing entries in place", _DIFF_MAX_TOKENS)
         return changes
 
     def title_spans(lo: int, hi: int, skip: tuple[str, ...]) -> list[tuple[int, int, tuple[str, ...]]]:
@@ -644,6 +656,20 @@ def _unchanged_entry_check(previous_text: str, text: str,
 
         ranges = changed_ranges()
         if ranges is None:
+            # No page diff: compare this entry's own words (and its status
+            # prefix) with the same number of words at its old position.
+            o = old_at[0]
+            if new_tokens[start:end] != old_tokens[o:o + (end - start)]:
+                return False
+            width = start - prefix_start
+            old_prefix = old_tokens[max(0, o - width):o]
+            new_prefix = new_tokens[prefix_start:start]
+            if old_prefix != new_prefix:
+                from difflib import SequenceMatcher
+                for _tag, i1, i2, j1, j2 in SequenceMatcher(
+                        None, old_prefix, new_prefix, autojunk=False).get_opcodes():
+                    if _tag != "equal" and _is_status_text(old_prefix[i1:i2] + new_prefix[j1:j2]):
+                        return False
             return True
         for i1, i2, j1, j2 in ranges:
             if j1 == j2:  # words deleted at j1
