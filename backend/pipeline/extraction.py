@@ -354,8 +354,51 @@ def _requires_observed(rule: bool | Callable[[str], bool], title: str) -> bool:
 # An entry runs from its title to the next extracted title, at most this many
 # words (byline, abstract, status; the last entry on a page has no next title).
 _ENTRY_MAX_TOKENS = 160
+# Words before a title that can carry its status ("Forthcoming, JPE: Title").
+_ENTRY_PREFIX_TOKENS = 12
 # Above this many words per page, the diff gives up its exhaustive alignment.
 _EXACT_DIFF_MAX_TOKENS = 20000
+
+# Words that state a publication status or outlet. They end an entry's own
+# text (_entry_end) and make a change just before a title count.
+_STATUS_WORDS = frozenset({
+    "forthcoming", "accepted", "acceptance", "published", "publication", "conditionally",
+    "conditional", "revise", "revised", "resubmit", "resubmission", "rr", "rnr", "working",
+    "wp", "submitted", "journal", "review", "press", "econometrica", "quarterly", "letters",
+    "proceedings", "annals", "economica", "aer", "qje", "jpe", "restud", "aej",
+})
+
+
+def _entry_tokens(text: str) -> list[str]:
+    """Words for comparing entries: punctuation of any kind (hyphens, dashes,
+    slashes, apostrophes) separates words, so "Digital-Ads" reads like
+    "Digital Ads". Not normalize_title, which drops punctuation and keeps the
+    historical title hashes."""
+    import unicodedata
+    text = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", text or "").casefold())
+    text = "".join(" " if not (c.isalnum() or unicodedata.category(c).startswith("M")) else c
+                   for c in text)
+    text = "".join(c for c in text if not unicodedata.category(c).startswith("M"))
+    return text.split()
+
+
+# Words that state each status (matched against the extracted status when
+# deciding which entry a status word belongs to, _status_prefix_layout).
+_STATUS_CUES = {
+    "working_paper": frozenset({"working", "wp", "mimeo", "draft"}),
+    "work_in_progress": frozenset({"progress", "working"}),
+    "revise_and_resubmit": frozenset({"revise", "resubmit", "resubmission", "rr", "rnr", "revision"}),
+    "reject_and_resubmit": frozenset({"reject", "resubmit"}),
+    "accepted": frozenset({"forthcoming", "accepted", "acceptance", "conditionally", "press"}),
+    "published": frozenset({"published", "journal", "review", "econometrica", "quarterly"}),
+}
+_VENUE_STOP = frozenset({"of", "the", "and", "in", "on", "for", "a", "an", "at"})
+
+
+def _is_status_text(tokens: list[str]) -> bool:
+    if any(t in _STATUS_WORDS for t in tokens):
+        return True
+    return any(a == "r" and b == "r" for a, b in zip(tokens, tokens[1:]))  # "R&R"
 
 
 def _occurrences(tokens: list[str], needle: list[str]) -> list[int]:
@@ -368,48 +411,147 @@ def _occurrences(tokens: list[str], needle: list[str]) -> list[int]:
             if tok == first and tokens[i:i + n] == needle]
 
 
+def _pub_anchors(pub: dict | None) -> frozenset[str]:
+    """Words of a paper's own entry text: author surnames and its year."""
+    if not pub:
+        return frozenset()
+    words = set()
+    for author in pub.get("authors") or []:
+        parts = _entry_tokens(author if isinstance(author, str) else "")
+        if parts and len(parts[-1]) > 1:
+            words.add(parts[-1])
+    year = pub.get("year")
+    if year:
+        words.update(t for t in _entry_tokens(str(year)) if t.isdigit())
+    return frozenset(words)
+
+
+def _entry_end(tokens: list[str], begin: int, limit: int, anchors: frozenset[str],
+               *, status_words: bool = True) -> int | None:
+    """End of the entry text that starts at begin: just past its last author
+    surname or year (or, with status_words, status word) before limit (the
+    next title). Words after that belong to the next entry (on the MIT page
+    its field tags precede its title). None when there is no such word."""
+    for i in range(limit - 1, begin - 1, -1):
+        tok = tokens[i]
+        if tok in anchors or (status_words and (tok in _STATUS_WORDS or (
+                tok == "r" and i > begin and tokens[i - 1] == "r"))):
+            return i + 1
+    return None
+
+
+def _status_match(words: list[str], pub: dict | None) -> int:
+    """How well status words fit a paper: its extracted status and venue."""
+    if not pub:
+        return 0
+    found = set(words)
+    score = 1 if found & _STATUS_CUES.get(pub.get("status") or "", frozenset()) else 0
+    venue = {t for t in _entry_tokens(pub.get("venue") or "") if t not in _VENUE_STOP and len(t) > 1}
+    return score + len(found & venue)
+
+
+def _status_prefix_layout(tokens: list[str], placed: list[tuple[int, int, dict]]) -> bool:
+    """Whether this page puts an entry's status before its title ("Forthcoming,
+    JPE: Title. Authors (2025)."). Status words between one entry's last
+    author/year and the next title belong to one of the two: each such gap
+    votes for the entry whose extracted status and venue the words fit.
+    Without a majority for "before", status follows the title (the MIT layout)."""
+    before = after = 0
+    for (_s0, e0, prev), (s1, _e1, nxt) in zip(placed, placed[1:]):
+        if s1 <= e0:
+            continue
+        cut = _entry_end(tokens, e0, s1, _pub_anchors(prev), status_words=False)
+        gap = tokens[cut if cut is not None else e0:s1]
+        if not _is_status_text(gap):
+            continue
+        fits_prev, fits_next = _status_match(gap, prev), _status_match(gap, nxt)
+        if fits_next > fits_prev:
+            before += 1
+        elif fits_prev > fits_next:
+            after += 1
+    return before > after
+
+
 def _unchanged_entry_check(previous_text: str, text: str,
-                           titles: list[str] | None = None) -> Callable[[str], bool]:
+                           pubs: list[dict] | list[str] | None = None) -> Callable[[str], bool]:
     """Per-title rule for a changed long page read in full for the first time.
 
-    Returns title -> True when a status change for that paper needs an earlier
+    pubs are this extraction's publications (or bare titles). Returns
+    title -> True when a status change for that paper needs an earlier
     snapshot that recorded its old status:
     - the title was not in the text earlier extractions saw (the cut-off
       tail): nothing ever read its entry;
     - the title is not exactly once on the old and the new page (a "selected
       publications" list, a short title inside another entry): its entry
       cannot be told apart;
-    - the edit changed nothing inside its entry, which runs from the title to
-      the next title of this extraction (at most _ENTRY_MAX_TOKENS words). A
-      different status is then a re-read, not news (prod, Dec 2026: a JPE
-      "forthcoming" entry near the top of a 48k-character page, stored as a
-      working paper in March, announced as newly accepted).
-    Changes above the title (a paper added on top, the previous entry's date)
-    do not count. An entry the edit changed, or one no longer on the page,
-    keeps the stored status as its baseline.
+    - the edit changed nothing in its entry. A different status is then a
+      re-read, not news (prod, Dec 2026: a JPE "forthcoming" entry near the
+      top of a 48k-character page, stored as a working paper in March,
+      announced as newly accepted).
+    The entry is the title and the words after it up to its last author
+    surname, year or status word before the next title (_entry_end; at most
+    _ENTRY_MAX_TOKENS words): on the MIT page the next entry's field tags,
+    which precede its title, are not part of it. On a page that puts each
+    status before its title ("Forthcoming, JPE: Title. Authors (2025).",
+    learned from the extraction by _status_prefix_layout) the entry ends at
+    its last author or year, and also takes the words just before its title
+    back to the previous entry's last author or year (at most
+    _ENTRY_PREFIX_TOKENS); a change there counts only when the changed words
+    state a status, so a paper added on top or the previous entry's year do
+    not. Words compare with punctuation as spaces (_entry_tokens). An entry
+    the edit changed, or one no longer on the page, keeps the stored status as
+    its baseline.
     """
     from difflib import SequenceMatcher
-    from backend.database.papers import normalize_title
 
-    seen = f" {normalize_title(previous_text[:CONTENT_MAX_CHARS])} "
-    old_tokens = normalize_title(previous_text).split()
-    new_tokens = normalize_title(text).split()
-    title_tokens = [t for t in (normalize_title(x).split() for x in titles or []) if t]
-    changes: list[tuple[int, int]] | None = None
+    pubs = [p if isinstance(p, dict) else {"title": p} for p in pubs or []]
+    seen_tokens = _entry_tokens(previous_text[:CONTENT_MAX_CHARS])
+    old_tokens = _entry_tokens(previous_text)
+    new_tokens = _entry_tokens(text)
+    by_title: dict[tuple[str, ...], dict] = {}
+    for pub in pubs:
+        key = tuple(_entry_tokens(pub.get("title") or ""))
+        if key:
+            by_title.setdefault(key, pub)
+    changes: list[tuple[int, int, int, int]] | None = None
+    prefix_layout: bool | None = None
 
-    def changed_ranges() -> list[tuple[int, int]]:
+    def changed_ranges() -> list[tuple[int, int, int, int]]:
         # Computed once, on the first paper whose status advanced.
         nonlocal changes
         if changes is None:
             exact = max(len(old_tokens), len(new_tokens)) <= _EXACT_DIFF_MAX_TOKENS
             matcher = SequenceMatcher(None, old_tokens, new_tokens, autojunk=not exact)
-            # (start, end) in the new page; a deletion is the empty range at its position.
-            changes = [(j1, j2) for tag, _i1, _i2, j1, j2 in matcher.get_opcodes() if tag != "equal"]
+            changes = [(i1, i2, j1, j2) for tag, i1, i2, j1, j2 in matcher.get_opcodes()
+                       if tag != "equal"]
         return changes
 
+    def title_spans(lo: int, hi: int, skip: tuple[str, ...]) -> list[tuple[int, int, tuple[str, ...]]]:
+        """(start, end, key) of other titles of this extraction between lo and hi."""
+        spans = []
+        for key in by_title:
+            if key == skip:
+                continue
+            for i in _occurrences(new_tokens, list(key)):
+                if lo <= i and i + len(key) <= hi:
+                    spans.append((i, i + len(key), key))
+        return spans
+
+    def is_prefix_layout() -> bool:
+        nonlocal prefix_layout
+        if prefix_layout is None:
+            placed = []
+            for key, pub in by_title.items():
+                at = _occurrences(new_tokens, list(key))
+                if len(at) == 1:
+                    placed.append((at[0], at[0] + len(key), pub))
+            prefix_layout = _status_prefix_layout(new_tokens, sorted(placed, key=lambda x: x[0]))
+        return prefix_layout
+
     def requires(title: str) -> bool:
-        needle = normalize_title(title).split()
-        if not needle or f" {' '.join(needle)} " not in seen:
+        needle = _entry_tokens(title)
+        key = tuple(needle)
+        if not needle or not _occurrences(seen_tokens, needle):
             return True
         if len(_occurrences(old_tokens, needle)) != 1:
             return True
@@ -418,20 +560,47 @@ def _unchanged_entry_check(previous_text: str, text: str,
             return False  # the entry is gone or rewritten: a change
         if len(at) > 1:
             return True
-        start = at[0]
-        end = min(start + len(needle) + _ENTRY_MAX_TOKENS, len(new_tokens))
-        for other in title_tokens:
-            if other == needle:
-                continue
-            for i in _occurrences(new_tokens, other):
-                if start + len(needle) <= i < end:
-                    end = i
-        for j1, j2 in changed_ranges():
-            if j1 == j2:
+        start, title_end = at[0], at[0] + len(needle)
+
+        # After the title: up to the next title, then back to its own last
+        # words. On a page with statuses before titles, status words there
+        # belong to the next entry.
+        prefix = is_prefix_layout()
+        limit = min(title_end + _ENTRY_MAX_TOKENS, len(new_tokens))
+        after = title_spans(title_end, limit, key)
+        if after:
+            limit = min(s for s, _e, _k in after)
+        end = _entry_end(new_tokens, title_end, limit, _pub_anchors(by_title.get(key)),
+                         status_words=not prefix)
+        end = limit if end is None else end
+
+        # Before the title, on such a page: back to the previous entry's last
+        # author or year (at most _ENTRY_PREFIX_TOKENS words).
+        prefix_start = start
+        if prefix:
+            prefix_start = max(0, start - _ENTRY_PREFIX_TOKENS)
+            before = title_spans(prefix_start - _ENTRY_MAX_TOKENS, start, key)
+            if before:
+                _p_start, p_end, p_key = max(before)
+                cut = _entry_end(new_tokens, p_end, start, _pub_anchors(by_title.get(p_key)),
+                                 status_words=False)
+                prefix_start = max(prefix_start, p_end if cut is None else cut)
+
+        for i1, i2, j1, j2 in changed_ranges():
+            if j1 == j2:  # words deleted at j1
                 if start < j1 < end:
-                    return False  # words deleted inside the entry
-            elif j1 < end and j2 > start:
+                    return False
+                if prefix_start < j1 <= start and _is_status_text(old_tokens[i1:i2]):
+                    return False
+                continue
+            if j1 < end and j2 > start:
                 return False
+            if j1 < start and j2 > prefix_start:
+                words = new_tokens[max(j1, prefix_start):min(j2, start)]
+                if j1 >= prefix_start:
+                    words = words + old_tokens[i1:i2]
+                if _is_status_text(words):
+                    return False
         return True
 
     return requires
@@ -462,8 +631,7 @@ def _extract_full(url_id: int, url: str, text: str, is_seed: bool,
     if result.pubs:
         require_observed: bool | Callable[[str], bool] = first_full_read
         if first_full_read and previous_text is not None:
-            require_observed = _unchanged_entry_check(
-                previous_text, text, [p.get('title') or '' for p in result.pubs])
+            require_observed = _unchanged_entry_check(previous_text, text, result.pubs)
         persist_extraction(url, url_id, result.pubs, is_seed=is_seed, event_date=fetch_date,
                            existing_status_events=existing_status_events,
                            require_observed_old_status=require_observed)

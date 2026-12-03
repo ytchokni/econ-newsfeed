@@ -462,3 +462,146 @@ class TestUnchangedEntryCheck:
         old = self._page(self._entries())
         new = self._page(self._entries(target=f"Online Business Models and Ads {self.JPE}"))
         assert self._requires(old, new) is False
+
+    # ── The three limits left by #316 ──
+
+    def _pubs(self, *, next_title=None, target_title=None):
+        return [
+            {"title": self.PREV, "authors": ["Daron Acemoglu", "Pascual Restrepo"], "year": "2025",
+             "status": "accepted", "venue": "Review of Economic Studies"},
+            {"title": target_title or self.TITLE,
+             "authors": ["Daron Acemoglu", "Daniel Huttenlocher", "Asuman Ozdaglar", "James Siderius"],
+             "year": "2025", "status": "accepted", "venue": "Journal of Political Economy"},
+            {"title": next_title or self.NEXT, "authors": ["Daron Acemoglu"], "year": "2025",
+             "status": "working_paper", "venue": None},
+        ]
+
+    @pytest.mark.parametrize("variant", [
+        "Online Business Models, Digital-Ads, and User Welfare",
+        "Online Business Models – Digital Ads, and User Welfare",
+        "Online Business Models — Digital Ads and User Welfare",
+        "Online Business Models/Digital Ads, and User Welfare",
+    ])
+    def test_punctuation_added_to_the_title(self, variant):
+        """A hyphen, dash or slash added to the title is not a new entry."""
+        from backend.pipeline.extraction import _unchanged_entry_check
+        old = self._page(self._entries())
+        new = self._page(self._entries(
+            target=f"Industrial Organization, Political Economy {variant} {self.JPE} {self.BYLINE} October 2025"))
+        pubs = self._pubs(target_title=variant)
+        assert _unchanged_entry_check(old, new, pubs)(variant) is True
+
+    def test_apostrophe_variants(self):
+        from backend.pipeline.extraction import _unchanged_entry_check
+        straight, curly = "Users' Welfare and Digital Ads", "Users’ Welfare and Digital Ads"
+        old = self._page(self._entries(target=f"Industrial Organization {straight} {self.JPE} {self.BYLINE}"))
+        new = self._page(self._entries(target=f"Industrial Organization {curly} {self.JPE} {self.BYLINE}"))
+        assert _unchanged_entry_check(old, new, [self.PREV, curly, self.NEXT])(curly) is True
+
+    def test_next_entry_field_tags_edited(self):
+        """MIT layout: the next entry's field tags sit between this entry's date and the next title."""
+        from backend.pipeline.extraction import _unchanged_entry_check
+        old = self._page(self._entries())
+        new = self._page(self._entries()).replace(
+            "Labor Economics, Organizational Economics", "Labor Economics, Political Economy", 1)
+        assert _unchanged_entry_check(old, new, self._pubs())(self.TITLE) is True
+
+    def test_next_entry_field_tags_edited_without_a_year(self):
+        """No year on the entry: its authors still end it."""
+        from backend.pipeline.extraction import _unchanged_entry_check
+        pubs = self._pubs()
+        pubs[1] = dict(pubs[1], year=None)
+        target = f"Industrial Organization {self.TITLE} {self.JPE} {self.BYLINE}"
+        old = self._page(self._entries(target=target))
+        new = self._page(self._entries(target=target)).replace(
+            "Labor Economics, Organizational Economics", "Labor Economics, Political Economy", 1)
+        assert _unchanged_entry_check(old, new, pubs)(self.TITLE) is True
+
+    # Prefix layout: "Status: Title. Authors (year)."
+    def _prefix_page(self, status, *, prev_year="2024", above=None):
+        entries = [f"Forthcoming, Review of Economic Studies: {self.PREV}. Daron Acemoglu, Pascual Restrepo ({prev_year})."]
+        if above:
+            entries.append(above)
+        entries.append(f"{status}: {self.TITLE}. {self.BYLINE} (2025).")
+        entries.append(f"Working paper: {self.NEXT}. Daron Acemoglu (2025).")
+        return self._page(entries)
+
+    def test_status_before_the_title_changed(self):
+        from backend.pipeline.extraction import _unchanged_entry_check
+        old = self._prefix_page("Working paper")
+        new = self._prefix_page("Forthcoming, Journal of Political Economy")
+        assert _unchanged_entry_check(old, new, self._pubs())(self.TITLE) is False
+
+    def test_status_before_the_title_rr(self):
+        from backend.pipeline.extraction import _unchanged_entry_check
+        old = self._prefix_page("Working paper")
+        new = self._prefix_page("R&R at AER")
+        assert _unchanged_entry_check(old, new, self._pubs())(self.TITLE) is False
+
+    def test_prefix_layout_unchanged_entry_with_neighbour_edits(self):
+        from backend.pipeline.extraction import _unchanged_entry_check
+        status = "Forthcoming, Journal of Political Economy"
+        old = self._prefix_page(status)
+        pubs = self._pubs()
+        assert _unchanged_entry_check(old, self._prefix_page(status, prev_year="2026"), pubs)(self.TITLE) is True
+        added = "Working paper: Power and Progress in the Age of AI. Daron Acemoglu (2026)."
+        pubs_added = pubs + [{"title": "Power and Progress in the Age of AI", "authors": ["Daron Acemoglu"],
+                              "year": "2026", "status": "working_paper", "venue": None}]
+        assert _unchanged_entry_check(old, self._prefix_page(status, above=added), pubs_added)(self.TITLE) is True
+
+    def test_entry_moved_under_a_new_section_heading(self):
+        """An entry moved from "Working papers" to "Publications" changed."""
+        from backend.pipeline.extraction import _unchanged_entry_check
+        entry = f"{self.TITLE} {self.BYLINE} 2025"
+        others = [f"Growth Paper number {i} on trade Mimeo 2019" for i in range(10)]
+        old = self._page(["Publications", *others[:5], "Working papers", entry, *others[5:]])
+        new = self._page(["Publications", entry, *others[:5], "Working papers", *others[5:]])
+        assert _unchanged_entry_check(old, new, self._pubs())(self.TITLE) is False
+
+    def test_unchanged_entry_with_pubs(self):
+        from backend.pipeline.extraction import _unchanged_entry_check
+        old = self._page(self._entries())
+        for new in (self._page(self._entries(), tail="A brand new study"),
+                    self._page(self._entries(prev_date="January 2026"))):
+            assert _unchanged_entry_check(old, new, self._pubs())(self.TITLE) is True
+
+    def test_status_changed_with_pubs(self):
+        from backend.pipeline.extraction import _unchanged_entry_check
+        old = self._page(self._entries(
+            target=f"Industrial Organization {self.TITLE} Working paper {self.BYLINE} October 2025"))
+        new = self._page(self._entries())
+        assert _unchanged_entry_check(old, new, self._pubs())(self.TITLE) is False
+
+    def test_prefix_layout_next_entry_status_edited(self):
+        """The next entry's "Working paper:" becoming "Forthcoming:" is its news, not this one's."""
+        from backend.pipeline.extraction import _unchanged_entry_check
+        status = "Forthcoming, Journal of Political Economy"
+        old = self._prefix_page(status)
+        new = old.replace(f"Working paper: {self.NEXT}", f"Forthcoming, Econometrica: {self.NEXT}", 1)
+        assert new != old
+        pubs = self._pubs()
+        pubs[2] = dict(pubs[2], status="accepted", venue="Econometrica")
+        assert _unchanged_entry_check(old, new, pubs)(self.TITLE) is True
+
+    # Suffix-after-year layout: "Title. Authors (year). Status."
+    def _suffix_page(self, status, next_status="Working paper"):
+        return self._page([
+            f"{self.PREV}. Daron Acemoglu, Pascual Restrepo (2025). Forthcoming, Review of Economic Studies.",
+            f"{self.TITLE}. {self.BYLINE} (2025). {status}.",
+            f"{self.NEXT}. Daron Acemoglu (2025). {next_status}.",
+        ])
+
+    def test_suffix_layout_status_after_the_year_changed(self):
+        from backend.pipeline.extraction import _unchanged_entry_check
+        old = self._suffix_page("Working paper")
+        new = self._suffix_page("Forthcoming, Journal of Political Economy")
+        assert _unchanged_entry_check(old, new, self._pubs())(self.TITLE) is False
+
+    def test_suffix_layout_next_entry_status_changed(self):
+        from backend.pipeline.extraction import _unchanged_entry_check
+        status = "Forthcoming, Journal of Political Economy"
+        old = self._suffix_page(status)
+        new = self._suffix_page(status, next_status="Forthcoming, Econometrica")
+        pubs = self._pubs()
+        pubs[2] = dict(pubs[2], status="accepted", venue="Econometrica")
+        assert _unchanged_entry_check(old, new, pubs)(self.TITLE) is True
