@@ -7,6 +7,9 @@
   posts, policy briefs, working-paper series), "published" events for items
   dated more than FEED_PUBLISHED_MAX_AGE_YEARS (default 1) before the event,
   and other forward transitions for items more than ten years old (#264).
+- status_change events whose old status no earlier snapshot of the paper
+  recorded: a legacy row stored as a working paper whose page already said
+  "forthcoming" was announced as newly accepted when first re-read.
 
 The rules are the ones the pipeline applies when emitting events
 (backend.publication_rules), so a re-run after --apply finds nothing.
@@ -19,6 +22,7 @@ the same transaction as the delete. --undo RUN restores a run.
     poetry run python scripts/cleanup_spurious_feed_events.py
     poetry run python scripts/cleanup_spurious_feed_events.py --apply
     poetry run python scripts/cleanup_spurious_feed_events.py --before 2026-11-28 --published-max-age 2
+    poetry run python scripts/cleanup_spurious_feed_events.py --reason "never observed"
     poetry run python scripts/cleanup_spurious_feed_events.py --list-runs
     poetry run python scripts/cleanup_spurious_feed_events.py --undo 20261128T101500Z
 """
@@ -52,7 +56,10 @@ NEW_PAPER_SQL = """
 STATUS_CHANGE_SQL = """
     SELECT fe.id, fe.event_type, fe.created_at, fe.old_status, fe.new_status,
            CASE WHEN fe.event_metadata_captured THEN fe.event_venue ELSE p.venue END AS venue,
-           p.year, LEFT(p.title, 80) AS title
+           p.year, LEFT(p.title, 80) AS title,
+           EXISTS (SELECT 1 FROM paper_snapshots ps
+                   WHERE ps.paper_id = fe.paper_id AND ps.status = fe.old_status
+                     AND ps.scraped_at <= COALESCE(fe.recorded_at, UTC_TIMESTAMP())) AS old_status_observed
     FROM feed_events fe
     JOIN papers p ON p.id = fe.paper_id
     WHERE fe.event_type = 'status_change'
@@ -287,15 +294,18 @@ def spurious_reason(row: dict, published_max_age_years: int | None = None) -> st
         return status_change_suppression_reason(
             row["new_status"], row["venue"], row["year"], row["created_at"].year,
             published_max_age_years,
+            old_status_observed=bool(row.get("old_status_observed", True)),
         )
     return None
 
 
-def find_spurious(rows: list[dict], published_max_age_years: int | None = None) -> list[tuple[dict, str]]:
+def find_spurious(rows: list[dict], published_max_age_years: int | None = None,
+                  reason_filter: str | None = None) -> list[tuple[dict, str]]:
+    """Spurious events with their reason; reason_filter keeps reasons containing it."""
     found = []
     for row in rows:
         reason = spurious_reason(row, published_max_age_years)
-        if reason:
+        if reason and (not reason_filter or reason_filter.lower() in reason.lower()):
             found.append((row, reason))
     return found
 
@@ -319,6 +329,8 @@ def main(argv=None) -> int:
     parser.add_argument("--before", help="only events recorded before this date (YYYY-MM-DD); default: all")
     parser.add_argument("--published-max-age", type=int, default=None,
                         help="years a 'published' item may predate its event (default: FEED_PUBLISHED_MAX_AGE_YEARS or 1)")
+    parser.add_argument("--reason", metavar="TEXT",
+                        help="only events whose reason contains TEXT (e.g. 'never observed')")
     args = parser.parse_args(argv)
 
     from backend.database import fetch_all, get_connection
@@ -342,7 +354,7 @@ def main(argv=None) -> int:
     if args.before:
         cutoff_sql, params = " AND COALESCE(fe.recorded_at, fe.created_at) < %s", (args.before,)
     rows = fetch_all(NEW_PAPER_SQL + cutoff_sql, params) + fetch_all(STATUS_CHANGE_SQL + cutoff_sql, params)
-    spurious = find_spurious(rows, args.published_max_age)
+    spurious = find_spurious(rows, args.published_max_age, args.reason)
 
     by_reason: dict[str, list[dict]] = {}
     for row, reason in spurious:

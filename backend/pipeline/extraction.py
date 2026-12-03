@@ -280,6 +280,7 @@ def _append_snapshots(pubs: list[dict], source_url: str, event_date=None, *, emi
                 result.new_status, result.venue,
                 pub.get('year') or getattr(result, 'year', None), reference_year,
                 max_age_years=max_age_years,
+                old_status_observed=getattr(result, 'old_status_observed', True),
             )
             if reason:
                 logger.info(

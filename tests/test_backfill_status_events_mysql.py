@@ -347,3 +347,79 @@ def test_recovery_script_applies_plausibility_rules(db):
     blocs = _lost_event_world(new_status="published")
     _exec("UPDATE paper_snapshots SET venue = 'VoxEU column' WHERE paper_id = %s", (blocs,))
     assert _script().load_and_plan(_script().DEFAULT_SINCE) == []
+
+
+def _legacy_paper(title: str, status: str, owner_id: int, year: str = "2025") -> int:
+    """A paper row no snapshot ever recorded (legacy rows from before snapshots)."""
+    from backend.database.papers import compute_title_hash
+    pid = _exec(
+        "INSERT INTO papers (title, title_hash, source_url, status, year, discovered_at, is_seed) "
+        "VALUES (%s, %s, %s, %s, %s, %s, TRUE)",
+        (title, compute_title_hash(title), PAGE, status, year, "2026-03-23 11:29:50"),
+    )
+    _exec("INSERT INTO authorship (researcher_id, publication_id, author_order) VALUES (%s, %s, 1)",
+          (owner_id, pid))
+    return pid
+
+
+def test_legacy_status_without_snapshot_is_not_announced_in_backfill(db):
+    """Prod, 1 Dec 2026: "Online Business Models, Digital Ads, and User Welfare"
+    was stored as a working paper in March with no snapshot, while its page said
+    "forthcoming, Journal of Political Economy". The first full read of the long
+    page announced Working Paper -> Accepted, a year after the acceptance and two
+    months after publication. Nobody saw it as a working paper: no event, but
+    the paper takes the page's status."""
+    kang = _researcher("Elliot", "Kang")
+    url_id = _long_page(kang, _html())
+    pid = _legacy_paper("Online Business Models, Digital Ads, and User Welfare", "working_paper", kang)
+
+    outcome, _ = _extract(url_id, [
+        _pub("Online Business Models, Digital Ads, and User Welfare", "accepted",
+             "Journal of Political Economy", year="2025")])
+
+    assert outcome.ok
+    assert _events() == []
+    row = _q("SELECT status, venue FROM papers WHERE id = %s", (pid,))[0]
+    assert (row["status"], row["venue"]) == ("accepted", "Journal of Political Economy")
+    assert [s["status"] for s in _q("SELECT status FROM paper_snapshots WHERE paper_id = %s", (pid,))] == [
+        "accepted"]
+
+
+def test_change_after_an_observed_status_is_announced(db):
+    """Only the first, unobserved step is silent: once a snapshot recorded the
+    paper's status, the next advance is news as usual."""
+    from backend.pipeline.extraction import _append_snapshots
+    kang = _researcher("Elliot", "Kang")
+    _long_page(kang, _html())
+    pid = _legacy_paper("Playing with Blocs", "working_paper", kang, year="2026")
+
+    _append_snapshots([_pub("Playing with Blocs", "revise_and_resubmit")], PAGE, FETCHED)
+    assert _events() == []
+
+    _append_snapshots([_pub("Playing with Blocs", "accepted", "Journal of International Economics")],
+                      PAGE, FETCHED)
+    assert [(e["paper_id"], e["old_status"], e["new_status"]) for e in _events()] == [
+        (pid, "revise_and_resubmit", "accepted")]
+
+
+def test_cleanup_script_flags_events_from_unobserved_status(db):
+    """scripts/cleanup_spurious_feed_events.py finds stored events of that shape."""
+    from scripts.cleanup_spurious_feed_events import STATUS_CHANGE_SQL, find_spurious
+    from backend.database import fetch_all
+    kang = _researcher("Elliot", "Kang")
+    legacy = _legacy_paper("Online Business Models, Digital Ads, and User Welfare", "accepted", kang)
+    seen = _paper("Playing with Blocs", "accepted", "Journal of International Economics", "2026", kang)
+    for pid, venue in ((legacy, "Journal of Political Economy"), (seen, "Journal of International Economics")):
+        _exec("INSERT INTO paper_snapshots (paper_id, status, venue, scraped_at, source_url, content_hash) "
+              "VALUES (%s, 'accepted', %s, %s, %s, 'now')", (pid, venue, "2026-12-02 22:55:12", PAGE))
+    # The seen paper was recorded as a working paper before it advanced.
+    _exec("UPDATE paper_snapshots SET status = 'working_paper' WHERE paper_id = %s AND content_hash = 'seed'",
+          (seen,))
+    for pid, venue in ((legacy, "Journal of Political Economy"), (seen, "Journal of International Economics")):
+        _exec("INSERT INTO feed_events (paper_id, event_type, old_status, new_status, created_at, event_venue, "
+              "event_source_url, event_metadata_captured, recorded_at) "
+              "VALUES (%s, 'status_change', 'working_paper', 'accepted', %s, %s, %s, TRUE, %s)",
+              (pid, "2026-12-01 01:16:59", venue, PAGE, "2026-12-02 22:55:13"))
+
+    found = find_spurious(fetch_all(STATUS_CHANGE_SQL), reason_filter="never observed")
+    assert [r["title"][:22] for r, _ in found] == ["Online Business Models"]

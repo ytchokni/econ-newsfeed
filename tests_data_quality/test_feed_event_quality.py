@@ -291,7 +291,8 @@ class TestNewPaperEventsAreGenuinelyNew:
 
 
 class TestJournalStatusEventsArePlausible:
-    """accepted/published events need a journal venue and a recent year (issue #264).
+    """accepted/published events need a journal venue and a recent year (issue #264),
+    and every status_change needs a snapshot that recorded its old status.
 
     Blog posts, policy briefs and working-paper series were shown as "now
     published", as were articles published years earlier.
@@ -303,7 +304,10 @@ class TestJournalStatusEventsArePlausible:
         rows = db.fetch_all(
             """SELECT fe.id, fe.created_at, fe.old_status, fe.new_status, p.year,
                       CASE WHEN fe.event_metadata_captured THEN fe.event_venue ELSE p.venue END AS venue,
-                      LEFT(p.title, 80) AS title
+                      LEFT(p.title, 80) AS title,
+                      EXISTS (SELECT 1 FROM paper_snapshots ps
+                              WHERE ps.paper_id = fe.paper_id AND ps.status = fe.old_status
+                                AND ps.scraped_at <= fe.recorded_at) AS old_status_observed
                FROM feed_events fe JOIN papers p ON p.id = fe.paper_id
                WHERE fe.event_type = 'status_change' AND fe.recorded_at >= %s""",
             (FEED_EVENT_RULES_SINCE,),
@@ -312,6 +316,7 @@ class TestJournalStatusEventsArePlausible:
         for r in rows:
             reason = status_change_suppression_reason(
                 r["new_status"], r["venue"], r["year"], r["created_at"].year,
+                old_status_observed=bool(r["old_status_observed"]),
             )
             if reason:
                 bad.append({"id": r["id"], "new_status": r["new_status"], "venue": r["venue"],

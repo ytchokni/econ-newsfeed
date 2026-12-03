@@ -95,6 +95,16 @@ class TestStatusChangeSuppression:
         assert status_change_suppression_reason("accepted", "NBER Working Paper", "2026", 2026,
                                                 max_age_years=1) == "no journal venue"
 
+    def test_unobserved_old_status_is_not_a_change(self):
+        """Prod, Dec 2026: a legacy row stored as a working paper with no
+        snapshot, its page saying "forthcoming, JPE" since 2025, was announced
+        as newly accepted when the long page was first read in full."""
+        assert status_change_suppression_reason(
+            "accepted", "Journal of Political Economy", "2025", 2026,
+            old_status_observed=False) == "old status never observed"
+        assert status_change_suppression_reason(
+            "accepted", "Journal of Political Economy", "2025", 2026, old_status_observed=True) is None
+
 
 class TestNewPaperSuppression:
     def _reason(self, **kw):
@@ -212,6 +222,7 @@ class FakeSnapshotResult:
     new_status: str | None
     venue: str | None = None
     year: str | None = None
+    old_status_observed: bool = True
 
 
 class TestAppendSnapshotsAppliesRules:
@@ -271,6 +282,16 @@ class TestAppendSnapshotsAppliesRules:
                          FakeSnapshotResult(True, "working_paper", "accepted"))
         emit.assert_not_called()
 
+    def test_change_from_unobserved_status_is_suppressed(self):
+        pub = self._pub(status="accepted", year="2025", venue="Journal of Political Economy")
+        emit = self._run(pub, FakeSnapshotResult(True, "working_paper", "accepted",
+                                                 venue="Journal of Political Economy",
+                                                 old_status_observed=False))
+        emit.assert_not_called()
+        emit = self._run(pub, FakeSnapshotResult(True, "working_paper", "accepted",
+                                                 venue="Journal of Political Economy"))
+        emit.assert_called_once()
+
 
 class TestCleanupScript:
     def _reason(self, row):
@@ -294,6 +315,26 @@ class TestCleanupScript:
         assert self._reason({"event_type": "status_change", "created_at": datetime(2026, 11, 26),
                              "new_status": "published", "venue": "Journal of Applied Econometrics",
                              "year": "2026"}) is None
+
+    def test_flags_change_from_unobserved_status(self):
+        row = {"event_type": "status_change", "created_at": datetime(2026, 12, 1),
+               "old_status": "working_paper", "new_status": "accepted",
+               "venue": "Journal of Political Economy", "year": "2025", "old_status_observed": 0}
+        assert self._reason(row) == "old status never observed"
+        assert self._reason(dict(row, old_status_observed=1)) is None
+
+    def test_reason_filter_keeps_matching_reasons_only(self):
+        from scripts.cleanup_spurious_feed_events import find_spurious
+        rows = [
+            {"id": 1, "event_type": "status_change", "created_at": datetime(2026, 12, 1),
+             "new_status": "accepted", "venue": "Journal of Political Economy", "year": "2025",
+             "old_status_observed": 0},
+            {"id": 2, "event_type": "status_change", "created_at": datetime(2026, 11, 5),
+             "new_status": "published", "venue": "World Bank Research and Policy Brief",
+             "year": "2017", "old_status_observed": 1},
+        ]
+        assert [r["id"] for r, _ in find_spurious(rows)] == [1, 2]
+        assert [r["id"] for r, _ in find_spurious(rows, reason_filter="never observed")] == [1]
 
     def test_ignores_title_changes(self):
         assert self._reason({"event_type": "title_change", "created_at": datetime(2026, 11, 26)}) is None

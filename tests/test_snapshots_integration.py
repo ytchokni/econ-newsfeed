@@ -86,6 +86,40 @@ class TestAppendPaperSnapshotFeedEvents:
         sqls = _sql_statements(mock_cursor)
         assert not any("INSERT INTO feed_events" in s for s in sqls)
 
+    def test_status_change_from_unobserved_status(self):
+        """No earlier snapshot recorded the paper's stored status: the change
+        has no baseline (legacy row stored as a working paper)."""
+        mock_conn, mock_cursor = _make_mock_conn()
+        mock_cursor.fetchone.side_effect = [
+            {"status": "working_paper"},  # papers row
+            None,                         # no previous snapshot at all
+            None,                         # none recorded working_paper
+        ]
+        with patch("backend.database.snapshots.get_connection", return_value=mock_conn):
+            result = append_paper_snapshot(1, "accepted", "Journal of Political Economy", None, None, "2025")
+
+        assert result.status_changed is True
+        assert result.old_status_observed is False
+        lookup = [c for c in mock_cursor.execute.call_args_list
+                  if "status = %s LIMIT 1" in str(c.args[0])]
+        assert lookup and lookup[0].args[1] == (1, "working_paper")
+        # The status still advances on the paper.
+        update = [c for c in mock_cursor.execute.call_args_list if "UPDATE papers" in str(c)]
+        assert update[0].args[1][0] == "accepted"
+
+    def test_status_change_from_observed_status(self):
+        mock_conn, mock_cursor = _make_mock_conn()
+        mock_cursor.fetchone.side_effect = [
+            {"status": "working_paper"},
+            {"content_hash": "older"},
+            {"seen": 1},
+        ]
+        with patch("backend.database.snapshots.get_connection", return_value=mock_conn):
+            result = append_paper_snapshot(1, "accepted", "Journal of Political Economy", None, None, "2025")
+
+        assert result.status_changed is True
+        assert result.old_status_observed is True
+
     def test_content_change_without_status_change(self):
         """When content changes but status stays the same, status_changed is False."""
         old_hash = _compute_paper_content_hash("accepted", "AER", "old abs", None, "2023")
@@ -272,14 +306,16 @@ class TestAppendResearcherSnapshotDenormalization:
         mock_conn.commit.assert_called_once()
 
 
-def _make_two_read_mock_conn(snapshot_row, papers_row):
+def _make_two_read_mock_conn(snapshot_row, papers_row, observed_row=None):
     """Mock conn whose cursor returns the locked paper, then its latest snapshot.
 
     snapshot_row : dict | None — previous paper_snapshots row (content_hash check)
     papers_row : dict | None — papers row read with FOR UPDATE (event baseline)
+    observed_row : dict | None — whether a snapshot recorded papers.status
+        (read only on a progression; defaults to "it did")
     """
     mock_conn, mock_cursor = _make_mock_conn()
-    mock_cursor.fetchone.side_effect = [papers_row, snapshot_row]
+    mock_cursor.fetchone.side_effect = [papers_row, snapshot_row, observed_row or {"seen": 1}]
     return mock_conn, mock_cursor
 
 
