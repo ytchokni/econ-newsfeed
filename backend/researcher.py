@@ -1,4 +1,5 @@
 from backend.database import fetch_all
+from backend.database.optouts import url_not_opted_out_sql
 from backend.database.researchers import RECHECK_REASONS_SQL, TOO_LARGE_RECHECK_DAYS
 
 
@@ -17,12 +18,16 @@ class Researcher:
         checked_before: only URLs a fetch pass has not processed since this
         time (researcher_urls.scrape_checked_at), so a resumed pass skips
         the URLs it already did before it was interrupted.
+
+        URLs of researchers who opted out are never returned, whichever way
+        they became eligible.
         """
         query = (
-            "SELECT id, researcher_id, url, page_type FROM researcher_urls "
-            "WHERE (is_active = TRUE "
-            f"OR (deactivation_reason IN ({RECHECK_REASONS_SQL}) "
-            "AND deactivated_at < NOW() - INTERVAL %s DAY))"
+            "SELECT ru.id, ru.researcher_id, ru.url, ru.page_type FROM researcher_urls ru "
+            "WHERE (ru.is_active = TRUE "
+            f"OR (ru.deactivation_reason IN ({RECHECK_REASONS_SQL}) "
+            "AND ru.deactivated_at < NOW() - INTERVAL %s DAY)) "
+            "AND " + url_not_opted_out_sql("ru.url")
         )
         params: tuple = (TOO_LARGE_RECHECK_DAYS,)
         if checked_before is not None:

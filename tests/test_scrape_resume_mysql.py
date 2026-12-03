@@ -57,6 +57,8 @@ def db():
     cur.execute(_ddl("scrape_log"))
     cur.execute("ALTER TABLE scrape_log ADD COLUMN extraction_errors INT DEFAULT 0")  # a migration
     cur.execute(_ddl("llm_usage"))  # update_scrape_log sums this pass's LLM tokens
+    cur.execute(_ddl("researcher_optouts"))  # the crawl list skips opted-out URLs (#256)
+    cur.execute(_ddl("researcher_optout_urls"))
     cur.close()
     lock = threading.Lock()  # one connection shared by the pass's worker threads
 
