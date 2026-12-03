@@ -176,7 +176,8 @@ def _extract_one_url(url_row: dict, scrape_log_id: int | None = None) -> Extract
         # (_title_in_previous_snapshot), and baseline-less URLs get none.
         logger.info("Long page %s changed before its tail was extracted; extracting in full", url)
         outcome = _extract_full(url_id, url, text, False, content_hash,
-                                scrape_log_id, fetch_date, raw_html=raw_html)
+                                scrape_log_id, fetch_date, raw_html=raw_html,
+                                first_full_read=True)
     elif previous_text is not None:
         outcome = _extract_via_diff(url_id, url, text, previous_text, content_hash,
                                     scrape_log_id, fetch_date, raw_html=raw_html)
@@ -193,7 +194,8 @@ def _extract_one_url(url_row: dict, scrape_log_id: int | None = None) -> Extract
 def persist_extraction(url: str, url_id: int, pubs: list[dict],
                        is_seed: bool = False, event_date=None,
                        reconcile_titles: bool = True,
-                       existing_status_events: bool = False) -> None:
+                       existing_status_events: bool = False,
+                       first_full_read: bool = False) -> None:
     """Persist extraction results in one call.
 
     Absorbs the full post-extraction sequence: save papers, emit feed events,
@@ -204,6 +206,10 @@ def persist_extraction(url: str, url_id: int, pubs: list[dict],
     events for papers that were in the database before this extraction
     (the long-page backfill, see _backfill_long_page). Papers it creates stay
     silent, and new_paper / title_change events are never emitted for a seed.
+
+    first_full_read: the first extraction to read the whole of a page earlier
+    extractions saw cut at CONTENT_MAX_CHARS. A status_change then needs an
+    earlier snapshot that recorded the old status (see _append_snapshots).
     """
     results = PaperSaver.save_publications(url, pubs, is_seed=is_seed)
     FeedEventEmitter.emit_new_paper_events(results, url, is_seed=is_seed, event_date=event_date)
@@ -217,9 +223,10 @@ def persist_extraction(url: str, url_id: int, pubs: list[dict],
 
     match_and_save_paper_links(url_id, pubs)
     if not is_seed:
-        _append_snapshots(pubs, url, event_date)
+        _append_snapshots(pubs, url, event_date, require_observed_old_status=first_full_read)
     elif existing_status_events:
-        _append_snapshots(pubs, url, event_date, event_paper_ids=_preexisting_paper_ids(results))
+        _append_snapshots(pubs, url, event_date, event_paper_ids=_preexisting_paper_ids(results),
+                          require_observed_old_status=first_full_read)
     else:
         _append_snapshots(pubs, url, event_date, emit_events=False)
 
@@ -236,13 +243,23 @@ def _preexisting_paper_ids(results) -> set[int]:
 
 
 def _append_snapshots(pubs: list[dict], source_url: str, event_date=None, *, emit_events=True,
-                      event_paper_ids: set[int] | None = None) -> None:
+                      event_paper_ids: set[int] | None = None,
+                      require_observed_old_status: bool = False) -> None:
     """Append paper snapshots and emit status_change events when detected.
 
     event_paper_ids, when given, limits events to those papers (the
     long-page backfill); every paper still gets its snapshot. Those events
     also need a recent year for every status
     (BACKFILL_STATUS_CHANGE_MAX_AGE_YEARS), not only for "published".
+
+    require_observed_old_status: the first full read of a page that earlier
+    extractions saw cut off (the backfill and the changed-long-page read).
+    It reads entries no snapshot recorded, so a paper whose stored status no
+    snapshot ever recorded gets no event: its status was never seen on a page
+    (prod, Dec 2026: a March seed stored as a working paper whose MIT page
+    said "forthcoming, JPE" all along, announced as newly accepted). Other
+    paths keep the stored status as the baseline: diffs snapshot only the
+    changed entries, and many seeds have no snapshot at all.
     """
     max_age_years = BACKFILL_STATUS_CHANGE_MAX_AGE_YEARS if event_paper_ids is not None else None
     title_to_pub = {}
@@ -280,7 +297,8 @@ def _append_snapshots(pubs: list[dict], source_url: str, event_date=None, *, emi
                 result.new_status, result.venue,
                 pub.get('year') or getattr(result, 'year', None), reference_year,
                 max_age_years=max_age_years,
-                old_status_observed=getattr(result, 'old_status_observed', True),
+                old_status_observed=(not require_observed_old_status
+                                     or getattr(result, 'old_status_observed', True)),
             )
             if reason:
                 logger.info(
@@ -324,13 +342,15 @@ def _backfill_long_page(url_id: int, url: str, text: str, raw_html: str | None,
     """
     logger.info("Backfilling long unchanged page %s (%d chars) as seed", url, len(text))
     return _extract_full(url_id, url, text, True, content_hash, scrape_log_id,
-                         fetch_date, raw_html=raw_html, existing_status_events=True)
+                         fetch_date, raw_html=raw_html, existing_status_events=True,
+                         first_full_read=True)
 
 
 def _extract_full(url_id: int, url: str, text: str, is_seed: bool,
                   content_hash: str, scrape_log_id: int | None,
                   fetch_date=None, raw_html: str | None = None,
-                  existing_status_events: bool = False) -> ExtractionOutcome:
+                  existing_status_events: bool = False,
+                  first_full_read: bool = False) -> ExtractionOutcome:
     """Full-page extraction path, in chunks for pages over CONTENT_MAX_CHARS."""
     chunks = chunk_page(text, raw_html, CONTENT_MAX_CHARS)
     if len(chunks) > 1:
@@ -343,7 +363,8 @@ def _extract_full(url_id: int, url: str, text: str, is_seed: bool,
 
     if result.pubs:
         persist_extraction(url, url_id, result.pubs, is_seed=is_seed, event_date=fetch_date,
-                           existing_status_events=existing_status_events)
+                           existing_status_events=existing_status_events,
+                           first_full_read=first_full_read)
 
     HTMLFetcher.mark_extracted(url_id, content_hash)
     return ExtractionOutcome("extracted" if result.pubs else "empty", pubs_count=len(result.pubs))

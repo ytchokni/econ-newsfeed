@@ -141,10 +141,11 @@ def status_change_suppression_reason(new_status: str | None, venue: str | None,
     max_age_years, when given, bounds every status (the long-page backfill,
     whose entries may have sat unread on the page for years).
 
-    old_status_observed is False when no earlier snapshot of the paper
-    recorded the status it moves away from: nobody saw the paper in that
-    state, so the "change" may be years old (a legacy row stored as a working
-    paper while its page already said "forthcoming").
+    old_status_observed=False (passed only by the first full read of a page
+    earlier extractions saw cut off) means no earlier snapshot of the paper
+    recorded the status it moves away from, so the "change" may be years old
+    (a legacy row stored as a working paper while its page already said
+    "forthcoming").
     """
     if not old_status_observed:
         return "old status never observed"

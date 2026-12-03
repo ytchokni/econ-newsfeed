@@ -385,21 +385,39 @@ def test_legacy_status_without_snapshot_is_not_announced_in_backfill(db):
         "accepted"]
 
 
-def test_change_after_an_observed_status_is_announced(db):
-    """Only the first, unobserved step is silent: once a snapshot recorded the
-    paper's status, the next advance is news as usual."""
-    from backend.pipeline.extraction import _append_snapshots
+def test_legacy_status_without_snapshot_is_not_announced_on_changed_long_page(db):
+    """The sibling one-time path: the long page changed before its tail was
+    extracted, so it is read in full as a non-seed extraction. Same rule."""
     kang = _researcher("Elliot", "Kang")
-    _long_page(kang, _html())
+    url_id = _long_page(kang, _html())
+    _exec("UPDATE html_content SET raw_html = %s WHERE url_id = %s",
+          (_html(extra="<li>A brand new study of monetary policy and housing. Mimeo.</li>"), url_id))
+    pid = _legacy_paper("Online Business Models, Digital Ads, and User Welfare", "working_paper", kang)
+
+    outcome, llm = _extract(url_id, [
+        _pub("Online Business Models, Digital Ads, and User Welfare", "accepted",
+             "Journal of Political Economy", year="2025")])
+
+    assert outcome.ok
+    assert len(llm.call_args.kwargs["chunks"]) > 1  # the full chunked read ran
+    assert _events() == []
+    assert _q("SELECT status FROM papers WHERE id = %s", (pid,))[0]["status"] == "accepted"
+
+
+def test_legacy_status_without_snapshot_is_announced_on_the_diff_path(db):
+    """Review of #315: diffs snapshot only changed entries and many March seeds
+    have no snapshot, so on the normal path the stored status stays the
+    baseline: a seeded working paper now accepted at a journal is news."""
+    from backend.pipeline.extraction import _process_diff_changes
+    kang = _researcher("Elliot", "Kang")
+    url_id = _long_page(kang, _html(), untruncated=True)
     pid = _legacy_paper("Playing with Blocs", "working_paper", kang, year="2026")
 
-    _append_snapshots([_pub("Playing with Blocs", "revise_and_resubmit")], PAGE, FETCHED)
-    assert _events() == []
+    _process_diff_changes([dict(_pub("Playing with Blocs", "accepted", "Journal of International Economics"),
+                                change_type="status_change")], PAGE, url_id, FETCHED)
 
-    _append_snapshots([_pub("Playing with Blocs", "accepted", "Journal of International Economics")],
-                      PAGE, FETCHED)
     assert [(e["paper_id"], e["old_status"], e["new_status"]) for e in _events()] == [
-        (pid, "revise_and_resubmit", "accepted")]
+        (pid, "working_paper", "accepted")]
 
 
 def test_cleanup_script_flags_events_from_unobserved_status(db):
@@ -421,5 +439,9 @@ def test_cleanup_script_flags_events_from_unobserved_status(db):
               "VALUES (%s, 'status_change', 'working_paper', 'accepted', %s, %s, %s, TRUE, %s)",
               (pid, "2026-12-01 01:16:59", venue, PAGE, "2026-12-02 22:55:13"))
 
-    found = find_spurious(fetch_all(STATUS_CHANGE_SQL), reason_filter="never observed")
-    assert [r["title"][:22] for r, _ in found] == ["Online Business Models"]
+    rows = fetch_all(STATUS_CHANGE_SQL)
+    assert find_spurious(rows) == []  # opt-in only
+    found = find_spurious(rows, unobserved_since=datetime(2026, 11, 27))
+    assert [(r["title"][:22], reason) for r, reason in found] == [
+        ("Online Business Models", "old status never observed")]
+    assert find_spurious(rows, unobserved_since=datetime(2026, 12, 3)) == []

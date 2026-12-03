@@ -33,9 +33,9 @@ class PaperSnapshotResult:
     venue: str | None = None
     source_url: str | None = None
     year: str | None = None
-    # Whether an earlier snapshot of the paper recorded old_status. A status
-    # nobody saw on a page (legacy rows, papers saved without a snapshot) is
-    # no baseline for a status_change event.
+    # Whether an earlier snapshot of the paper recorded old_status (checked on
+    # a progression only). The first full read of a once-truncated page uses it
+    # to skip events from a status no snapshot recorded (_append_snapshots).
     old_status_observed: bool = True
 
     @property
