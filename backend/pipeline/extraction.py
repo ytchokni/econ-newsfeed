@@ -356,8 +356,15 @@ def _requires_observed(rule: bool | Callable[[str], bool], title: str) -> bool:
 _ENTRY_MAX_TOKENS = 160
 # Words before a title that can carry its status ("Forthcoming, JPE: Title").
 _ENTRY_PREFIX_TOKENS = 12
-# Above this many words per page, the diff gives up its exhaustive alignment.
-_EXACT_DIFF_MAX_TOKENS = 20000
+# Most edits are local: the diff runs on what lies between the pages' common
+# start and end. Above this many words there it is not run (about 0.4 s for
+# real text at this size, more for repetitive text): each entry is then
+# compared with the same number of words at its old position instead, which
+# keeps neighbours out but cannot see a moved entry.
+_DIFF_MAX_TOKENS = 20000
+# A page counts as putting statuses before titles only with this many gap
+# votes for it, and twice as many as against it (_status_prefix_layout).
+_PREFIX_LAYOUT_MIN_VOTES = 3
 
 # Words that state a publication status or outlet. They end an entry's own
 # text (_entry_end) and make a change just before a title count.
@@ -401,14 +408,50 @@ def _is_status_text(tokens: list[str]) -> bool:
     return any(a == "r" and b == "r" for a, b in zip(tokens, tokens[1:]))  # "R&R"
 
 
-def _occurrences(tokens: list[str], needle: list[str]) -> list[int]:
-    """Start indices of needle as a whole-word run in tokens."""
-    n = len(needle)
-    if not n:
-        return []
-    first = needle[0]
-    return [i for i, tok in enumerate(tokens)
-            if tok == first and tokens[i:i + n] == needle]
+class _TokenIndex:
+    """Positions of every word of a page, to find whole-word runs (titles)
+    without scanning the page for each one."""
+
+    def __init__(self, tokens: list[str]):
+        self.tokens = tokens
+        self.positions: dict[str, list[int]] = {}
+        for i, tok in enumerate(tokens):
+            self.positions.setdefault(tok, []).append(i)
+        self._cache: dict[tuple[str, ...], list[int]] = {}
+
+    def find(self, needle: list[str] | tuple[str, ...]) -> list[int]:
+        """Start indices of needle as a whole-word run, from its rarest word."""
+        key = tuple(needle)
+        if key in self._cache:
+            return self._cache[key]
+        found: list[int] = []
+        if key and all(tok in self.positions for tok in key):
+            offset = min(range(len(key)), key=lambda k: len(self.positions[key[k]]))
+            n, tokens = len(key), self.tokens
+            found = [p - offset for p in self.positions[key[offset]]
+                     if p >= offset and tuple(tokens[p - offset:p - offset + n]) == key]
+        self._cache[key] = found
+        return found
+
+
+def _changed_ranges(old: list[str], new: list[str]) -> list[tuple[int, int, int, int]] | None:
+    """Non-equal diff opcodes (i1, i2, j1, j2) between two word lists, or None
+    when what differs between their common start and end is over
+    _DIFF_MAX_TOKENS words."""
+    from difflib import SequenceMatcher
+    head = 0
+    limit = min(len(old), len(new))
+    while head < limit and old[head] == new[head]:
+        head += 1
+    tail = 0
+    while tail < limit - head and old[-1 - tail] == new[-1 - tail]:
+        tail += 1
+    old_mid, new_mid = old[head:len(old) - tail], new[head:len(new) - tail]
+    if max(len(old_mid), len(new_mid)) > _DIFF_MAX_TOKENS:
+        return None
+    matcher = SequenceMatcher(None, old_mid, new_mid, autojunk=False)
+    return [(i1 + head, i2 + head, j1 + head, j2 + head)
+            for tag, i1, i2, j1, j2 in matcher.get_opcodes() if tag != "equal"]
 
 
 def _pub_anchors(pub: dict | None) -> frozenset[str]:
@@ -454,9 +497,23 @@ def _status_prefix_layout(tokens: list[str], placed: list[tuple[int, int, dict]]
     """Whether this page puts an entry's status before its title ("Forthcoming,
     JPE: Title. Authors (2025)."). Status words between one entry's last
     author/year and the next title belong to one of the two: each such gap
-    votes for the entry whose extracted status and venue the words fit.
-    Without a majority for "before", status follows the title (the MIT layout)."""
+    votes for the entry whose extracted status and venue the words fit. A gap
+    that fits both alike ("Working paper:" on every entry) does not vote, so
+    the list's ends do: status words just before the first title vote
+    "before", status words just after the last entry's last author or year
+    vote "after". Without at least _PREFIX_LAYOUT_MIN_VOTES votes for "before" and twice as
+    many as for "after", status follows the title (the MIT layout): a stray
+    entry the extraction missed must not flip a page."""
     before = after = 0
+    if placed:
+        first_start = placed[0][0]
+        if _is_status_text(tokens[max(0, first_start - _ENTRY_PREFIX_TOKENS):first_start]):
+            before += 1
+        _s, last_end, last = placed[-1]
+        limit = min(last_end + _ENTRY_MAX_TOKENS, len(tokens))
+        cut = _entry_end(tokens, last_end, limit, _pub_anchors(last), status_words=False)
+        if cut is not None and _is_status_text(tokens[cut:min(cut + _ENTRY_PREFIX_TOKENS, limit)]):
+            after += 1
     for (_s0, e0, prev), (s1, _e1, nxt) in zip(placed, placed[1:]):
         if s1 <= e0:
             continue
@@ -469,7 +526,7 @@ def _status_prefix_layout(tokens: list[str], placed: list[tuple[int, int, dict]]
             before += 1
         elif fits_prev > fits_next:
             after += 1
-    return before > after
+    return before >= _PREFIX_LAYOUT_MIN_VOTES and before >= 2 * after
 
 
 def _unchanged_entry_check(previous_text: str, text: str,
@@ -502,47 +559,57 @@ def _unchanged_entry_check(previous_text: str, text: str,
     the edit changed, or one no longer on the page, keeps the stored status as
     its baseline.
     """
-    from difflib import SequenceMatcher
+    import bisect
 
     pubs = [p if isinstance(p, dict) else {"title": p} for p in pubs or []]
-    seen_tokens = _entry_tokens(previous_text[:CONTENT_MAX_CHARS])
-    old_tokens = _entry_tokens(previous_text)
-    new_tokens = _entry_tokens(text)
+    # Words of the previous page that earlier extractions read (the last one
+    # may be cut in half, so it does not count).
+    seen_count = max(0, len(_entry_tokens(previous_text[:CONTENT_MAX_CHARS])) - 1)
+    old_index = _TokenIndex(_entry_tokens(previous_text))
+    new_index = _TokenIndex(_entry_tokens(text))
+    old_tokens, new_tokens = old_index.tokens, new_index.tokens
     by_title: dict[tuple[str, ...], dict] = {}
     for pub in pubs:
         key = tuple(_entry_tokens(pub.get("title") or ""))
         if key:
             by_title.setdefault(key, pub)
     changes: list[tuple[int, int, int, int]] | None = None
+    diffed = False
+    spans: list[tuple[int, int, tuple[str, ...]]] | None = None
+    span_starts: list[int] = []
     prefix_layout: bool | None = None
 
-    def changed_ranges() -> list[tuple[int, int, int, int]]:
+    def changed_ranges() -> list[tuple[int, int, int, int]] | None:
         # Computed once, on the first paper whose status advanced.
-        nonlocal changes
-        if changes is None:
-            exact = max(len(old_tokens), len(new_tokens)) <= _EXACT_DIFF_MAX_TOKENS
-            matcher = SequenceMatcher(None, old_tokens, new_tokens, autojunk=not exact)
-            changes = [(i1, i2, j1, j2) for tag, i1, i2, j1, j2 in matcher.get_opcodes()
-                       if tag != "equal"]
+        nonlocal changes, diffed
+        if not diffed:
+            diffed = True
+            changes = _changed_ranges(old_tokens, new_tokens)
+            if changes is None:
+                logger.info("Page diff over %d words; comparing entries in place", _DIFF_MAX_TOKENS)
         return changes
 
     def title_spans(lo: int, hi: int, skip: tuple[str, ...]) -> list[tuple[int, int, tuple[str, ...]]]:
         """(start, end, key) of other titles of this extraction between lo and hi."""
-        spans = []
-        for key in by_title:
-            if key == skip:
-                continue
-            for i in _occurrences(new_tokens, list(key)):
-                if lo <= i and i + len(key) <= hi:
-                    spans.append((i, i + len(key), key))
-        return spans
+        nonlocal spans, span_starts
+        if spans is None:
+            spans = sorted((i, i + len(key), key) for key in by_title for i in new_index.find(key))
+            span_starts = [sp[0] for sp in spans]
+        found = []
+        for k in range(bisect.bisect_left(span_starts, max(lo, 0)), len(spans)):
+            i, e, key = spans[k]
+            if i >= hi:
+                break
+            if key != skip and e <= hi:
+                found.append((i, e, key))
+        return found
 
     def is_prefix_layout() -> bool:
         nonlocal prefix_layout
         if prefix_layout is None:
             placed = []
             for key, pub in by_title.items():
-                at = _occurrences(new_tokens, list(key))
+                at = new_index.find(key)
                 if len(at) == 1:
                     placed.append((at[0], at[0] + len(key), pub))
             prefix_layout = _status_prefix_layout(new_tokens, sorted(placed, key=lambda x: x[0]))
@@ -551,11 +618,12 @@ def _unchanged_entry_check(previous_text: str, text: str,
     def requires(title: str) -> bool:
         needle = _entry_tokens(title)
         key = tuple(needle)
-        if not needle or not _occurrences(seen_tokens, needle):
+        if not needle:
             return True
-        if len(_occurrences(old_tokens, needle)) != 1:
-            return True
-        at = _occurrences(new_tokens, needle)
+        old_at = old_index.find(key)
+        if len(old_at) != 1 or old_at[0] + len(needle) > seen_count:
+            return True  # in the never-extracted tail, or not exactly once
+        at = new_index.find(key)
         if not at:
             return False  # the entry is gone or rewritten: a change
         if len(at) > 1:
@@ -586,7 +654,24 @@ def _unchanged_entry_check(previous_text: str, text: str,
                                  status_words=False)
                 prefix_start = max(prefix_start, p_end if cut is None else cut)
 
-        for i1, i2, j1, j2 in changed_ranges():
+        ranges = changed_ranges()
+        if ranges is None:
+            # No page diff: compare this entry's own words (and its status
+            # prefix) with the same number of words at its old position.
+            o = old_at[0]
+            if new_tokens[start:end] != old_tokens[o:o + (end - start)]:
+                return False
+            width = start - prefix_start
+            old_prefix = old_tokens[max(0, o - width):o]
+            new_prefix = new_tokens[prefix_start:start]
+            if old_prefix != new_prefix:
+                from difflib import SequenceMatcher
+                for _tag, i1, i2, j1, j2 in SequenceMatcher(
+                        None, old_prefix, new_prefix, autojunk=False).get_opcodes():
+                    if _tag != "equal" and _is_status_text(old_prefix[i1:i2] + new_prefix[j1:j2]):
+                        return False
+            return True
+        for i1, i2, j1, j2 in ranges:
             if j1 == j2:  # words deleted at j1
                 if start < j1 < end:
                     return False
