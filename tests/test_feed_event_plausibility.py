@@ -524,25 +524,40 @@ class TestUnchangedEntryCheck:
             entries.append(above)
         entries.append(f"{status}: {self.TITLE}. {self.BYLINE} (2025).")
         entries.append(f"Working paper: {self.NEXT}. Daron Acemoglu (2025).")
+        entries += [f"{prefix}: {title}. Jane Coauthor ({year})." for title, _s, _v, prefix, year in self.EXTRA]
         return self._page(entries)
+
+    # More status-first entries: a page needs several gap votes to count as
+    # putting statuses before titles.
+    EXTRA = [
+        ("Trade Wars and Firm Dynamics", "revise_and_resubmit", "Econometrica",
+         "Revise and resubmit, Econometrica", "2024"),
+        ("Banks and the Geography of Credit", "accepted", "Journal of Finance",
+         "Forthcoming, Journal of Finance", "2023"),
+        ("Labor Markets in the Long Run", "working_paper", None, "Working paper", "2022"),
+    ]
+
+    def _prefix_pubs(self):
+        return self._pubs() + [{"title": t, "authors": ["Jane Coauthor"], "year": y, "status": st, "venue": v}
+                               for t, st, v, _prefix, y in self.EXTRA]
 
     def test_status_before_the_title_changed(self):
         from backend.pipeline.extraction import _unchanged_entry_check
         old = self._prefix_page("Working paper")
         new = self._prefix_page("Forthcoming, Journal of Political Economy")
-        assert _unchanged_entry_check(old, new, self._pubs())(self.TITLE) is False
+        assert _unchanged_entry_check(old, new, self._prefix_pubs())(self.TITLE) is False
 
     def test_status_before_the_title_rr(self):
         from backend.pipeline.extraction import _unchanged_entry_check
         old = self._prefix_page("Working paper")
         new = self._prefix_page("R&R at AER")
-        assert _unchanged_entry_check(old, new, self._pubs())(self.TITLE) is False
+        assert _unchanged_entry_check(old, new, self._prefix_pubs())(self.TITLE) is False
 
     def test_prefix_layout_unchanged_entry_with_neighbour_edits(self):
         from backend.pipeline.extraction import _unchanged_entry_check
         status = "Forthcoming, Journal of Political Economy"
         old = self._prefix_page(status)
-        pubs = self._pubs()
+        pubs = self._prefix_pubs()
         assert _unchanged_entry_check(old, self._prefix_page(status, prev_year="2026"), pubs)(self.TITLE) is True
         added = "Working paper: Power and Progress in the Age of AI. Daron Acemoglu (2026)."
         pubs_added = pubs + [{"title": "Power and Progress in the Age of AI", "authors": ["Daron Acemoglu"],
@@ -579,7 +594,7 @@ class TestUnchangedEntryCheck:
         old = self._prefix_page(status)
         new = old.replace(f"Working paper: {self.NEXT}", f"Forthcoming, Econometrica: {self.NEXT}", 1)
         assert new != old
-        pubs = self._pubs()
+        pubs = self._prefix_pubs()
         pubs[2] = dict(pubs[2], status="accepted", venue="Econometrica")
         assert _unchanged_entry_check(old, new, pubs)(self.TITLE) is True
 
@@ -605,3 +620,86 @@ class TestUnchangedEntryCheck:
         pubs = self._pubs()
         pubs[2] = dict(pubs[2], status="accepted", venue="Econometrica")
         assert _unchanged_entry_check(old, new, pubs)(self.TITLE) is True
+
+
+class TestEntryCheckCostAndLayoutVote:
+    """Follow-up review of #317: cost on large pages, and a stray gap vote."""
+
+    def test_layout_vote_needs_three_votes_and_a_clear_majority(self):
+        from backend.pipeline import extraction as e
+        jpe = {"status": "accepted", "venue": "Journal of Political Economy", "authors": ["A Author"]}
+        wp = {"status": "working_paper", "venue": None, "authors": ["B Author"]}
+
+        def page(gaps):
+            tokens, placed = [], []
+            for gap in gaps:
+                tokens += ["author"]
+                start = len(tokens)
+                tokens += ["some", "title", str(start)]
+                placed.append((start, len(tokens), wp))
+                tokens += e._entry_tokens(gap)
+                placed.append((len(tokens), len(tokens) + 3, jpe))
+            return tokens, placed
+
+        def votes_before(n):  # gaps whose status words fit the next entry (JPE)
+            return ["Forthcoming, Journal of Political Economy"] * n
+
+        assert e._status_prefix_layout(*page(votes_before(1))) is False  # one stray gap
+        assert e._status_prefix_layout(*page(votes_before(2))) is False
+        assert e._status_prefix_layout(*page(votes_before(3))) is True
+
+    def test_mit_page_with_a_stray_working_paper_entry_stays_suffix(self):
+        """Review: one entry the extraction missed, saying "working paper",
+        before a field tag that shares words with the JPE venue."""
+        t = TestUnchangedEntryCheck()
+        stray = "A stray working paper Mimeo"
+        old = t._page(t._entries())
+        new = t._page(t._entries()).replace(
+            "Industrial Organization, Political Economy " + t.TITLE,
+            stray + " Industrial Organization, Political Economy " + t.TITLE, 1)
+        from backend.pipeline.extraction import _unchanged_entry_check
+        # Suffix layout: the stray words before the title are not this entry's.
+        assert _unchanged_entry_check(old, new, t._pubs())(t.TITLE) is True
+
+    def test_diff_runs_on_the_differing_middle_only(self):
+        from backend.pipeline.extraction import _changed_ranges
+        old = [f"w{i}" for i in range(1000)]
+        new = old[:500] + ["new", "paper"] + old[500:]
+        assert _changed_ranges(old, new) == [(500, 500, 500, 502)]
+        assert _changed_ranges(old, list(old)) == []
+
+    def test_oversized_diff_falls_back_to_requiring_an_observed_status(self, monkeypatch):
+        from backend.pipeline import extraction as e
+        t = TestUnchangedEntryCheck()
+        old = t._page(t._entries(
+            target=f"Industrial Organization {t.TITLE} Working paper {t.BYLINE} October 2025"))
+        new = "Top edit " + t._page(t._entries()) + " bottom edit"
+        assert e._unchanged_entry_check(old, new, t._pubs())(t.TITLE) is False
+        monkeypatch.setattr(e, "_DIFF_MAX_TOKENS", 100)
+        assert e._changed_ranges(e._entry_tokens(old), e._entry_tokens(new)) is None
+        assert e._unchanged_entry_check(old, new, t._pubs())(t.TITLE) is True
+
+    def test_large_page_cost_per_advanced_paper(self, monkeypatch):
+        """600 entries, ~100k words, 120 advanced papers: the title index and
+        the bounded diff keep this to seconds, not a minute (review: 58 s).
+        Every entry counts as read before, so each call takes the full path."""
+        import time
+        from backend.pipeline import extraction
+        from backend.pipeline.extraction import _unchanged_entry_check
+        monkeypatch.setattr(extraction, "CONTENT_MAX_CHARS", 10_000_000)
+        abstract = " ".join(f"word{k % 97} theme{k % 13}" for k in range(80))
+        entries, pubs = [], []
+        for i in range(600):
+            title = f"Paper {i} on Topic {i * 7 % 101} and Markets {i % 17}"
+            entries.append(f"Field {i % 9} {title} Working paper Author{i} Coauthor 2024 {abstract}")
+            pubs.append({"title": title, "authors": [f"A Author{i}", "B Coauthor"], "year": "2024",
+                         "status": "working_paper", "venue": None})
+        old = " ".join(entries)
+        assert len(old.split()) > 100_000
+        new = old.replace(f"{pubs[300]['title']} Working paper", f"{pubs[300]['title']} Forthcoming, Econometrica", 1)
+        t0 = time.time()
+        check = _unchanged_entry_check(old, new, pubs)
+        results = [check(p["title"]) for p in pubs[240:360]]
+        elapsed = time.time() - t0
+        assert results[60] is False and results.count(False) == 1
+        assert elapsed < 10, elapsed
