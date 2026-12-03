@@ -351,43 +351,88 @@ def _requires_observed(rule: bool | Callable[[str], bool], title: str) -> bool:
     return rule(title) if callable(rule) else bool(rule)
 
 
-# Normalized characters around a title compared to decide whether its entry
-# changed: enough for the status, venue and byline that follow it.
-_ENTRY_BEFORE = 80
-_ENTRY_AFTER = 240
+# An entry runs from its title to the next extracted title, at most this many
+# words (byline, abstract, status; the last entry on a page has no next title).
+_ENTRY_MAX_TOKENS = 160
+# Above this many words per page, the diff gives up its exhaustive alignment.
+_EXACT_DIFF_MAX_TOKENS = 20000
 
 
-def _unchanged_entry_check(previous_text: str, text: str) -> Callable[[str], bool]:
+def _occurrences(tokens: list[str], needle: list[str]) -> list[int]:
+    """Start indices of needle as a whole-word run in tokens."""
+    n = len(needle)
+    if not n:
+        return []
+    first = needle[0]
+    return [i for i, tok in enumerate(tokens)
+            if tok == first and tokens[i:i + n] == needle]
+
+
+def _unchanged_entry_check(previous_text: str, text: str,
+                           titles: list[str] | None = None) -> Callable[[str], bool]:
     """Per-title rule for a changed long page read in full for the first time.
 
     Returns title -> True when a status change for that paper needs an earlier
     snapshot that recorded its old status:
     - the title was not in the text earlier extractions saw (the cut-off
       tail): nothing ever read its entry;
-    - the title was there and its entry reads the same now: the page did not
-      change it, so a different status is a re-read, not news (prod, Dec 2026:
-      a JPE "forthcoming" entry near the top of a 48k-character page, stored
-      as a working paper in March, announced as newly accepted).
-    An entry that reads differently (or cannot be found any more) changed in
-    this edit, and keeps the stored status as its baseline.
+    - the title is not exactly once on the old and the new page (a "selected
+      publications" list, a short title inside another entry): its entry
+      cannot be told apart;
+    - the edit changed nothing inside its entry, which runs from the title to
+      the next title of this extraction (at most _ENTRY_MAX_TOKENS words). A
+      different status is then a re-read, not news (prod, Dec 2026: a JPE
+      "forthcoming" entry near the top of a 48k-character page, stored as a
+      working paper in March, announced as newly accepted).
+    Changes above the title (a paper added on top, the previous entry's date)
+    do not count. An entry the edit changed, or one no longer on the page,
+    keeps the stored status as its baseline.
     """
+    from difflib import SequenceMatcher
     from backend.database.papers import normalize_title
-    seen = normalize_title(previous_text[:CONTENT_MAX_CHARS])
-    old_page = normalize_title(previous_text)
-    new_page = normalize_title(text)
 
-    def window(page: str, needle: str) -> str | None:
-        i = page.find(needle)
-        if i < 0:
-            return None
-        return page[max(0, i - _ENTRY_BEFORE):i + len(needle) + _ENTRY_AFTER]
+    seen = f" {normalize_title(previous_text[:CONTENT_MAX_CHARS])} "
+    old_tokens = normalize_title(previous_text).split()
+    new_tokens = normalize_title(text).split()
+    title_tokens = [t for t in (normalize_title(x).split() for x in titles or []) if t]
+    changes: list[tuple[int, int]] | None = None
+
+    def changed_ranges() -> list[tuple[int, int]]:
+        # Computed once, on the first paper whose status advanced.
+        nonlocal changes
+        if changes is None:
+            exact = max(len(old_tokens), len(new_tokens)) <= _EXACT_DIFF_MAX_TOKENS
+            matcher = SequenceMatcher(None, old_tokens, new_tokens, autojunk=not exact)
+            # (start, end) in the new page; a deletion is the empty range at its position.
+            changes = [(j1, j2) for tag, _i1, _i2, j1, j2 in matcher.get_opcodes() if tag != "equal"]
+        return changes
 
     def requires(title: str) -> bool:
-        needle = normalize_title(title)
-        if not needle or needle not in seen:
+        needle = normalize_title(title).split()
+        if not needle or f" {' '.join(needle)} " not in seen:
             return True
-        new_entry = window(new_page, needle)
-        return new_entry is not None and new_entry == window(old_page, needle)
+        if len(_occurrences(old_tokens, needle)) != 1:
+            return True
+        at = _occurrences(new_tokens, needle)
+        if not at:
+            return False  # the entry is gone or rewritten: a change
+        if len(at) > 1:
+            return True
+        start = at[0]
+        end = min(start + len(needle) + _ENTRY_MAX_TOKENS, len(new_tokens))
+        for other in title_tokens:
+            if other == needle:
+                continue
+            for i in _occurrences(new_tokens, other):
+                if start + len(needle) <= i < end:
+                    end = i
+        for j1, j2 in changed_ranges():
+            if j1 == j2:
+                if start < j1 < end:
+                    return False  # words deleted inside the entry
+            elif j1 < end and j2 > start:
+                return False
+        return True
 
     return requires
 
@@ -417,7 +462,8 @@ def _extract_full(url_id: int, url: str, text: str, is_seed: bool,
     if result.pubs:
         require_observed: bool | Callable[[str], bool] = first_full_read
         if first_full_read and previous_text is not None:
-            require_observed = _unchanged_entry_check(previous_text, text)
+            require_observed = _unchanged_entry_check(
+                previous_text, text, [p.get('title') or '' for p in result.pubs])
         persist_extraction(url, url_id, result.pubs, is_seed=is_seed, event_date=fetch_date,
                            existing_status_events=existing_status_events,
                            require_observed_old_status=require_observed)
