@@ -1094,3 +1094,85 @@ class TestParallelExtractionLoops:
         assert sorted(done) == list(range(1, 9))
         assert max_in_call[0] > 1
         assert max_in_save[0] == 1
+
+    def test_at_most_one_long_reread_at_a_time(self):
+        """3 Dec 2026: both loops sat on long-page re-reads while ordinary
+        changed pages, the source of feed events, waited for days."""
+        claims = scheduler._ExtractionClaims(long_reread_slots=1)
+        long_a = {"id": 1, "researcher_id": 10, "content_hash": "a", "long_reread": True}
+        long_b = {"id": 2, "researcher_id": 11, "content_hash": "b", "long_reread": True}
+        plain = {"id": 3, "researcher_id": 12, "content_hash": "c", "long_reread": False}
+        assert claims.claim(long_a)
+        assert not claims.claim(long_b)  # the other loop takes an ordinary page
+        assert claims.claim(plain)
+        claims.release(long_a, completed=False)
+        assert claims.claim(long_b)  # the slot frees when the re-read ends
+
+    def test_parallel_loops_never_run_two_long_rereads_at_once(self):
+        rows = [dict(_make_url_row(url_id=i, researcher_id=100 + i), long_reread=i <= 4)
+                for i in range(1, 9)]
+        done, lock = [], threading.Lock()
+        long_now, max_long = [0], [0]
+
+        def queue():
+            with lock:
+                return [r for r in rows if r["id"] not in done]
+
+        def fake_extract(row, scrape_log_id=None):
+            with llm_throttle_gate_released():
+                with lock:
+                    long_now[0] += row["long_reread"]
+                    max_long[0] = max(max_long[0], long_now[0])
+                time.sleep(0.03)
+                with lock:
+                    long_now[0] -= row["long_reread"]
+            with lock:
+                done.append(row["id"])
+                if len(done) == len(rows):
+                    backend.pipeline.scheduler._extraction_stop_event.set()
+            return _outcome("extracted", pubs_count=1)
+
+        claims = scheduler._ExtractionClaims(long_reread_slots=1)
+        with patch("backend.pipeline.scheduler.get_urls_needing_extraction", side_effect=queue), \
+             patch("backend.pipeline.extraction.extract_one_url", side_effect=fake_extract), \
+             patch.object(scheduler, "_EXTRACTION_DELAY_SECONDS", 0), \
+             patch.object(scheduler, "_EXTRACTION_IDLE_SECONDS", 0.01), \
+             patch.object(scheduler, "_EXTRACTION_CLAIMED_WAIT_SECONDS", 0.01):
+            threads = [threading.Thread(target=_extraction_worker_loop, args=(claims,)) for _ in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10)
+
+        assert sorted(done) == list(range(1, 9))
+        assert max_long[0] == 1
+
+    def test_loop_repolls_the_queue_mid_batch(self):
+        """A 200-page batch takes about a day; pages that changed or aged since
+        must not wait for the whole batch to finish."""
+        rows = [_make_url_row(url_id=i, researcher_id=100 + i) for i in range(1, 4)]
+        polls, done = [], []
+
+        def queue():
+            polls.append(len(done))
+            return [r for r in rows if r["id"] not in done]
+
+        def fake_extract(row, scrape_log_id=None):
+            done.append(row["id"])
+            if len(done) == len(rows):
+                backend.pipeline.scheduler._extraction_stop_event.set()
+            return _outcome("extracted")
+
+        with patch("backend.pipeline.scheduler.get_urls_needing_extraction", side_effect=queue), \
+             patch("backend.pipeline.extraction.extract_one_url", side_effect=fake_extract), \
+             patch.object(scheduler, "_EXTRACTION_DELAY_SECONDS", 0), \
+             patch.object(scheduler, "_EXTRACTION_REQUEUE_SECONDS", 0):
+            _extraction_worker_loop(scheduler._ExtractionClaims())
+
+        assert done == [1, 2, 3]
+        assert polls == [0, 1, 2]  # one page per poll when the batch is always stale
+
+
+def llm_throttle_gate_released():
+    from backend.llm import throttle as llm_throttle
+    return llm_throttle.extraction_gate.released()

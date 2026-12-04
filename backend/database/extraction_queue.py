@@ -24,10 +24,26 @@ A researcher's never-extracted pages wait for that researcher's pending
 changed pages (see prioritise), and while a backlog exists a fresh change
 waits up to 12 h before it overtakes the never-extracted pages: a deliberate
 trade of some feed latency for coverage.
+
+Long-page re-reads (`long_reread`, see mark_long_rereads) are previously
+extracted pages over CONTENT_MAX_CHARS whose last extraction predates
+chunking, so their tail was never read: the next extraction reads the whole
+page in chunks (_backfill_long_page or the changed-long-page full read in
+backend.pipeline.extraction). #283 re-queued about 760 of them at once on
+27 Nov 2026; they were the oldest changed pages, took both worker slots and
+starved the diffs that make the feed (diff calls fell from 700-1,100 a day to
+4-65). They are mostly silent seed reads, several calls each, and a full read
+needs no protection from a second change, so they get no head start and
+count as having waited LONG_REREAD_DELAY_HOURS less than they have. They stay
+in their tier, ahead of never-extracted pages and fresh changes, and waiting
+still ages them past any ordinary page, so they never starve; the worker runs
+at most EXTRACTION_LONG_REREAD_SLOTS of them at once
+(backend.pipeline.scheduler), so the other loop keeps taking ordinary pages.
 """
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from datetime import datetime, timezone
@@ -43,6 +59,14 @@ RECENT_ACTIVITY_BONUS_HOURS = 24
 PAPER_PAGE_BONUS_HOURS = 12
 RECENT_ACTIVITY_DAYS = 365
 SIGNALS_TTL_SECONDS = 3600
+# A long-page re-read gets no head start and counts as having waited this many
+# hours less: ordinary changed pages (the diffs that make the feed) go first
+# unless the re-read has waited a week longer than they have. In November 2026
+# the oldest ordinary changed page had waited about that long.
+LONG_REREAD_DELAY_HOURS = 168
+# Same threshold as backend.pipeline.html_fetcher (not imported: that module
+# imports this package).
+CONTENT_MAX_CHARS = int(os.environ.get("CONTENT_MAX_CHARS") or 20000)
 
 _PAPER_PAGE_TYPES = frozenset({"RESEARCH", "PUBLICATIONS", "WORKING_PAPERS", "PAPERS"})
 
@@ -93,6 +117,61 @@ def reset_signals_cache() -> None:
         _signals = None
 
 
+# url_id -> (content_hash, page text is over CONTENT_MAX_CHARS). Measuring a
+# page reads its MEDIUMTEXT, so each page version is measured once per process.
+_length_lock = threading.Lock()
+_long_by_url: dict[int, tuple[str | None, bool]] = {}
+_LENGTH_CACHE_MAX = 50000
+
+
+def mark_long_rereads(rows: list[dict], chunk: int = 200) -> None:
+    """Set row["long_reread"] on queue rows (see the module docstring).
+
+    Rows need `extracted_untruncated` (html_content). Only previously
+    extracted rows whose last extraction was not chunked are measured.
+    A failed lookup leaves rows unmarked: ordering must never stop extraction.
+    """
+    candidates = []
+    with _length_lock:
+        for r in rows:
+            r["long_reread"] = False
+            if r.get("never_extracted") or r.get("extracted_untruncated"):
+                continue
+            cached = _long_by_url.get(r["id"])
+            if cached is not None and cached[0] == r.get("content_hash"):
+                r["long_reread"] = cached[1]
+            else:
+                candidates.append(r)
+    if not candidates:
+        return
+    by_id = {r["id"]: r for r in candidates}
+    ids = list(by_id)
+    measured: dict[int, bool] = {}
+    try:
+        for start in range(0, len(ids), chunk):
+            part = ids[start:start + chunk]
+            for f in fetch_all(
+                "SELECT url_id, CHAR_LENGTH(content) > %s AS is_long FROM html_content "
+                "WHERE url_id IN (" + ",".join(["%s"] * len(part)) + ")",
+                (CONTENT_MAX_CHARS, *part),
+            ) or []:
+                if f["url_id"] in by_id:
+                    measured[f["url_id"]] = bool(f["is_long"])
+    except Exception as e:
+        logger.warning("Extraction queue: page lengths unavailable: %s: %s", type(e).__name__, e)
+    with _length_lock:
+        if len(_long_by_url) + len(measured) > _LENGTH_CACHE_MAX:
+            _long_by_url.clear()
+        for url_id, is_long in measured.items():
+            by_id[url_id]["long_reread"] = is_long
+            _long_by_url[url_id] = (by_id[url_id].get("content_hash"), is_long)
+
+
+def reset_length_cache() -> None:
+    with _length_lock:
+        _long_by_url.clear()
+
+
 def _hours_waiting(row: dict, now: datetime) -> float:
     since = row.get("pending_since")
     if since is None:
@@ -115,12 +194,15 @@ def priority_key(row: dict, top5: frozenset[int], recent: frozenset[int],
         tier = 0
     researcher_id = row.get("researcher_id")
     bonus = 0.0
-    if researcher_id in top5:
-        bonus += TOP5_BONUS_HOURS
-    if researcher_id in recent:
-        bonus += RECENT_ACTIVITY_BONUS_HOURS
-    if (row.get("page_type") or "").strip().upper() in _PAPER_PAGE_TYPES:
-        bonus += PAPER_PAGE_BONUS_HOURS
+    if row.get("long_reread"):
+        bonus -= LONG_REREAD_DELAY_HOURS
+    else:
+        if researcher_id in top5:
+            bonus += TOP5_BONUS_HOURS
+        if researcher_id in recent:
+            bonus += RECENT_ACTIVITY_BONUS_HOURS
+        if (row.get("page_type") or "").strip().upper() in _PAPER_PAGE_TYPES:
+            bonus += PAPER_PAGE_BONUS_HOURS
     return (-tier, -(bonus + waited), row.get("id") or 0)
 
 

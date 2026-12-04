@@ -14,7 +14,7 @@ from backend.database.connection import execute_query, fetch_one, fetch_all, get
 from backend.database.garbled_names import repair_text
 from backend.database.identity import merge_researcher_into, same_person, strip_repeated_surname
 from backend.database.llm import log_llm_usage
-from backend.database.extraction_queue import prioritise
+from backend.database.extraction_queue import mark_long_rereads, prioritise
 from backend.config import fix_encoding
 
 
@@ -887,25 +887,29 @@ def get_urls_needing_extraction(exclude_url_ids: tuple[int, ...] = (),
     query += " ORDER BY ru.id"
     rows = fetch_all(query, exclude_url_ids) if exclude_url_ids else fetch_all(query)
     _attach_pending_since(rows)
+    mark_long_rereads(rows)
     return prioritise(rows, limit=limit)
 
 
 def _attach_pending_since(rows: list[dict], chunk: int = 500) -> None:
-    """Add when each page's text last changed, by url_id lookups (~0.7 s for
-    12k pages on production; reading these columns in the queue query instead
-    scans every stored page). content_changed_at is NULL on rows last changed
-    before it existed; their last fetch time stands in."""
+    """Add when each page's text last changed, and whether its last
+    extraction read it whole (extracted_untruncated, for mark_long_rereads),
+    by url_id lookups (~0.7 s for 12k pages on production; reading these
+    columns in the queue query instead scans every stored page).
+    content_changed_at is NULL on rows last changed before it existed; their
+    last fetch time stands in."""
     by_id = {r['id']: r for r in rows}
     ids = list(by_id)
     for start in range(0, len(ids), chunk):
         part = ids[start:start + chunk]
         found = fetch_all(
-            "SELECT url_id, COALESCE(content_changed_at, timestamp) AS pending_since "
-            "FROM html_content WHERE url_id IN (" + ",".join(["%s"] * len(part)) + ")",
+            "SELECT url_id, COALESCE(content_changed_at, timestamp) AS pending_since, "
+            "extracted_untruncated FROM html_content WHERE url_id IN (" + ",".join(["%s"] * len(part)) + ")",
             tuple(part),
         )
         for f in found:
             by_id[f['url_id']]['pending_since'] = f['pending_since']
+            by_id[f['url_id']]['extracted_untruncated'] = f.get('extracted_untruncated')
 
 
 EXTRACTION_MAX_FAILURES = 3
