@@ -23,3 +23,30 @@ it("keeps explicit tabs free of the default preset", () => {
   expect(filtersFromParams(new URLSearchParams("tab=all"))).toEqual({});
   expect(mergeTabFilters({}, "all")).toEqual({});
 });
+
+it("matches the homepage view the production monitor watches", () => {
+  // scripts/monitor.py DEFAULT_VIEW_QUERY is a hand copy of defaultFeedUrl()
+  // (with per_page=1) for its homepage_default_view check. A changed default
+  // tab or preset must change both.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const fs = require("fs") as typeof import("fs");
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const path = require("path") as typeof import("path");
+  const source = fs.readFileSync(path.join(__dirname, "../../../scripts/monitor.py"), "utf8");
+  const literal = source.match(/^DEFAULT_VIEW_QUERY = \(([\s\S]*?)\)$/m);
+  expect(literal).not.toBeNull();
+  const monitorUrl = Array.from(literal![1].matchAll(/"([^"]*)"/g), (m) => m[1]).join("");
+  const params = (url: string) => {
+    const p = new URLSearchParams(url.split("?")[1]);
+    p.delete("per_page");
+    return Object.fromEntries([...p.entries()].sort());
+  };
+  expect(monitorUrl.split("?")[0]).toBe(defaultFeedUrl().split("?")[0]);
+  expect(params(monitorUrl)).toEqual(params(defaultFeedUrl()));
+  expect(params(monitorUrl)).toEqual({
+    event_type: "status_change",
+    page: "1",
+    preset: "top5_and_field",
+    status: "revise_and_resubmit,accepted,published",
+  });
+});

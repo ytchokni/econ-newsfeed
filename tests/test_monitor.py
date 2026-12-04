@@ -99,12 +99,19 @@ class TestFeedVolume:
         assert "10 feed events a day" in result["detail"] and "usual 100" in result["detail"]
 
     def test_3_dec_2026_trickle_fails_despite_earlier_outages(self):
-        """Production daily counts, newest first, as of 3 Dec 2026. The 7-day
-        median (29) would have passed; the upper quartile does not."""
-        daily = [31, 7, 0, 5, 7, 14, 131, 66, 169, 29, 69, 21, 121, 113, 123, 228, 342, 180,
-                 10, 2, 2, 7, 1, 1, 0, 1, 0, 56, 170, 85]
-        result = monitor.evaluate_feed_volume(dict(enumerate(daily)))
+        """The 7-day median (29) would have passed; this does not."""
+        result = monitor.evaluate_feed_volume(dict(enumerate(_PROD_DAILY_NEWEST_FIRST)))
         assert not result["ok"]
+
+    def test_replay_of_production_counts(self):
+        """Every day with 30 days of history: normal days pass, and the
+        trickle of 29 Nov-3 Dec 2026 (days 0-4 back from 3 Dec) fails."""
+        failing = []
+        for start in range(len(_PROD_DAILY_NEWEST_FIRST) - 29):
+            window = _PROD_DAILY_NEWEST_FIRST[start:start + 30]
+            if not monitor.evaluate_feed_volume(dict(enumerate(window)))["ok"]:
+                failing.append(start)
+        assert failing == [0, 1, 2, 3, 4]
 
     def test_quiet_weekend_dip_passes(self):
         """45 a day after a usual ~120 (22-23 Nov 2026) is not an outage."""
@@ -114,8 +121,26 @@ class TestFeedVolume:
         counts = {d: 100 for d in range(2, 30)}
         assert not monitor.evaluate_feed_volume(counts)["ok"]
 
-    def test_small_baseline_never_alerts(self):
-        assert monitor.evaluate_feed_volume(_volume(0, monitor.FEED_VOLUME_MIN_BASELINE - 1))["ok"]
+    def test_long_trickle_cannot_become_its_own_baseline(self):
+        """8 a day for over three weeks: the usual is 8, the floor still alerts."""
+        assert not monitor.evaluate_feed_volume(_volume(8, 8))["ok"]
+        assert monitor.evaluate_feed_volume(_volume(monitor.FEED_VOLUME_MIN_PER_DAY, 8))["ok"]
+
+    def test_long_burst_cannot_raise_the_bar(self):
+        """8 days at 350 and 20 at 100: the quartile is 350, the median cap 200."""
+        counts = _volume(60, 100)
+        counts.update({d: 350 for d in range(2, 10)})
+        assert monitor.evaluate_feed_volume(counts)["ok"]
+        counts.update({0: 40, 1: 40})
+        assert not monitor.evaluate_feed_volume(counts)["ok"]
+
+
+# feed_events per day by recorded_at on production, 3 Dec 2026 back to 20 Oct.
+_PROD_DAILY_NEWEST_FIRST = [
+    31, 7, 0, 5, 7, 14, 131, 66, 169, 29, 69, 21, 121, 113, 123, 228, 342, 180, 10, 2,
+    2, 7, 1, 1, 0, 1, 0, 56, 170, 85, 142, 59, 73, 49, 113, 85, 114, 87, 20, 81,
+    63, 114, 99, 92, 81,
+]
 
 
 class TestDefaultView:
