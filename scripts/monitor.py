@@ -64,6 +64,27 @@ EXTRACTION_CHANGED_MAX_WAIT_HOURS = 72
 # hundreds of changed pages behind.
 EXTRACTION_STALE_CHANGED_MAX = 20
 FEED_WINDOW_HOURS = 72
+# feed_fresh passes on a single event, so a trickle never tripped it (28 Nov-
+# 3 Dec 2026: 5-31 events a day instead of 60-170). feed_volume compares the
+# last FEED_VOLUME_RECENT_DAYS with the upper quartile of the daily counts over
+# the FEED_VOLUME_BASELINE_DAYS before them. A quartile over four weeks, not a
+# 7-day median: a week of trickle would become its own baseline (on 3 Dec the
+# 7-day median was 29 a day, against 19 a day in the last 48h), and one
+# earlier outage in the window would drag a median down.
+FEED_VOLUME_RECENT_DAYS = 2
+FEED_VOLUME_BASELINE_DAYS = 28
+FEED_VOLUME_MIN_SHARE = 0.25
+FEED_VOLUME_MIN_BASELINE = 20      # events a day; below this a drop is noise
+# The homepage with no parameters shows status changes into top-5 and top
+# field journals (app/src/lib/feed-params.ts). Its longest gap from October
+# to 29 Nov 2026 outside an outage was 42h.
+DEFAULT_VIEW_MAX_AGE_HOURS = 72
+DEFAULT_VIEW_QUERY = ("/api/publications?page=1&per_page=1&preset=top5_and_field"
+                      "&event_type=status_change&status=revise_and_resubmit,accepted,published")
+# backend.database.schema.SNAPSHOT_GUARD_TRIGGER (#244 replaced the unversioned
+# trigger, which #282's check looked for, so the check failed from 27 Nov 2026
+# while the guard was in place).
+SNAPSHOT_GUARD_TRIGGER = "trg_feed_events_snapshot_guard_v2"
 ENRICHMENT_MAX_AGE_HOURS = 48
 LLM_ACCOUNT_ERRORS_PER_HOUR = 3
 # API scrape protection (backend/api_protection.py), over the last 24 hours.
@@ -116,13 +137,20 @@ SELECT
   (SELECT COUNT(*) FROM feed_events WHERE recorded_at >= NOW() - INTERVAL {FEED_WINDOW_HOURS} HOUR),
   TIMESTAMPDIFF(HOUR, (SELECT MAX(enrichment_attempted_at) FROM papers), NOW()),
   (SELECT COUNT(*) FROM information_schema.TRIGGERS
-     WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME = 'trg_feed_events_snapshot_guard'),
+     WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME = '{SNAPSHOT_GUARD_TRIGGER}'),
   (SELECT COUNT(*) {_PENDING} AND hc.extracted_hash IS NULL),
   ({_OLDEST_CHANGED}),
   ({_STALE_CHANGED}),
   -- Last full fetch pass that finished (extract CLI rows check no URLs).
   TIMESTAMPDIFF(HOUR, (SELECT MAX(finished_at) FROM scrape_log
                        WHERE status = 'completed' AND urls_checked > 0), NOW());
+"""
+# Feed events per 24h bucket counted back from now (0 = the last 24 hours).
+FEED_VOLUME_SQL = f"""
+SELECT FLOOR(TIMESTAMPDIFF(MINUTE, recorded_at, NOW()) / 1440) AS days_ago, COUNT(*)
+FROM feed_events
+WHERE recorded_at >= NOW() - INTERVAL {FEED_VOLUME_RECENT_DAYS + FEED_VOLUME_BASELINE_DAYS} DAY
+GROUP BY days_ago;
 """
 
 
@@ -180,11 +208,41 @@ def tls_check(now: float | None = None) -> dict:
     return check("tls_certificate", days >= TLS_MIN_DAYS, f"{host} certificate expires in {days:.0f} days")
 
 
+def evaluate_default_view(newest: str | None, now: datetime | None = None) -> dict:
+    """Newest item of the homepage's default view (ISO event_date) vs its age limit."""
+    if not newest:
+        return check("homepage_default_view", False, "the homepage's default view has no items")
+    try:
+        when = datetime.fromisoformat(newest.replace("Z", "+00:00"))
+    except ValueError:
+        return check("homepage_default_view", False, f"unreadable event_date {newest!r}")
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    age = ((now or datetime.now(timezone.utc)) - when).total_seconds() / 3600
+    return check("homepage_default_view", age <= DEFAULT_VIEW_MAX_AGE_HOURS,
+                 f"newest item in the homepage's default view (Top-5 & Top Field) is {age:.0f}h old")
+
+
+def default_view_check() -> dict:
+    """The homepage with no parameters, through the frontend's /api proxy."""
+    url = f"{FRONTEND_URL}{DEFAULT_VIEW_QUERY}"
+    status, body = http_get(url)
+    if status != 200:
+        return check("homepage_default_view", False, f"{url} returned {status or 'no response'}")
+    try:
+        items = json.loads(body).get("items") or []
+        newest = items[0].get("event_date") if items else None
+    except (ValueError, AttributeError):
+        return check("homepage_default_view", False, f"{url} returned unreadable JSON")
+    return evaluate_default_view(newest)
+
+
 def external_checks() -> list[dict]:
     return [
         http_check("public_api", f"{API_URL}/api/ready"),
         http_check("frontend", f"{FRONTEND_URL}/"),
         proxy_check(),
+        default_view_check(),
         tls_check(),
     ]
 
@@ -290,8 +348,40 @@ def evaluate_pipeline(stats: dict) -> list[dict]:
         # does not show triggers to, so the trigger is checked here as root.
         check("snapshot_guard_trigger", stats["snapshot_guard"] == 1,
               "feed_events snapshot-guard trigger "
-              + ("exists" if stats["snapshot_guard"] == 1 else "is missing (see PR #158)")),
+              + (f"{SNAPSHOT_GUARD_TRIGGER} exists" if stats["snapshot_guard"] == 1
+                 else f"{SNAPSHOT_GUARD_TRIGGER} is missing (see PR #158)")),
     ]
+
+
+def parse_feed_volume(output: str) -> dict[int, int]:
+    """Parse `days_ago<TAB>count` rows into {days_ago: count}."""
+    counts: dict[int, int] = {}
+    for line in output.strip().splitlines():
+        if not line.strip():
+            continue
+        days_ago, count = line.split("\t")
+        counts[int(days_ago)] = int(count)
+    return counts
+
+
+def _upper_quartile(values: list[int]) -> float:
+    ordered = sorted(values)
+    position = 0.75 * (len(ordered) - 1)
+    low = int(position)
+    high = min(low + 1, len(ordered) - 1)
+    return ordered[low] + (ordered[high] - ordered[low]) * (position - low)
+
+
+def evaluate_feed_volume(counts: dict[int, int]) -> dict:
+    """Events a day lately vs the upper quartile of the weeks before (missing days are 0)."""
+    recent = sum(counts.get(d, 0) for d in range(FEED_VOLUME_RECENT_DAYS)) / FEED_VOLUME_RECENT_DAYS
+    baseline = _upper_quartile([counts.get(d, 0) for d in range(
+        FEED_VOLUME_RECENT_DAYS, FEED_VOLUME_RECENT_DAYS + FEED_VOLUME_BASELINE_DAYS)])
+    ok = baseline < FEED_VOLUME_MIN_BASELINE or recent >= FEED_VOLUME_MIN_SHARE * baseline
+    return check("feed_volume", ok,
+                 f"{recent:.0f} feed events a day over the last {FEED_VOLUME_RECENT_DAYS * 24}h, "
+                 f"usual {baseline:.0f} a day (upper quartile of the {FEED_VOLUME_BASELINE_DAYS} "
+                 f"days before; alert below {FEED_VOLUME_MIN_SHARE:.0%})")
 
 
 def pipeline_checks() -> list[dict]:
@@ -303,7 +393,15 @@ def pipeline_checks() -> list[dict]:
         stats = parse_pipeline_row(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError, IndexError) as e:
         return [check("database_query", False, f"could not read pipeline state: {e}")]
-    return evaluate_pipeline(stats)
+    results = evaluate_pipeline(stats)
+    try:
+        result = run(["docker", "exec", "-i", DB_CONTAINER, "sh", "-c", mysql], stdin=FEED_VOLUME_SQL)
+        if result.returncode != 0:
+            raise ValueError("mysql exited with an error")
+        results.append(evaluate_feed_volume(parse_feed_volume(result.stdout)))
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        results.append(check("feed_volume", False, f"could not count feed events: {e}"))
+    return results
 
 
 def count_account_errors(log_text: str) -> int:
