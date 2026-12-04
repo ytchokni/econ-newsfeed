@@ -132,8 +132,12 @@ the public API, frontend and TLS certificate from the runner, then streams
 containers (the `scraper` container once it exists), disk, backups, scrape
 recency (a pass started within 36 h, and a full pass *finished* within 36 h:
 `scrape_completed`), extraction throughput against the
-backlog, feed freshness, enrichment, and LLM calls rejected for billing or
-credentials. A failure opens one GitHub issue labelled `monitor-alert` and asks
+backlog, feed freshness and volume (`feed_volume`: events a day over the last
+48 h below 25% of the upper quartile of the 28 days before), enrichment, the
+snapshot-guard trigger (`SNAPSHOT_GUARD_TRIGGER`, kept equal to `schema.py`'s),
+and LLM calls rejected for billing or credentials. From the runner it also
+checks that the homepage's default view (Top-5 & Top Field status changes) has
+an item under 72 h old (`homepage_default_view`). A failure opens one GitHub issue labelled `monitor-alert` and asks
 Claude to fix it with an `@claude` comment (handled by `claude.yml`). The
 repository owner is only mentioned, which is what sends the alert email, when
 the checks still fail at the next daily run (the fix did not work or was not

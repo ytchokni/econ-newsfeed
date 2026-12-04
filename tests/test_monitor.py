@@ -68,6 +68,89 @@ class TestEvaluatePipeline:
         assert _failing(monitor.evaluate_pipeline({**HEALTHY, **override})) == [expected]
 
 
+class TestSnapshotGuardName:
+    def test_monitor_checks_the_trigger_the_schema_installs(self):
+        """#282 looked for the pre-#244 name, so the check failed from 27 Nov
+        2026 while the guard was in place."""
+        from backend.database.schema import SNAPSHOT_GUARD_TRIGGER
+        assert monitor.SNAPSHOT_GUARD_TRIGGER == SNAPSHOT_GUARD_TRIGGER
+        assert f"TRIGGER_NAME = '{SNAPSHOT_GUARD_TRIGGER}'" in monitor.PIPELINE_SQL
+
+
+def _volume(recent, baseline):
+    """{days_ago: count}: `recent` per day for the window, `baseline` per day before."""
+    counts = {d: recent for d in range(monitor.FEED_VOLUME_RECENT_DAYS)}
+    counts.update({d: baseline for d in range(
+        monitor.FEED_VOLUME_RECENT_DAYS,
+        monitor.FEED_VOLUME_RECENT_DAYS + monitor.FEED_VOLUME_BASELINE_DAYS)})
+    return counts
+
+
+class TestFeedVolume:
+    def test_parse_rows(self):
+        assert monitor.parse_feed_volume("0\t31\n1\t7\n5\t120\n") == {0: 31, 1: 7, 5: 120}
+
+    def test_normal_volume_passes(self):
+        assert monitor.evaluate_feed_volume(_volume(90, 100))["ok"]
+
+    def test_trickle_fails(self):
+        result = monitor.evaluate_feed_volume(_volume(10, 100))
+        assert not result["ok"]
+        assert "10 feed events a day" in result["detail"] and "usual 100" in result["detail"]
+
+    def test_3_dec_2026_trickle_fails_despite_earlier_outages(self):
+        """Production daily counts, newest first, as of 3 Dec 2026. The 7-day
+        median (29) would have passed; the upper quartile does not."""
+        daily = [31, 7, 0, 5, 7, 14, 131, 66, 169, 29, 69, 21, 121, 113, 123, 228, 342, 180,
+                 10, 2, 2, 7, 1, 1, 0, 1, 0, 56, 170, 85]
+        result = monitor.evaluate_feed_volume(dict(enumerate(daily)))
+        assert not result["ok"]
+
+    def test_quiet_weekend_dip_passes(self):
+        """45 a day after a usual ~120 (22-23 Nov 2026) is not an outage."""
+        assert monitor.evaluate_feed_volume(_volume(45, 120))["ok"]
+
+    def test_missing_days_count_as_zero(self):
+        counts = {d: 100 for d in range(2, 30)}
+        assert not monitor.evaluate_feed_volume(counts)["ok"]
+
+    def test_small_baseline_never_alerts(self):
+        assert monitor.evaluate_feed_volume(_volume(0, monitor.FEED_VOLUME_MIN_BASELINE - 1))["ok"]
+
+
+class TestDefaultView:
+    NOW = datetime(2026, 12, 3, 14, 0, tzinfo=timezone.utc)
+
+    def test_recent_item_passes(self):
+        assert monitor.evaluate_default_view("2026-12-02T10:00:00Z", now=self.NOW)["ok"]
+
+    def test_stale_item_fails(self):
+        """3 Dec 2026: the homepage's newest item was from 29 Nov."""
+        result = monitor.evaluate_default_view("2026-11-29T01:28:43Z", now=self.NOW)
+        assert not result["ok"] and "109h old" in result["detail"]
+
+    @pytest.mark.parametrize("value", [None, "", "not a date"])
+    def test_missing_or_unreadable_date_fails(self, value):
+        assert not monitor.evaluate_default_view(value, now=self.NOW)["ok"]
+
+    def test_check_reads_the_default_view_through_the_frontend(self, monkeypatch):
+        seen = []
+
+        def fake_get(url, attempts=3, pause=10.0):
+            seen.append(url)
+            return 200, json.dumps({"items": [{"event_date": "2026-11-29T01:28:43Z"}]}).encode()
+
+        monkeypatch.setattr(monitor, "http_get", fake_get)
+        result = monitor.default_view_check()
+        assert result["name"] == "homepage_default_view" and not result["ok"]
+        assert seen == [monitor.FRONTEND_URL + monitor.DEFAULT_VIEW_QUERY]
+        assert "preset=top5_and_field" in seen[0] and "event_type=status_change" in seen[0]
+
+    def test_http_failure_fails(self, monkeypatch):
+        monkeypatch.setattr(monitor, "http_get", lambda url, **kw: (None, b""))
+        assert not monitor.default_view_check()["ok"]
+
+
 class TestParsePipelineRow:
     def test_parses_integers_and_nulls(self):
         row = monitor.parse_pipeline_row("3\t0\t14658\t17\t29\tNULL\t1\t11594\tNULL\t0\t26\n")
