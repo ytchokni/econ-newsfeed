@@ -32,7 +32,7 @@ from backend.database.identity import SHARED_PAGE, page_ownership_problem
 from backend.database.researchers import deactivate_unowned_url, flag_url_ownership, page_owners
 from backend.database.papers import find_papers_by_titles
 from backend.pipeline.chunking import chunk_page
-from backend.pipeline.html_fetcher import CONTENT_MAX_CHARS, HTMLFetcher
+from backend.pipeline.html_fetcher import CONTENT_MAX_CHARS, HTMLFetcher, page_cut_before_chunking
 from backend.enrichment.link_extractor import match_and_save_paper_links
 from backend.pipeline.paper_saver import PaperSaver, validate_title_change
 from backend.pipeline.publication import Publication, page_deadline, page_timed_out
@@ -107,14 +107,14 @@ def _extract_one_url(url_row: dict, scrape_log_id: int | None = None) -> Extract
     raw_html = payload.get('raw_html')
     if not raw_html and not text:
         raw_html = HTMLFetcher.get_raw_html(url_id)
+    raw_text = None
     if raw_html:
         # Re-clean caches written before boilerplate filtering was introduced.
         raw_text = HTMLFetcher.extract_text_content(raw_html)
         text = HTMLFetcher.normalize_text(raw_text)
-        # Earlier extractions only saw raw_text[:CONTENT_MAX_CHARS].
-        was_truncated = len(raw_text) > CONTENT_MAX_CHARS
-    else:
-        was_truncated = len(text or '') > CONTENT_MAX_CHARS
+    # Earlier extractions only saw raw_text[:CONTENT_MAX_CHARS]; the queue
+    # applies the same test to rank long-page re-reads.
+    was_truncated = page_cut_before_chunking(raw_html, text, raw_text=raw_text)
     content_hash = payload['content_hash']
     if not text:
         if raw_html:

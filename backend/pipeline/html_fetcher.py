@@ -277,6 +277,25 @@ _RE_CLOSING_PUNCT = re.compile(r' +([)\],;])')
 _RE_DIGIT_SPLIT = re.compile(r'(\d) (\d)')
 
 
+def page_cut_before_chunking(raw_html: str | None, stored_text: str | None,
+                             raw_text: str | None = None) -> bool:
+    """Whether extractions before chunking (#283) saw only part of this page.
+
+    They read the raw extracted text cut at CONTENT_MAX_CHARS and normalized
+    it after the cut, so the raw text's length decides, not the stored
+    (normalized, shorter) text's. Without stored HTML, extraction reads the
+    stored text, so its length decides. Shared by extraction
+    (tail_never_extracted) and the queue's long-page re-reads
+    (backend.database.extraction_queue), so both agree on every page.
+    raw_text: extract_text_content(raw_html), if the caller already has it.
+    """
+    if raw_html:
+        if raw_text is None:
+            raw_text = HTMLFetcher.extract_text_content(raw_html)
+        return len(raw_text) > CONTENT_MAX_CHARS
+    return len(stored_text or '') > CONTENT_MAX_CHARS
+
+
 class HTMLFetcher:
     _thread_local = threading.local()
 

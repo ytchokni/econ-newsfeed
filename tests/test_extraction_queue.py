@@ -122,7 +122,7 @@ def test_get_urls_needing_extraction_orders_all_pending_rows():
         if "extraction_retry_at" in sql:
             return []  # pages cooling down after failures (none here)
         if "CHAR_LENGTH" in sql:
-            return [{"url_id": 1, "is_long": 0}]
+            return [{"url_id": 1, "stored_long": 0, "has_html": 0}]
         if "IN (" in sql:
             assert params == (1, 2)
             return [{"url_id": 1, "pending_since": waited}, {"url_id": 2, "pending_since": None}]
@@ -174,7 +174,8 @@ def test_mark_long_rereads_measures_only_unchunked_extractions_once_per_version(
     def fake_fetch(sql, params=None):
         calls.append(params)
         assert "CHAR_LENGTH(content) > %s" in sql
-        return [{"url_id": 1, "is_long": 1}, {"url_id": 2, "is_long": 0}]
+        return [{"url_id": 1, "stored_long": 1, "has_html": 1},
+                {"url_id": 2, "stored_long": 0, "has_html": 0}]
 
     with patch.object(eq, "fetch_all", side_effect=fake_fetch):
         eq.mark_long_rereads(rows)
@@ -206,7 +207,8 @@ def test_get_urls_needing_extraction_puts_long_rereads_after_changed_pages():
         if "extraction_retry_at" in sql:
             return []
         if "CHAR_LENGTH" in sql:
-            return [{"url_id": 1, "is_long": 1}, {"url_id": 2, "is_long": 0}]
+            return [{"url_id": 1, "stored_long": 1, "has_html": 1},
+                    {"url_id": 2, "stored_long": 0, "has_html": 0}]
         if "IN (" in sql:
             return [{"url_id": 1, "pending_since": old, "extracted_untruncated": 0},
                     {"url_id": 2, "pending_since": recent, "extracted_untruncated": 0}]
@@ -219,3 +221,105 @@ def test_get_urls_needing_extraction_puts_long_rereads_after_changed_pages():
         fake_dt.now.return_value = NOW
         result = get_urls_needing_extraction()
     assert [(r["id"], r["long_reread"]) for r in result] == [(2, False), (1, True)]
+
+
+# --- one 20k test for the queue and extraction (#319 review, nit 2) ---
+
+def _spaced_page(words: int) -> str:
+    """HTML whose raw extracted text keeps runs of spaces that normalize_text
+    collapses: the raw text is far longer than the stored text."""
+    return "<html><body><p>" + "paper     " * words + "</p></body></html>"
+
+
+def test_page_over_the_limit_raw_but_under_it_normalized_is_a_long_reread():
+    """4 Dec 2026: pages of 19.5-20k stored characters were read whole as
+    backfills (extraction measures the raw text) but did not count as
+    re-reads (the queue measured the stored text), so they took both slots."""
+    from backend.pipeline.html_fetcher import CONTENT_MAX_CHARS, HTMLFetcher, page_cut_before_chunking
+    html = _spaced_page(CONTENT_MAX_CHARS // 10 + 100)
+    raw = HTMLFetcher.extract_text_content(html)
+    stored = HTMLFetcher.normalize_text(raw)
+    assert len(stored) <= CONTENT_MAX_CHARS < len(raw)
+    assert page_cut_before_chunking(html, stored)
+
+    rows = [dict(_row(1), extracted_untruncated=0)]
+
+    def fake_fetch(sql, params=None):
+        if "CHAR_LENGTH" in sql:
+            return [{"url_id": 1, "stored_long": 0, "has_html": 1}]
+        assert "raw_html" in sql and params == (1,)
+        return [{"url_id": 1, "raw_html": html}]
+
+    with patch.object(eq, "fetch_all", side_effect=fake_fetch):
+        eq.mark_long_rereads(rows)
+    assert rows[0]["long_reread"] is True
+
+
+def test_page_under_the_limit_raw_is_not_a_long_reread():
+    from backend.pipeline.html_fetcher import CONTENT_MAX_CHARS, HTMLFetcher, page_cut_before_chunking
+    html = "<html><body><p>" + "paper " * (CONTENT_MAX_CHARS // 6 - 100) + "</p></body></html>"
+    assert len(HTMLFetcher.extract_text_content(html)) <= CONTENT_MAX_CHARS
+    assert not page_cut_before_chunking(html, None)
+    rows = [dict(_row(1), extracted_untruncated=0)]
+
+    def fake_fetch(sql, params=None):
+        if "CHAR_LENGTH" in sql:
+            return [{"url_id": 1, "stored_long": 0, "has_html": 1}]
+        return [{"url_id": 1, "raw_html": html}]
+
+    with patch.object(eq, "fetch_all", side_effect=fake_fetch):
+        eq.mark_long_rereads(rows)
+    assert rows[0]["long_reread"] is False
+
+
+def test_without_stored_html_the_stored_text_decides():
+    """Extraction reads the stored text when no HTML is stored."""
+    from backend.pipeline.html_fetcher import CONTENT_MAX_CHARS, page_cut_before_chunking
+    assert page_cut_before_chunking(None, "x" * (CONTENT_MAX_CHARS + 1))
+    assert not page_cut_before_chunking(None, "x" * CONTENT_MAX_CHARS)
+    rows = [dict(_row(1), extracted_untruncated=0), dict(_row(2), extracted_untruncated=0)]
+
+    def fake_fetch(sql, params=None):
+        assert "CHAR_LENGTH" in sql  # nothing to parse
+        return [{"url_id": 1, "stored_long": 1, "has_html": 0},
+                {"url_id": 2, "stored_long": 0, "has_html": 0}]
+
+    with patch.object(eq, "fetch_all", side_effect=fake_fetch):
+        eq.mark_long_rereads(rows)
+    assert [r["long_reread"] for r in rows] == [True, False]
+
+
+def test_parsing_is_capped_per_poll_and_resumes_later():
+    rows = [dict(_row(i), extracted_untruncated=0) for i in (1, 2, 3)]
+    parsed = []
+
+    def fake_fetch(sql, params=None):
+        if "CHAR_LENGTH" in sql:
+            return [{"url_id": i, "stored_long": 0, "has_html": 1} for i in params[1:]]
+        parsed.extend(params)
+        return [{"url_id": i, "raw_html": "<p>short</p>"} for i in params]
+
+    with patch.object(eq, "fetch_all", side_effect=fake_fetch), \
+         patch.object(eq, "MAX_PARSES_PER_POLL", 2):
+        eq.mark_long_rereads(rows, parse_chunk=1)
+        assert parsed == [1, 2]
+        eq.mark_long_rereads([dict(r) for r in rows], parse_chunk=1)
+        assert parsed == [1, 2, 3]  # measured ones come from the cache
+
+
+def test_extraction_reads_the_same_page_whole():
+    """The other side of the same test: extraction backfills that page."""
+    from backend.pipeline import extraction
+    from backend.pipeline.html_fetcher import CONTENT_MAX_CHARS, HTMLFetcher
+    html = _spaced_page(CONTENT_MAX_CHARS // 10 + 100)
+    stored = HTMLFetcher.normalize_text(HTMLFetcher.extract_text_content(html))
+    payload = {"content": stored, "raw_html": html, "content_hash": "h2", "timestamp": None,
+               "extracted_at": NOW.replace(tzinfo=None), "extracted_untruncated": 0}
+    row = {"id": 1, "url": "https://example.org/pubs", "researcher_id": 7, "page_type": "PUBLICATIONS"}
+    with patch.object(extraction.HTMLFetcher, "get_extraction_payload", return_value=payload), \
+         patch.object(extraction.HTMLFetcher, "get_previous_text", return_value=stored), \
+         patch.object(extraction, "page_owners", return_value=[]), \
+         patch.object(extraction, "_backfill_long_page",
+                      return_value=extraction.ExtractionOutcome("extracted")) as backfill:
+        extraction._extract_one_url(row)
+    backfill.assert_called_once()
