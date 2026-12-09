@@ -26,8 +26,8 @@ waits up to 12 h before it overtakes the never-extracted pages: a deliberate
 trade of some feed latency for coverage.
 
 Long-page re-reads (`long_reread`, see mark_long_rereads) are previously
-extracted pages over CONTENT_MAX_CHARS whose last extraction predates
-chunking, so their tail was never read: the next extraction reads the whole
+extracted pages whose raw text is over CONTENT_MAX_CHARS and whose last
+extraction predates chunking, so their tail was never read: the next extraction reads the whole
 page in chunks (_backfill_long_page or the changed-long-page full read in
 backend.pipeline.extraction). #283 re-queued about 760 of them at once on
 27 Nov 2026; they were the oldest changed pages, took both worker slots and
@@ -64,8 +64,8 @@ SIGNALS_TTL_SECONDS = 3600
 # unless the re-read has waited a week longer than they have. In November 2026
 # the oldest ordinary changed page had waited about that long.
 LONG_REREAD_DELAY_HOURS = 168
-# Same threshold as backend.pipeline.html_fetcher (not imported: that module
-# imports this package).
+# Same threshold as backend.pipeline.html_fetcher (not imported at module
+# level: that module imports this package).
 CONTENT_MAX_CHARS = int(os.environ.get("CONTENT_MAX_CHARS") or 20000)
 
 _PAPER_PAGE_TYPES = frozenset({"RESEARCH", "PUBLICATIONS", "WORKING_PAPERS", "PAPERS"})
@@ -124,13 +124,26 @@ _long_by_url: dict[int, tuple[str | None, bool]] = {}
 _LENGTH_CACHE_MAX = 50000
 
 
-def mark_long_rereads(rows: list[dict], chunk: int = 200) -> None:
+# Stored HTML is parsed for at most this many pages per poll (~50 ms each on
+# production); the rest are measured on later polls.
+MAX_PARSES_PER_POLL = 300
+
+
+def mark_long_rereads(rows: list[dict], chunk: int = 200, parse_chunk: int = 20) -> None:
     """Set row["long_reread"] on queue rows (see the module docstring).
 
     Rows need `extracted_untruncated` (html_content). Only previously
-    extracted rows whose last extraction was not chunked are measured.
+    extracted rows whose last extraction was not chunked are measured, with
+    the test extraction uses (html_fetcher.page_cut_before_chunking): the
+    length of the raw text extracted from the stored HTML, which earlier
+    extractions cut, not of the stored text, which is normalized and can be
+    shorter (4 Dec 2026: pages of 19.5-20k stored characters were re-read
+    whole without counting against the re-read slot). Stored text over the
+    limit settles it without parsing: normalization never lengthens text.
     A failed lookup leaves rows unmarked: ordering must never stop extraction.
     """
+    from backend.pipeline.html_fetcher import page_cut_before_chunking
+
     candidates = []
     with _length_lock:
         for r in rows:
@@ -147,16 +160,31 @@ def mark_long_rereads(rows: list[dict], chunk: int = 200) -> None:
     by_id = {r["id"]: r for r in candidates}
     ids = list(by_id)
     measured: dict[int, bool] = {}
+    to_parse: list[int] = []
     try:
         for start in range(0, len(ids), chunk):
             part = ids[start:start + chunk]
             for f in fetch_all(
-                "SELECT url_id, CHAR_LENGTH(content) > %s AS is_long FROM html_content "
+                "SELECT url_id, CHAR_LENGTH(content) > %s AS stored_long, "
+                "(raw_html IS NOT NULL AND raw_html != '') AS has_html FROM html_content "
                 "WHERE url_id IN (" + ",".join(["%s"] * len(part)) + ")",
                 (CONTENT_MAX_CHARS, *part),
             ) or []:
+                if f["url_id"] not in by_id:
+                    continue
+                if f["stored_long"] or not f["has_html"]:
+                    measured[f["url_id"]] = bool(f["stored_long"])
+                else:
+                    to_parse.append(f["url_id"])
+        for start in range(0, min(len(to_parse), MAX_PARSES_PER_POLL), parse_chunk):
+            part = to_parse[start:min(start + parse_chunk, MAX_PARSES_PER_POLL)]
+            for f in fetch_all(
+                "SELECT url_id, raw_html FROM html_content "
+                "WHERE url_id IN (" + ",".join(["%s"] * len(part)) + ")",
+                tuple(part),
+            ) or []:
                 if f["url_id"] in by_id:
-                    measured[f["url_id"]] = bool(f["is_long"])
+                    measured[f["url_id"]] = page_cut_before_chunking(f["raw_html"], None)
     except Exception as e:
         logger.warning("Extraction queue: page lengths unavailable: %s: %s", type(e).__name__, e)
     with _length_lock:
