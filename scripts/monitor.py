@@ -70,15 +70,25 @@ FEED_WINDOW_HOURS = 72
 # the FEED_VOLUME_BASELINE_DAYS before them. A quartile over four weeks, not a
 # 7-day median: a week of trickle would become its own baseline (on 3 Dec the
 # 7-day median was 29 a day, against 19 a day in the last 48h), and one
-# earlier outage in the window would drag a median down.
+# earlier outage in the window would drag a median down. The quartile is
+# capped at FEED_VOLUME_MAX_MEDIAN_RATIO times the median of the days with at
+# least FEED_VOLUME_MIN_PER_DAY events (outage days would pull a plain median
+# down: on 3 Dec its cap let the trickle pass), so a burst of more than a week
+# cannot raise the bar, and FEED_VOLUME_MIN_PER_DAY alerts whatever
+# the baseline, so a trickle of over three weeks cannot become its own
+# baseline. Normal two-day averages from October to 27 Nov 2026 were at least 45.
 FEED_VOLUME_RECENT_DAYS = 2
 FEED_VOLUME_BASELINE_DAYS = 28
 FEED_VOLUME_MIN_SHARE = 0.25
-FEED_VOLUME_MIN_BASELINE = 20      # events a day; below this a drop is noise
-# The homepage with no parameters shows status changes into top-5 and top
-# field journals (app/src/lib/feed-params.ts). Its longest gap from October
-# to 29 Nov 2026 outside an outage was 42h.
+FEED_VOLUME_MAX_MEDIAN_RATIO = 2
+FEED_VOLUME_MIN_PER_DAY = 10
+# The homepage with no parameters shows status changes into top-5 and
+# top-field journals (by the event's venue, fe.event_venue). Its longest gap
+# from October to 29 Nov 2026 outside an outage was 42h.
 DEFAULT_VIEW_MAX_AGE_HOURS = 72
+# Hand copy of defaultFeedUrl() in app/src/lib/feed-params.ts with per_page=1;
+# app/src/__tests__/feed-params.test.ts pins the frontend to these parameters,
+# so change both together.
 DEFAULT_VIEW_QUERY = ("/api/publications?page=1&per_page=1&preset=top5_and_field"
                       "&event_type=status_change&status=revise_and_resubmit,accepted,published")
 # backend.database.schema.SNAPSHOT_GUARD_TRIGGER (#244 replaced the unversioned
@@ -220,7 +230,8 @@ def evaluate_default_view(newest: str | None, now: datetime | None = None) -> di
         when = when.replace(tzinfo=timezone.utc)
     age = ((now or datetime.now(timezone.utc)) - when).total_seconds() / 3600
     return check("homepage_default_view", age <= DEFAULT_VIEW_MAX_AGE_HOURS,
-                 f"newest item in the homepage's default view (Top-5 & Top Field) is {age:.0f}h old")
+                 "newest item in the homepage's default view (status changes into top-5 and "
+                 f"top-field journals) is {age:.0f}h old")
 
 
 def default_view_check() -> dict:
@@ -372,16 +383,31 @@ def _upper_quartile(values: list[int]) -> float:
     return ordered[low] + (ordered[high] - ordered[low]) * (position - low)
 
 
+def _median(values: list[int]) -> float:
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+
+
 def evaluate_feed_volume(counts: dict[int, int]) -> dict:
-    """Events a day lately vs the upper quartile of the weeks before (missing days are 0)."""
+    """Events a day lately vs the weeks before (missing days are 0).
+
+    Usual = the upper quartile of the baseline days, at most
+    FEED_VOLUME_MAX_MEDIAN_RATIO times the median of those with at least
+    FEED_VOLUME_MIN_PER_DAY events. Alert below FEED_VOLUME_MIN_SHARE of
+    usual, or below FEED_VOLUME_MIN_PER_DAY.
+    """
     recent = sum(counts.get(d, 0) for d in range(FEED_VOLUME_RECENT_DAYS)) / FEED_VOLUME_RECENT_DAYS
-    baseline = _upper_quartile([counts.get(d, 0) for d in range(
-        FEED_VOLUME_RECENT_DAYS, FEED_VOLUME_RECENT_DAYS + FEED_VOLUME_BASELINE_DAYS)])
-    ok = baseline < FEED_VOLUME_MIN_BASELINE or recent >= FEED_VOLUME_MIN_SHARE * baseline
-    return check("feed_volume", ok,
+    days = [counts.get(d, 0) for d in range(
+        FEED_VOLUME_RECENT_DAYS, FEED_VOLUME_RECENT_DAYS + FEED_VOLUME_BASELINE_DAYS)]
+    active = [d for d in days if d >= FEED_VOLUME_MIN_PER_DAY]
+    usual = min(_upper_quartile(days),
+                FEED_VOLUME_MAX_MEDIAN_RATIO * _median(active) if active else 0)
+    minimum = max(FEED_VOLUME_MIN_SHARE * usual, FEED_VOLUME_MIN_PER_DAY)
+    return check("feed_volume", recent >= minimum,
                  f"{recent:.0f} feed events a day over the last {FEED_VOLUME_RECENT_DAYS * 24}h, "
-                 f"usual {baseline:.0f} a day (upper quartile of the {FEED_VOLUME_BASELINE_DAYS} "
-                 f"days before; alert below {FEED_VOLUME_MIN_SHARE:.0%})")
+                 f"usual {usual:.0f} a day over the {FEED_VOLUME_BASELINE_DAYS} days before; "
+                 f"alert below {minimum:.0f}")
 
 
 def pipeline_checks() -> list[dict]:
