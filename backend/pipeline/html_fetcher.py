@@ -109,6 +109,9 @@ def _pin_dns(hostname: str, resolved_ip: str):
 
 RATE_LIMIT_SECONDS = float(os.environ.get('SCRAPE_RATE_LIMIT_SECONDS', '2'))
 RATE_LIMIT_FAST_SECONDS = float(os.environ.get('SCRAPE_RATE_LIMIT_FAST_SECONDS', '0.5'))
+# A URL fetched within this share of SCRAPE_INTERVAL_HOURS is not fetched again
+# (see HTMLFetcher._was_fetched_recently).
+RECENT_FETCH_SHARE_OF_INTERVAL = 0.5
 CONTENT_MAX_CHARS = int(os.environ.get('CONTENT_MAX_CHARS'))
 # Stored-HTML limit. Pages above it are compacted (compact_html) before the
 # check; only pages that are still larger are rejected as response_too_large.
@@ -801,19 +804,29 @@ class HTMLFetcher:
 
     @staticmethod
     def _was_fetched_recently(url_id: int) -> bool:
-        """Return True if this URL was successfully fetched within SCRAPE_INTERVAL_HOURS."""
+        """Return True if this URL was fetched within the last half scrape interval.
+
+        Passes start SCRAPE_INTERVAL_HOURS apart and visit URLs in about the
+        same order, so a URL is normally about one interval old when the next
+        pass reaches it, give or take how much earlier or later in the pass it
+        comes. A window of a whole interval skipped every URL the next pass
+        reached sooner than the previous one had (most of them: a pass that
+        skips runs fast), so pages were fetched every other pass. Half an
+        interval still stops back-to-back passes (a manual /api/scrape right
+        after a scheduled one) from fetching everything twice.
+        """
         hours = int(os.environ.get('SCRAPE_INTERVAL_HOURS', '24'))
         ts = HTMLFetcher.get_fetch_timestamp(url_id)
         if not ts:
             return False
         age = datetime.now(timezone.utc) - ts
-        return age.total_seconds() < hours * 3600
+        return age.total_seconds() < hours * 3600 * RECENT_FETCH_SHARE_OF_INTERVAL
 
     @staticmethod
     def fetch_and_save_if_changed(url_id: int, url: str, researcher_id: int) -> bool:
         """
         Fetch HTML content from the given URL and save its text content if it has changed.
-        Skips fetching if the URL was successfully fetched within the last 24 hours.
+        Skips fetching if the URL was fetched within the last half scrape interval.
         Returns True if content changed, False otherwise.
         """
         if HTMLFetcher._was_fetched_recently(url_id):
