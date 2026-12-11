@@ -1207,6 +1207,90 @@ class TestParallelExtractionLoops:
         # (uncapped, the 5-row batch held only re-reads until 3 were left).
         assert never_done_when_long_finished[1] == 10
 
+    # --- a researcher's new pages wait for its passed-over changed page ---
+
+    @staticmethod
+    def _row(url_id, researcher_id, *, long_reread=False, never=False):
+        return dict(_make_url_row(url_id=url_id, researcher_id=researcher_id),
+                    long_reread=long_reread, never_extracted=int(never),
+                    content_hash=f"h{url_id}")
+
+    def test_long_reread_waiting_for_a_slot_blocks_its_researchers_other_pages(self):
+        claims = scheduler._ExtractionClaims(long_reread_slots=1)
+        running = self._row(1, 10, long_reread=True)
+        waiting = self._row(2, 20, long_reread=True)
+        new_page = self._row(3, 20, never=True)
+        other = self._row(4, 30, never=True)
+        assert claims.claim(running)
+        assert not claims.claim(waiting)    # slot full
+        assert not claims.claim(new_page)   # would seed before the re-read
+        assert claims.claim(other)
+        claims.release(running, completed=True)
+        assert claims.claim(waiting)        # the re-read itself may go
+        assert not claims.claim(new_page)   # researcher busy
+        claims.release(waiting, completed=True)
+        assert claims.claim(new_page)
+
+    def test_block_lapses_when_no_loop_meets_the_reread_again(self):
+        claims = scheduler._ExtractionClaims(long_reread_slots=1)
+        assert claims.claim(self._row(1, 10, long_reread=True))
+        with patch.object(scheduler, "_EXTRACTION_REQUEUE_SECONDS", 0):
+            assert not claims.claim(self._row(2, 20, long_reread=True))
+        assert claims.claim(self._row(3, 20, never=True))
+
+    def _run_one_batch(self, claims, batch, on_extract=None):
+        polls, done = [], []
+
+        def queue(**_kwargs):
+            polls.append(list(done))
+            if len(polls) > 1:
+                backend.pipeline.scheduler._extraction_stop_event.set()
+                return []
+            return [dict(r) for r in batch]
+
+        def fake_extract(row, scrape_log_id=None):
+            done.append(row["id"])
+            if on_extract:
+                on_extract(row)
+            return _outcome("extracted")
+
+        with patch("backend.pipeline.scheduler.get_urls_needing_extraction", side_effect=queue), \
+             patch("backend.pipeline.extraction.extract_one_url", side_effect=fake_extract), \
+             patch.object(scheduler, "_EXTRACTION_DELAY_SECONDS", 0), \
+             patch.object(scheduler, "_EXTRACTION_IDLE_SECONDS", 0.01), \
+             patch.object(scheduler, "_EXTRACTION_CLAIMED_WAIT_SECONDS", 0.01):
+            _extraction_worker_loop(claims)
+        return done, polls
+
+    def test_loop_does_not_seed_a_new_page_past_its_researchers_waiting_reread(self):
+        """#319 review: the slot was full, the loop skipped the researcher's
+        long re-read and then extracted the researcher's new page further down
+        the same batch, so papers on both lost their new_paper events."""
+        claims = scheduler._ExtractionClaims(long_reread_slots=1)
+        assert claims.claim(self._row(99, 990, long_reread=True))  # other loop
+        batch = [self._row(1, 10, long_reread=True), self._row(2, 10, never=True),
+                 self._row(3, 30, never=True)]
+        done, _ = self._run_one_batch(claims, batch)
+        assert done == [3]
+
+    def test_loop_holds_back_a_new_page_after_passing_over_a_busy_researcher(self):
+        """The researcher was busy when the loop met its changed page and free
+        again by the time it reached the new page: the new page still waits."""
+        claims = scheduler._ExtractionClaims(long_reread_slots=1)
+        elsewhere = self._row(98, 10)
+        assert claims.claim(elsewhere)  # another loop has researcher 10
+        batch = [self._row(1, 10), self._row(3, 30, never=True), self._row(2, 10, never=True)]
+        done, _ = self._run_one_batch(
+            claims, batch, on_extract=lambda row: claims.release(elsewhere, completed=True))
+        assert done == [3]
+
+    def test_loop_repolls_after_a_long_reread_so_the_slot_takes_the_next(self):
+        claims = scheduler._ExtractionClaims(long_reread_slots=1)
+        batch = [self._row(1, 10, long_reread=True), self._row(2, 20), self._row(3, 30)]
+        done, polls = self._run_one_batch(claims, batch)
+        assert done == [1]
+        assert polls == [[], [1]]  # re-polled straight after the re-read
+
     def test_loop_repolls_the_queue_mid_batch(self):
         """A 200-page batch takes about a day; pages that changed or aged since
         must not wait for the whole batch to finish."""
