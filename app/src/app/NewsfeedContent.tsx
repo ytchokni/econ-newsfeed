@@ -1,17 +1,21 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import Link from "next/link";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
-import { usePublications, useJelCodes, useFilterOptions, useResearcherOptions } from "@/lib/api";
+import { usePublications, useJelCodes, useFilterOptions, useResearcherOptions, useFollowing } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { formatDate, formatDayUTC } from "@/lib/publication-utils";
 import type { FeedFilters, Publication } from "@/lib/types";
 import {
   FEED_PAGE_SIZE,
+  FEED_VIEW_PARAM,
   FILTER_PARAM_KEYS,
+  feedRequestFilters,
   filtersFromParams,
-  mergeTabFilters,
+  parseFeedView,
   parseTab,
+  type FeedView,
   type TabValue,
 } from "@/lib/feed-params";
 import PublicationCard from "@/components/PublicationCard";
@@ -56,10 +60,12 @@ function groupByDate(publications: Publication[], localLabels: boolean) {
 function filtersToParams(
   filters: FeedFilters,
   tab: TabValue,
-  page: number
+  page: number,
+  view: FeedView,
 ): URLSearchParams {
   const params = new URLSearchParams();
   params.set("tab", tab);
+  if (view === "following") params.set(FEED_VIEW_PARAM, "following");
   if (page > 1) params.set("page", String(page));
   for (const key of FILTER_PARAM_KEYS) {
     const val = (filters as Record<string, string | undefined>)[key];
@@ -94,7 +100,6 @@ const PRESET_LABELS: Record<string, string> = {
   top5_journals: "Top-5 Journals",
   top5_and_field: "Top-5 & Top Field Journals",
   top100_repec: "Top-100 RePEc Journals",
-  following: "My Feed",
 };
 
 type DatePresetKey = "7d" | "month" | "quarter";
@@ -124,6 +129,11 @@ function datePresetToSince(key: DatePresetKey): string {
 
 
 
+const FEED_VIEW_DEFS: { key: FeedView; label: string }[] = [
+  { key: "for_you", label: "For You" },
+  { key: "following", label: "Following" },
+];
+
 const TAB_DEFS: { key: TabValue; label: string }[] = [
   { key: "work_in_progress", label: "Work in Progress" },
   { key: "working_papers", label: "Working Papers" },
@@ -152,7 +162,7 @@ function drawerPresetsForTab(tab: TabValue): { value: string; label: string }[] 
 /* ---------- main component ---------- */
 
 export default function NewsfeedContent() {
-  const { isAuthenticated, accessToken } = useAuth();
+  const { isAuthenticated, isLoading: authLoading, accessToken } = useAuth();
   const searchParams = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
@@ -165,6 +175,10 @@ export default function NewsfeedContent() {
     return Number.isSafeInteger(requested) && requested > 0 ? requested : 1;
   });
   const [filters, setFilters] = useState<FeedFilters>(() => filtersFromParams(searchParams));
+  const [feedView, setFeedView] = useState<FeedView>(() => parseFeedView(searchParams));
+  // Signed-out visitors have no Following feed: they always see For You.
+  const view: FeedView = isAuthenticated ? feedView : "for_you";
+  const following = view === "following";
   const [datePreset, setDatePreset] = useState<DatePresetKey | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -174,17 +188,17 @@ export default function NewsfeedContent() {
       isInitialMount.current = false;
       return;
     }
-    const params = filtersToParams(filters, activeTab, page);
+    const params = filtersToParams(filters, activeTab, page, feedView);
     const qs = params.toString();
     const next = qs ? `${pathname}?${qs}` : pathname;
     router.replace(next, { scroll: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filters, activeTab, page, pathname]);
+  }, [filters, activeTab, page, feedView, pathname]);
 
   const hydrated = useHydrated();
   const mergedFilters = useMemo<FeedFilters>(
-    () => mergeTabFilters(filters, activeTab),
-    [filters, activeTab],
+    () => feedRequestFilters(filters, activeTab, view),
+    [filters, activeTab, view],
   );
 
   const { data, error, isLoading, isValidating } = usePublications(
@@ -192,7 +206,11 @@ export default function NewsfeedContent() {
     FEED_PAGE_SIZE,
     mergedFilters,
     accessToken,
+    // A Following link waits for the session instead of loading For You first.
+    !(feedView === "following" && authLoading),
   );
+  const { data: followingData } = useFollowing(following ? accessToken : null);
+  const followsNobody = following && followingData?.researcher_ids.length === 0;
 
   // keepPreviousData can belong to an earlier page/filter; wait for this response.
   if (data && !isLoading && !isValidating && data.page === page && page > Math.max(1, data.pages)) {
@@ -201,6 +219,11 @@ export default function NewsfeedContent() {
 
   const handleFilterChange = useCallback((next: FeedFilters) => {
     setFilters(next);
+    setPage(1);
+  }, []);
+
+  const handleFeedViewChange = useCallback((next: FeedView) => {
+    setFeedView(next);
     setPage(1);
   }, []);
 
@@ -319,14 +342,15 @@ export default function NewsfeedContent() {
     handleFilterChange({ ...filters, since: undefined, until: undefined });
   }, [filters, handleFilterChange]);
 
+  // Following ignores presets, so its "clear" keeps the For You preset for later.
   const clearAll = useCallback(() => {
     setDatePreset(null);
-    handleFilterChange({});
-  }, [handleFilterChange]);
+    handleFilterChange(following && filters.preset ? { preset: filters.preset } : {});
+  }, [following, filters.preset, handleFilterChange]);
 
   const drawerPresets = useMemo(
-    () => drawerPresetsForTab(activeTab),
-    [activeTab]
+    () => (following ? [] : drawerPresetsForTab(activeTab)),
+    [following, activeTab]
   );
 
   /* ---------- build chips ---------- */
@@ -334,7 +358,7 @@ export default function NewsfeedContent() {
   const chips = useMemo<FilterChip[]>(() => {
     const result: FilterChip[] = [];
 
-    if (filters.preset) {
+    if (filters.preset && !following) {
       result.push({
         key: `preset:${filters.preset}`,
         label: PRESET_LABELS[filters.preset] ?? filters.preset,
@@ -420,10 +444,34 @@ export default function NewsfeedContent() {
     }
 
     return result;
-  }, [filters, selectedInstitutions, selectedJelCodes, jelLabelMap, selectedResearchers, researcherLabelMap, datePreset, handleFilterChange]);
+  }, [filters, following, selectedInstitutions, selectedJelCodes, jelLabelMap, selectedResearchers, researcherLabelMap, datePreset, handleFilterChange]);
 
   return (
     <div className="max-w-[800px] mx-auto px-6">
+      {/* For You / Following, for signed-in users */}
+      {isAuthenticated && (
+        <div role="tablist" aria-label="Feed" className="pt-[22px] flex border-b border-[var(--line)]">
+          {FEED_VIEW_DEFS.map((v) => {
+            const active = v.key === feedView;
+            return (
+              <button
+                key={v.key}
+                role="tab"
+                aria-selected={active}
+                onClick={() => handleFeedViewChange(v.key)}
+                className={`flex-1 text-[15px] py-3 -mb-px border-b-2 cursor-pointer transition-colors ${
+                  active
+                    ? "text-[var(--ink)] font-semibold border-[var(--accent)]"
+                    : "text-[var(--muted)] font-medium border-transparent hover:text-[var(--ink)] hover:bg-[var(--line)]/30"
+                }`}
+              >
+                {v.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Tabs */}
       <div className="pt-[22px]">
         <div className="flex gap-[30px] border-b border-[var(--line)]">
@@ -446,7 +494,7 @@ export default function NewsfeedContent() {
         </div>
       </div>
 
-      {/* Search + My Feed + Filters button */}
+      {/* Search + Filters button */}
       <div className="mt-5 flex items-center gap-3 flex-wrap">
         <div className="flex-1 min-w-[240px]">
           <SearchInput
@@ -455,19 +503,6 @@ export default function NewsfeedContent() {
             placeholder="Search title, author, or field..."
           />
         </div>
-
-        {isAuthenticated && (
-          <button
-            onClick={() => handlePresetClick("following")}
-            className={`text-xs font-medium tracking-[0.01em] px-[13px] py-[7px] rounded-sm cursor-pointer border transition-colors ${
-              filters.preset === "following"
-                ? "bg-[var(--accent)] text-white border-[var(--accent)]"
-                : "border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white"
-            }`}
-          >
-            My Feed
-          </button>
-        )}
 
         <button
           onClick={() => setDrawerOpen(true)}
@@ -520,7 +555,37 @@ export default function NewsfeedContent() {
         )}
 
         {!isLoading && data && data.total === 0 && (
-          <EmptyState onClear={clearAll} />
+          followsNobody ? (
+            <EmptyState
+              message="You're not following anyone yet."
+              hint={
+                <>
+                  <Link href="/researchers" className="text-[var(--accent)] hover:underline">
+                    Browse researchers
+                  </Link>{" "}
+                  and follow the ones whose work you want to see here.
+                </>
+              }
+            />
+          ) : following ? (
+            // Until the follow list loads we can't tell which message applies.
+            followingData && <EmptyState
+              message="No updates from researchers you follow."
+              hint={
+                activeTab !== "all" ? (
+                  <button
+                    onClick={() => handleTabChange("all")}
+                    className="text-[var(--accent)] bg-transparent border-none cursor-pointer"
+                  >
+                    Show all kinds of updates
+                  </button>
+                ) : undefined
+              }
+              onClear={chips.length > 0 ? clearAll : undefined}
+            />
+          ) : (
+            <EmptyState onClear={clearAll} />
+          )
         )}
         {data && data.total > 0 && data.items.length === 0 && (
           <p role="status" className="mt-8 text-sm text-[var(--muted)]">Loading the last available page…</p>

@@ -18,6 +18,25 @@ export const TAB_FILTERS: Record<TabValue, { event_type?: string; status?: strin
 
 export const FEED_PAGE_SIZE = 20;
 
+/**
+ * Signed-in users choose between For You (the default feed, with their
+ * filters and presets) and Following (only researchers they follow). For You
+ * is left out of URLs, so the default feed keeps its plain URL.
+ */
+export type FeedView = "for_you" | "following";
+
+export const FEED_VIEW_PARAM = "feed";
+
+/** The backend preset that limits the feed to followed researchers. */
+export const FOLLOWING_PRESET = "following";
+
+export function parseFeedView(params: URLSearchParams): FeedView {
+  // preset=following is the old "My Feed" link.
+  return params.get(FEED_VIEW_PARAM) === "following" || params.get("preset") === FOLLOWING_PRESET
+    ? "following"
+    : "for_you";
+}
+
 export function parseTab(value: string | null): TabValue {
   if (value && VALID_TABS.includes(value as TabValue)) return value as TabValue;
   return "publications";
@@ -29,6 +48,8 @@ export function filtersFromParams(params: URLSearchParams): FeedFilters {
     const val = params.get(key);
     if (val) (filters as Record<string, string>)[key] = val;
   }
+  // The Following tab replaces the old "My Feed" preset (see parseFeedView).
+  if (filters.preset === FOLLOWING_PRESET) delete filters.preset;
   // Explicit tabs or filters describe a shared view, including cleared filters.
   if (!params.has("tab") && Object.keys(filters).length === 0) {
     filters.preset = "top5_and_field";
@@ -44,6 +65,15 @@ export function mergeTabFilters(filters: FeedFilters, tab: TabValue): FeedFilter
     ...(tabF.event_type ? { event_type: tabF.event_type as FeedFilters["event_type"] } : {}),
     ...(tabF.status ? { status: tabF.status } : {}),
   };
+}
+
+/**
+ * What the feed requests: the tab's filters, and in the Following view the
+ * following preset in place of the user's own (the API takes one preset).
+ */
+export function feedRequestFilters(filters: FeedFilters, tab: TabValue, view: FeedView): FeedFilters {
+  const merged = mergeTabFilters(filters, tab);
+  return view === "following" ? { ...merged, preset: FOLLOWING_PRESET } : merged;
 }
 
 export function buildPublicationsUrl(

@@ -15,7 +15,7 @@ it.each([undefined, false, true])("only promises a digest when delivery is avail
   const user = userEvent.setup();
   render(<AuthProvider><Trigger /></AuthProvider>);
   await user.click(screen.getByRole("button", { name: "Log in" }));
-  expect(screen.getByText(/see their updates in My Feed/)).toBeInTheDocument();
+  expect(screen.getByText(/see their updates in your Following feed/)).toBeInTheDocument();
   if (available) expect(screen.getByText(/weekly email digest/)).toBeInTheDocument();
   else expect(screen.queryByText(/weekly email digest/)).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Continue with Google" }));
