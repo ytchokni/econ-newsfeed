@@ -848,7 +848,8 @@ def get_at_risk_urls() -> list[dict]:
 
 
 def get_urls_needing_extraction(exclude_url_ids: tuple[int, ...] = (),
-                                limit: int | None = 200) -> list[dict]:
+                                limit: int | None = 200,
+                                max_long_rereads: int | None = None) -> list[dict]:
     """Active researcher URLs whose stored HTML changed since last extraction.
 
     A URL needs extraction when its content_hash differs from extracted_hash
@@ -858,6 +859,8 @@ def get_urls_needing_extraction(exclude_url_ids: tuple[int, ...] = (),
     Returns at most `limit` rows (all of them for None) in priority order, see
     backend.database.extraction_queue — the worker processes a batch and
     re-polls when it is done, so the order is recomputed every batch.
+    `max_long_rereads` caps the long-page re-reads that keep their place in
+    it (see prioritise).
     """
     # Only columns of idx_extraction_state (plus researcher_urls): reading any
     # other html_content column makes MySQL fetch every stored page (~60 s on
@@ -888,7 +891,7 @@ def get_urls_needing_extraction(exclude_url_ids: tuple[int, ...] = (),
     rows = fetch_all(query, exclude_url_ids) if exclude_url_ids else fetch_all(query)
     _attach_pending_since(rows)
     mark_long_rereads(rows)
-    return prioritise(rows, limit=limit)
+    return prioritise(rows, limit=limit, max_long_rereads=max_long_rereads)
 
 
 def _attach_pending_since(rows: list[dict], chunk: int = 500) -> None:

@@ -257,6 +257,11 @@ _EXTRACTION_CLAIMED_WAIT_SECONDS = 30
 # the other loops keep extracting the changed pages that make the feed
 # (3 Dec 2026: both loops on re-reads, diff extractions down to a trickle).
 _EXTRACTION_LONG_REREAD_SLOTS = max(1, int(os.environ.get('EXTRACTION_LONG_REREAD_SLOTS', '1')))
+# Long re-reads that keep their place in a batch: one per slot plus one spare,
+# so a loop that finishes one finds the next in its batch. More would fill the
+# batch with rows no free loop may take (11 Dec 2026: 193 of 200, the other
+# loop idle).
+_EXTRACTION_LONG_REREADS_PER_BATCH = _EXTRACTION_LONG_REREAD_SLOTS + 1
 # A loop re-polls the queue after this long even mid-batch, so the order
 # reflects pages that changed or aged since (a 200-page batch takes a day).
 _EXTRACTION_REQUEUE_SECONDS = 900
@@ -1012,7 +1017,8 @@ def _extraction_worker_loop(claims: "_ExtractionClaims | None" = None) -> None:
                 failed_hashes.pop(url_id, None)
                 url_failures.pop(url_id, None)
         try:
-            queue = get_urls_needing_extraction()
+            queue = get_urls_needing_extraction(
+                max_long_rereads=_EXTRACTION_LONG_REREADS_PER_BATCH)
         except Exception as e:
             logger.error("Extraction worker queue query failed: %s: %s", type(e).__name__, e)
             _extraction_stop_event.wait(_EXTRACTION_IDLE_SECONDS)
@@ -1031,7 +1037,9 @@ def _extraction_worker_loop(claims: "_ExtractionClaims | None" = None) -> None:
         # the database's 200-row batch limit.
         if not pending and retry_at:
             try:
-                pending = [r for r in get_urls_needing_extraction(exclude_url_ids=tuple(retry_at))
+                pending = [r for r in get_urls_needing_extraction(
+                               exclude_url_ids=tuple(retry_at),
+                               max_long_rereads=_EXTRACTION_LONG_REREADS_PER_BATCH)
                            if r['id'] not in retry_at]
             except Exception:
                 logger.exception("Extraction worker could not query past deferred pages")

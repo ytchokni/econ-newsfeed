@@ -39,6 +39,15 @@ in their tier, ahead of never-extracted pages and fresh changes, and waiting
 still ages them past any ordinary page, so they never starve; the worker runs
 at most EXTRACTION_LONG_REREAD_SLOTS of them at once
 (backend.pipeline.scheduler), so the other loop keeps taking ordinary pages.
+
+Because they outrank the never-extracted backlog, a few hundred re-reads
+filled the worker's 200-row batch on their own (11 Dec 2026: 193 of 200);
+with one slot for them the other loop found only the handful of other rows
+left, most of them held behind a re-read of the same researcher, and waited.
+The worker therefore asks for at most `max_long_rereads` of them per batch
+(see prioritise): the rest, and the never-extracted pages of their
+researchers, move behind everything else, so the batch is filled with work
+any loop can take.
 """
 from __future__ import annotations
 
@@ -235,13 +244,20 @@ def priority_key(row: dict, top5: frozenset[int], recent: frozenset[int],
 
 
 def prioritise(rows: list[dict], limit: int | None = None,
-               now: datetime | None = None) -> list[dict]:
+               now: datetime | None = None,
+               max_long_rereads: int | None = None) -> list[dict]:
     """Return rows in extraction order, at most `limit` of them.
 
     A researcher's never-extracted pages go after that researcher's pending
     changed pages: a seed extraction saves papers silently, so a new paper
     listed on both a new page and a changed page must reach the diff of the
     changed page first to get its new_paper event.
+
+    With `max_long_rereads`, only the first that many long re-reads keep
+    their place; the others, and the never-extracted pages of their
+    researchers (which must still wait for them), go after every other row,
+    in the same order. Nothing is dropped: they fill the batch only when
+    there is too little other work.
     """
     if not rows:
         return []
@@ -260,4 +276,31 @@ def prioritise(rows: list[dict], limit: int | None = None,
         if after is not None and keys[id(r)] < after:
             keys[id(r)] = (after[0], after[1], after[2], keys[id(r)][2])
     ordered = sorted(rows, key=lambda r: keys[id(r)])
+    if max_long_rereads is not None:
+        ordered = _defer_excess_long_rereads(ordered, max_long_rereads)
     return ordered[:limit] if limit is not None else ordered
+
+
+def _defer_excess_long_rereads(ordered: list[dict], keep: int) -> list[dict]:
+    """Move long re-reads past the first `keep`, and the never-extracted
+    pages of their researchers, behind all other rows (order kept)."""
+    deferred_researchers = set()
+    seen = 0
+    for r in ordered:
+        if r.get("long_reread"):
+            seen += 1
+            if seen > keep and r.get("researcher_id") is not None:
+                deferred_researchers.add(r["researcher_id"])
+    if seen <= keep:
+        return ordered
+    front, back = [], []
+    seen = 0
+    for r in ordered:
+        if r.get("long_reread"):
+            seen += 1
+            (front if seen <= keep else back).append(r)
+        elif r.get("never_extracted") and r.get("researcher_id") in deferred_researchers:
+            back.append(r)
+        else:
+            front.append(r)
+    return front + back
