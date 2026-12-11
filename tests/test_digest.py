@@ -293,7 +293,8 @@ NOW = datetime(2026, 12, 7, 8, tzinfo=timezone.utc)
     (NOW - timedelta(days=2), None, NOW - timedelta(days=2)),
     # Weekly cadence: a week before the last send, so late-ingested events are caught.
     (datetime(2026, 1, 1, tzinfo=timezone.utc), NOW - timedelta(days=7), NOW - timedelta(days=14)),
-    # Re-enabled after months: the week before the old send, not everything since.
+    # Re-enabled after months: from the week before the old send, so everything
+    # since then is fetched; DIGEST_MAX_EVENTS bounds what one email shows.
     (datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 3, 2, tzinfo=timezone.utc),
      datetime(2026, 2, 23, tzinfo=timezone.utc)),
 ])
@@ -339,12 +340,20 @@ def test_email_holds_the_newest_events_and_counts_the_rest():
         mock_db.get_feed_events_for_researchers.return_value = events
         mock_db.generate_unsubscribe_token.return_value = "1.abc"
         assert run_weekly_digest() == 1
+    sent_at = record_delivery.call_args.args[2]
+    window_start = sent_at - timedelta(days=7)  # a first digest: the last week only
+    mock_db.get_feed_events_for_researchers.assert_called_once_with(
+        [1], window_start, user_id=1, legacy_since=window_start,
+    )
     html, text = send.call_args.args[2], send.call_args.args[3]
     newest, oldest = f"Paper {len(events) - 1}<", "Paper 9<"
     assert newest in html and oldest not in html and "Paper 10<" in html
     assert "…and 10 more updates on Econ Newsfeed." in html
     assert "…and 10 more updates on Econ Newsfeed." in text
     assert text.count("\n- Paper ") == digest.DIGEST_MAX_EVENTS
+    # The overflow line opens "My Feed" (followed researchers), not the default view.
+    my_feed = f"{digest.FRONTEND_URL}/?preset=following"
+    assert f'href="{my_feed}"' in html and f"Econ Newsfeed. {my_feed}" in text
     # Every fetched event counts as delivered, so the overflow does not come back next week.
     assert sorted(record_delivery.call_args.args[1]) == [ev["event_id"] for ev in events]
 
@@ -354,3 +363,21 @@ def test_no_more_line_under_the_cap():
     html = _render_digest_html(_sample_events(), None, "https://x.example/u", since, until)
     text = _render_digest_text(_sample_events(), None, "https://x.example/u", since, until)
     assert "more update" not in html and "more update" not in text
+
+
+def test_cap_counts_distinct_events_not_one_row_per_followed_author():
+    """A co-authored event comes back once per followed author: keep or drop it whole."""
+    rows = []
+    for ev in _many_events(digest.DIGEST_MAX_EVENTS + 10):
+        rows.append(ev)
+        rows.append({**ev, "researcher_id": 2, "first_name": "Bob", "last_name": "Jones"})
+    kept, more = digest._cap_events(rows)
+    assert more == 10
+    kept_ids = {row["event_id"] for row in kept}
+    assert len(kept_ids) == digest.DIGEST_MAX_EVENTS and len(kept) == 2 * digest.DIGEST_MAX_EVENTS
+    assert min(kept_ids) == 1010  # the 10 oldest events are the ones left out
+
+
+def test_cap_keeps_every_row_under_the_limit():
+    rows = _sample_events() + [{**_sample_events()[0], "researcher_id": 3}]
+    assert digest._cap_events(rows) == (rows, 0)

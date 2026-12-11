@@ -219,6 +219,30 @@ describe("For You / Following tabs", () => {
     expect(allTab).toHaveAttribute("aria-selected", "true");
   });
 
+  it("leave arrow keys with Alt, Ctrl or Meta to the browser", async () => {
+    signedIn();
+    mockFetch();
+    renderFeed();
+    await screen.findByText("For You Paper");
+
+    const forYou = screen.getByRole("tab", { name: "For You" });
+    forYou.focus();
+    for (const modifier of ["altKey", "ctrlKey", "metaKey"] as const) {
+      for (const key of ["ArrowRight", "ArrowLeft", "Home", "End"]) {
+        const event = new KeyboardEvent("keydown", { key, [modifier]: true, bubbles: true, cancelable: true });
+        forYou.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(false);
+      }
+    }
+    expect(forYou).toHaveFocus();
+    expect(forYou).toHaveAttribute("aria-selected", "true");
+
+    // Without a modifier the same key still moves.
+    const user = userEvent.setup();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: "Following" })).toHaveFocus();
+  });
+
   it("have no tab panel for signed-out visitors", async () => {
     signedOut();
     mockFetch();
