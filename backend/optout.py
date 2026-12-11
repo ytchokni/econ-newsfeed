@@ -10,10 +10,18 @@ and without pointing back at the removed researcher's pages.
 What remains is a hash-only tombstone (``researcher_optouts``,
 ``researcher_optout_urls`` and ``researcher_optout_names``) that refuses
 re-creation through co-author extraction, URL imports, Searlo approvals and the
-site miner (whose enqueue and preflight read the hashed tables). No plaintext
-name or page address of the researcher is kept: their site-miner candidates and
+site miner (whose enqueue and preflight read the hashed tables). Their tracked
+page addresses are not kept in plaintext: site-miner candidates about them are
+deleted, other candidates found on their pages lose that source_url, their
 lookup checkpoints are deleted, and their page addresses are cleared from kept
 papers' URL lists, paper snapshots and the LLM usage log.
+
+What stays, by design: kept co-authored papers keep their bibliographic author
+lists (``openalex_coauthors``, which can include the researcher's name) and
+their file links (``paper_urls``/``paper_links``, e.g. a PDF on the
+researcher's domain), since only exact page URLs are matched. The dry run lists
+their pages that other researchers also track: the tombstone stops those
+crawls too.
 """
 from __future__ import annotations
 
@@ -31,11 +39,6 @@ from backend.database.optouts import (
 
 logger = logging.getLogger(__name__)
 
-# site_mining_sources kinds whose url names one person's page or profile
-# (directory and registry index pages list many people and are kept).
-_PERSONAL_SOURCE_KINDS = ("cached", "repec_author")
-
-
 def _in(values) -> str:
     return ",".join(["%s"] * len(values))
 
@@ -48,9 +51,28 @@ def _table_exists(cursor, table: str) -> bool:
     return cursor.fetchone()["n"] > 0
 
 
-def _row_urls(row: dict) -> list[str]:
-    """Every URL a site_mining_candidates row holds in plaintext."""
-    values = [row.get("url"), row.get("source_url")]
+def _url_keys(urls) -> set[str]:
+    from backend.discovery.mining_policy import url_key
+
+    return {k for k in (url_key(u) for u in urls if u) if k}
+
+
+def _host_patterns(urls) -> list[str]:
+    """LIKE patterns that pre-select rows on the same hosts (exact match follows in Python)."""
+    from backend.discovery.mining_policy import host_key
+
+    hosts = sorted({h for h in (host_key(u) for u in urls) if h})
+    escape = str.maketrans({"\\": "\\\\", "%": "\\%", "_": "\\_"})
+    return [f"%{h.translate(escape)}%" for h in hosts]
+
+
+def _candidate_pages(row: dict) -> list[str]:
+    """The pages a site_mining_candidates row proposes (url and urls[]).
+
+    Not source_url: that is the page the candidate was found on, usually
+    someone else's.
+    """
+    values = [row.get("url")]
     pages = row.get("urls")
     if isinstance(pages, (str, bytes)):
         try:
@@ -62,30 +84,76 @@ def _row_urls(row: dict) -> list[str]:
     return [v for v in values if v]
 
 
-def _miner_rows_for(cursor, researcher_id: int, full_name: str, url_strings: list[str]) -> list[dict]:
-    """Site-miner candidates about this person: theirs, or naming them or their pages."""
-    from backend.discovery.mining_policy import url_key
+def _miner_rows_for(cursor, researcher_id: int, full_name: str, keys: set[str]) -> list[dict]:
+    """Site-miner candidates about this person: theirs, or naming them or proposing their pages.
 
-    keys = {k for k in (url_key(u) for u in url_strings) if k}
+    ``own`` marks rows that are about them as a person (their researcher id or
+    their name); a row that only lists one of their pages in a bundle may
+    propose other people's pages too.
+    """
     name = full_name_hash(full_name)
     cursor.execute(
         """SELECT id, researcher_id, name, url, source_url, urls FROM site_mining_candidates
            WHERE researcher_id = %s OR researcher_id IS NULL""",
         (researcher_id,),
     )
-    return [
-        row for row in cursor.fetchall()
-        if row["researcher_id"] == researcher_id
-        or full_name_hash(row.get("name") or "") == name
-        or any(url_key(u) in keys for u in _row_urls(row))
-    ]
+    rows = []
+    for row in cursor.fetchall():
+        own = (row["researcher_id"] == researcher_id
+               or full_name_hash(row.get("name") or "") == name)
+        if own or _url_keys(_candidate_pages(row)) & keys:
+            rows.append({**row, "own": own})
+    return rows
 
 
-def _source_keys(urls: set[str], openalex_author_id: str | None) -> list[str]:
-    """site_mining_sources keys of lookups about this person."""
+def _rows_found_on(cursor, keys: set[str], urls: list[str], skip_ids: set[int]) -> list[int]:
+    """Other candidates whose source_url (the page they were found on) is one of theirs."""
+    from backend.discovery.mining_policy import url_key
+
+    patterns = _host_patterns(urls)
+    if not patterns:
+        return []
+    cursor.execute(
+        "SELECT id, source_url FROM site_mining_candidates WHERE "
+        + " OR ".join(["source_url LIKE %s"] * len(patterns)),
+        patterns,
+    )
+    return [row["id"] for row in cursor.fetchall()
+            if row["id"] not in skip_ids and url_key(row["source_url"] or "") in keys]
+
+
+def _shared_urls(cursor, researcher_id: int, keys: set[str], urls: list[str]) -> list[dict]:
+    """Their pages (or aliases) that other researchers also track.
+
+    The tombstone stops the crawl of those URLs for everyone, so the dry run
+    lists them for the operator to decide.
+    """
+    from backend.discovery.mining_policy import url_key
+
+    patterns = _host_patterns(urls)
+    if not patterns:
+        return []
+    cursor.execute(
+        "SELECT researcher_id, url FROM researcher_urls WHERE researcher_id <> %s AND ("
+        + " OR ".join(["url LIKE %s"] * len(patterns)) + ") ORDER BY researcher_id, id",
+        [researcher_id, *patterns],
+    )
+    return [{"researcher_id": row["researcher_id"], "url": row["url"]}
+            for row in cursor.fetchall() if url_key(row["url"]) in keys]
+
+
+def _source_keys(pages: set[str], profiles: set[str], openalex_author_id: str | None) -> list[str]:
+    """site_mining_sources keys of lookups about this person.
+
+    ``cached`` checkpoints of their own pages, ``repec_author`` checkpoints of
+    the profiles their own candidates came from (e.g. their IDEAS page), and
+    the OpenAlex→ORCID lookup of their author id. Directory and index pages
+    list many people and are kept.
+    """
     from backend.discovery.mining_store import source_key
 
-    keys = [source_key(kind, u) for u in sorted(urls) for kind in _PERSONAL_SOURCE_KINDS]
+    keys = [source_key("cached", u) for u in sorted(pages)]
+    keys += [source_key("repec_author", u) for u in sorted(profiles)]
     if openalex_author_id:
         keys.append(source_key("openalex_orcid", "openalex:" + openalex_author_id))
     return keys
@@ -132,9 +200,12 @@ def opt_out_researcher(researcher_id: int, *, apply: bool = False) -> dict:
         papers = cursor.fetchall()
         delete_ids = sorted(p["id"] for p in papers if not p["shared"])
         keep_ids = sorted(p["id"] for p in papers if p["shared"])
-        miner_rows = []
+        keys = _url_keys(url_strings)
+        shared = _shared_urls(cursor, researcher_id, keys, url_strings)
+        miner_rows, found_on = [], []
         if _table_exists(cursor, "site_mining_candidates"):
-            miner_rows = _miner_rows_for(cursor, researcher_id, name, url_strings)
+            miner_rows = _miner_rows_for(cursor, researcher_id, name, keys)
+            found_on = _rows_found_on(cursor, keys, url_strings, {row["id"] for row in miner_rows})
 
         summary = {
             "researcher_id": researcher_id,
@@ -143,6 +214,9 @@ def opt_out_researcher(researcher_id: int, *, apply: bool = False) -> dict:
             "papers_deleted": len(delete_ids),
             "papers_kept_for_coauthors": len(keep_ids),
             "miner_candidates_deleted": len(miner_rows),
+            "miner_source_urls_cleared": len(found_on),
+            # Tombstoning these stops their crawl for the other researcher too.
+            "urls_also_tracked_by_others": shared,
             "applied": apply,
         }
         if not apply:
@@ -200,18 +274,25 @@ def opt_out_researcher(researcher_id: int, *, apply: bool = False) -> dict:
 
         # The miner refuses the person through the hashed tables; its plaintext
         # candidates and per-person lookup checkpoints go.
-        # Checkpoints are deleted for their own pages and for the sources of
-        # their own candidates (e.g. their IDEAS profile); rows that merely
-        # mention them were found on other people's pages, which stay.
-        personal_urls = set(url_strings)
+        # Checkpoints go for their own pages and for the profiles their own
+        # candidates came from; pages where they were only mentioned stay.
+        pages, profiles = set(url_strings), set()
         for row in miner_rows:
-            if row["researcher_id"] == researcher_id:
-                personal_urls.update(_row_urls(row))
+            pages.update(u for u in _candidate_pages(row) if row["own"] or _url_keys([u]) & keys)
+            if row["researcher_id"] == researcher_id and row.get("source_url"):
+                profiles.add(row["source_url"])
         if miner_rows:
             ids = [row["id"] for row in miner_rows]
             cursor.execute(f"DELETE FROM site_mining_candidates WHERE id IN ({_in(ids)})", ids)
+        if found_on:
+            # Candidates for other people found on their page keep their row,
+            # without the address of the page (source_url is NOT NULL).
+            cursor.execute(
+                f"UPDATE site_mining_candidates SET source_url = '' WHERE id IN ({_in(found_on)})",
+                found_on,
+            )
         if _table_exists(cursor, "site_mining_sources"):
-            source_keys = _source_keys(personal_urls, person.get("openalex_author_id"))
+            source_keys = _source_keys(pages, profiles, person.get("openalex_author_id"))
             if source_keys:
                 cursor.execute(
                     f"DELETE FROM site_mining_sources WHERE source_key IN ({_in(source_keys)})",

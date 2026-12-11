@@ -114,7 +114,9 @@ def _seed(conn) -> tuple[int, int]:
     candidate("3" * 64, None, "jane  DOE", "https://janedoe-lab.example/", BOB_URL, [])
     candidate("4" * 64, None, "Lab group", "https://lab.example/", BOB_URL,
               [{"url": JANE_URLS[0], "page_type": "HOME"}])
-    candidate("5" * 64, None, "Carol White", "https://carolwhite.example/", BOB_URL, [])
+    # Other people found on her pages: kept, without her page as source_url.
+    candidate("5" * 64, None, "Carol White", "https://carolwhite.example/", JANE_URLS[1], [])
+    candidate("6" * 64, bob, "Bob Smith", "https://bobsmith.example/cv", "http://www.janedoe.example/", [])
 
     def checkpoint(kind, url):
         cur.execute(
@@ -127,6 +129,7 @@ def _seed(conn) -> tuple[int, int]:
     checkpoint("repec_author", JANE_IDEAS)
     checkpoint("openalex_orcid", "openalex:A5000000001")
     checkpoint("cached", BOB_URL)
+    checkpoint("cached", "https://lab.example/")
     checkpoint("directory", "https://econ.example/people")
     conn.commit()
     return jane, bob
@@ -161,6 +164,8 @@ def test_opt_out_leaves_no_plaintext_name_or_page_address(db):
     with patch.object(optout, "get_connection", side_effect=lambda: _connect(schema)):
         summary = optout.opt_out_researcher(jane, apply=True)
     assert summary["applied"] and summary["miner_candidates_deleted"] == 4
+    assert summary["miner_source_urls_cleared"] == 2
+    assert summary["urls_also_tracked_by_others"] == []
 
     conn.rollback()  # end the fixture connection's snapshot before reading
     assert _text_hits(conn, schema, needles) == []
@@ -175,7 +180,24 @@ def test_opt_out_leaves_no_plaintext_name_or_page_address(db):
     assert [r[0] for r in cur.fetchall()] == ["Joint paper"]
     cur.execute("SELECT url FROM paper_urls")
     assert [r[0] for r in cur.fetchall()] == [BOB_URL]
-    cur.execute("SELECT name FROM site_mining_candidates")
-    assert [r[0] for r in cur.fetchall()] == ["Carol White"]
-    cur.execute("SELECT kind FROM site_mining_sources ORDER BY kind")
-    assert [r[0] for r in cur.fetchall()] == ["cached", "directory"]
+    cur.execute("SELECT name, source_url FROM site_mining_candidates ORDER BY id")
+    assert cur.fetchall() == [("Carol White", ""), ("Bob Smith", "")]
+    cur.execute("SELECT url FROM site_mining_sources ORDER BY url")
+    assert [r[0] for r in cur.fetchall()] == [BOB_URL, "https://econ.example/people", "https://lab.example/"]
+
+
+def test_dry_run_lists_her_pages_another_researcher_tracks(db):
+    schema, conn = db
+    jane, bob = _seed(conn)
+    cur = conn.cursor()
+    cur.execute("INSERT INTO researcher_urls (researcher_id, page_type, url) VALUES (%s, 'HOME', %s)",
+                (bob, "http://www.janedoe.example/papers/"))
+    cur.execute("INSERT INTO researcher_urls (researcher_id, page_type, url) VALUES (%s, 'HOME', %s)",
+                (bob, "https://janedoe.example/teaching"))
+    conn.commit()
+    with patch.object(optout, "get_connection", side_effect=lambda: _connect(schema)):
+        summary = optout.opt_out_researcher(jane)
+    assert not summary["applied"]
+    assert summary["urls_also_tracked_by_others"] == [
+        {"researcher_id": bob, "url": "http://www.janedoe.example/papers/"},
+    ]

@@ -233,11 +233,16 @@ only toggle that user's digest, so rotating the secret breaks old links.
 `mailto:` to `CONTACT_EMAIL`; the owner then runs `opt-out --apply`
 (`backend/optout.py`). It deletes the researcher (cascading URLs, cached HTML,
 authorships, follows) and papers no other researcher with a crawled URL lists,
-then keeps only a hash-only tombstone (`researcher_optouts`, `researcher_optout_urls`).
-No plaintext name or page address stays: it deletes the person's
-`site_mining_candidates` rows (theirs, or naming them or their pages) and
-per-person `site_mining_sources` checkpoints, and clears their page addresses
-from kept papers' `paper_urls`/`paper_snapshots` and from `llm_usage`. The tombstone is
+then keeps a hash-only tombstone (`researcher_optouts`, `researcher_optout_urls`).
+Their tracked page addresses are not kept in plaintext: it deletes
+`site_mining_candidates` rows about them (their id, their name, or proposing their
+pages; not rows merely found on their page, which only lose that `source_url`),
+their `cached`/`repec_author`/`openalex_orcid` checkpoints, and their page
+addresses in kept papers' `paper_urls`/`paper_snapshots` and in `llm_usage`. Kept
+co-authored papers keep their author lists (`openalex_coauthors`) and file links
+(`paper_urls`/`paper_links`, e.g. a PDF on their domain), since only exact page
+URLs are matched. The dry run lists their pages other researchers also track
+(the tombstone stops those crawls too). The tombstone is
 checked in `get_researcher_id()` (co-author extraction), `add_researcher_url()`
 (Searlo approvals, imports), `get_all_researcher_urls()`, the extraction queue,
 and the miner's enqueue/preflight. `get_researcher_id()` also refuses hashed name

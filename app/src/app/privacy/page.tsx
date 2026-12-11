@@ -62,7 +62,8 @@ export default function PrivacyPage() {
           the cached copies of your pages and the papers that only you are listed for, stop
           crawling your website, and keep a minimal record (one-way hashes of your name and page
           addresses) so that you are not added again. Papers you co-authored with another listed
-          researcher stay on that researcher&rsquo;s profile without a link to you. Site owners
+          researcher stay on that researcher&rsquo;s profile with their usual author list and
+          file links, but without a link to your profile or your pages. Site owners
           can also block our crawler (<code>EconNewsfeedBot</code>) in <code>robots.txt</code>.
         </p>
       </LegalSection>

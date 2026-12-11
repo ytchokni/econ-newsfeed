@@ -177,7 +177,11 @@ class FakeCursor:
         elif q.startswith("SELECT a.publication_id"):
             self.rows = self.db.papers
         elif q.startswith("SELECT id, researcher_id, name, url, source_url, urls FROM site_mining_candidates"):
-            self.rows = self.db.candidates
+            self.rows = [c for c in self.db.candidates if c["researcher_id"] in (None, params[0])]
+        elif q.startswith("SELECT id, source_url FROM site_mining_candidates WHERE source_url LIKE"):
+            self.rows = self.db.candidates  # the host pre-filter; exact matching is in Python
+        elif q.startswith("SELECT researcher_id, url FROM researcher_urls WHERE researcher_id <> %s"):
+            self.rows = self.db.others
         elif "information_schema.tables" in q:
             self.rows = [{"n": 1}]
         elif q.startswith("INSERT INTO researcher_optouts"):
@@ -217,8 +221,19 @@ class FakeConn:
             {"id": 4, "researcher_id": None, "name": "Lab", "url": "https://lab.example/",
              "source_url": "https://bob.example/",
              "urls": json.dumps([{"url": "https://janedoe.example/", "page_type": "HOME"}])},
+            # Found on her page, about someone else: kept, without that source_url.
             {"id": 6, "researcher_id": None, "name": "Carol White", "url": "https://carol.example/",
+             "source_url": "https://janedoe.example/papers", "urls": None},
+            {"id": 7, "researcher_id": 9, "name": "Bob Smith", "url": "https://bob.example/",
+             "source_url": "http://www.janedoe.example/", "urls": None},
+            # Unrelated.
+            {"id": 8, "researcher_id": None, "name": "Dan Green", "url": "https://dan.example/",
              "source_url": "https://bob.example/", "urls": None},
+        ]
+        # Her pages (or aliases) another researcher also tracks, and one that is not hers.
+        self.others = [
+            {"researcher_id": 9, "url": "http://janedoe.example/papers/"},
+            {"researcher_id": 9, "url": "https://janedoe.example/teaching"},
         ]
         self.commits = self.rollbacks = 0
         self.closed = False
@@ -253,7 +268,9 @@ def test_dry_run_reports_and_changes_nothing():
         "researcher_id": 5, "name": "Jane Doe",
         "urls": ["https://janedoe.example/", "https://janedoe.example/papers"],
         "papers_deleted": 2, "papers_kept_for_coauthors": 1,
-        "miner_candidates_deleted": 4, "applied": False,
+        "miner_candidates_deleted": 4, "miner_source_urls_cleared": 2,
+        "urls_also_tracked_by_others": [{"researcher_id": 9, "url": "http://janedoe.example/papers/"}],
+        "applied": False,
     }
     assert not [q for q in db.sql() if q.startswith(WRITES)]
     assert db.commits == 0 and db.closed
@@ -285,14 +302,20 @@ def test_apply_tombstones_and_deletes_plaintext_in_one_commit():
 
     # The miner's plaintext rows about her go; nothing new is written there.
     assert ("DELETE FROM site_mining_candidates WHERE id IN (%s,%s,%s,%s)", [1, 2, 3, 4]) in db.calls
+    # Candidates for other people found on her pages stay, without her address.
+    assert ("UPDATE site_mining_candidates SET source_url = '' WHERE id IN (%s,%s)", [6, 7]) in db.calls
     assert not any(q.startswith("INSERT INTO site_mining_candidates") for q in sql)
     keys = next(p for q, p in db.calls if q.startswith("DELETE FROM site_mining_sources"))
-    expected = {source_key(kind, u) for kind in ("cached", "repec_author")
-                for u in [*urls, "https://ideas.repec.org/e/pdo1.html"]}
+    # cached: her pages, the alias row 2 proposes, the page row 3 (her name) proposes,
+    # and her page in row 4's bundle, but not row 4's lab page.
+    pages = [*urls, "http://www.janedoe.example/papers/", "https://other.example/"]
+    expected = {source_key("cached", u) for u in pages}
+    expected.add(source_key("repec_author", "https://ideas.repec.org/e/pdo1.html"))
     expected.add(source_key("openalex_orcid", "openalex:A123"))
     assert set(keys) == expected
     # Pages where she was only mentioned keep their checkpoints.
     assert source_key("cached", "https://bob.example/") not in keys
+    assert source_key("cached", "https://lab.example/") not in keys
     assert sql[-1] == "DELETE FROM researchers WHERE id = %s"
     assert any(q.startswith("CREATE TABLE IF NOT EXISTS site_mining_candidates") for q in sql)
 
