@@ -31,7 +31,7 @@ revision=$(git rev-parse HEAD)
 # Keep SCRAPER_PATHS in sync with what backend.pipeline.scrape_worker imports
 # (tests/test_scrape_resume.py::TestDeployScraperPaths checks it).
 SCRAPER_PATHS=(
-    backend/__init__.py backend/config.py backend/researcher.py backend/publication_rules.py
+    backend/__init__.py backend/config.py backend/crawler_identity.py backend/researcher.py backend/publication_rules.py
     backend/database
     backend/pipeline/__init__.py backend/pipeline/scheduler.py backend/pipeline/html_fetcher.py
     backend/pipeline/fetch_lanes.py backend/pipeline/scrape_worker.py backend/pipeline/feed_events.py

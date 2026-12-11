@@ -234,6 +234,11 @@ def main() -> None:
     mining_parser.add_argument('--max-seconds', type=int, default=None)
     mining_parser.add_argument('--status', action='store_true', help='Read recent runs, queue counts and held candidates; no network requests')
 
+    optout_parser = subparsers.add_parser(
+        'opt-out', help='Remove a researcher who asked to be removed and stop re-adding them (dry run by default)')
+    optout_parser.add_argument('--researcher-id', type=int, help='Researcher ID from the removal request')
+    optout_parser.add_argument('--apply', action='store_true', help='Delete and tombstone (default: show what would happen)')
+    optout_parser.add_argument('--list', action='store_true', help='List recorded opt-outs (hashes only)')
     top5_parser = subparsers.add_parser('top5-coverage', help='Compare top-5 journal articles (Crossref) with our papers; store the result for /about')
     top5_parser.add_argument('--dry-run', action='store_true', help='Print the summary without storing it')
     top5_parser.add_argument('--force', action='store_true', help='Run even if a result from the last week is stored')
@@ -294,6 +299,18 @@ def main() -> None:
             result = run_site_mining_batch(apply=args.apply, mode=args.mode,
                 source_limit=args.source_limit, candidate_limit=args.limit,
                 max_requests=args.max_requests, max_seconds=args.max_seconds)
+        print(json.dumps(result, ensure_ascii=False, default=str, indent=2))
+    elif args.command == 'opt-out':
+        create_tables()
+        from backend.optout import list_optouts, opt_out_researcher
+        if args.list:
+            result = list_optouts()
+        elif args.researcher_id is None:
+            parser.error('opt-out needs --researcher-id or --list')
+        else:
+            result = opt_out_researcher(args.researcher_id, apply=args.apply)
+            if not args.apply:
+                result['note'] = 'Dry run: nothing changed. Re-run with --apply.'
         print(json.dumps(result, ensure_ascii=False, default=str, indent=2))
     elif args.command == 'top5-coverage':
         create_tables()

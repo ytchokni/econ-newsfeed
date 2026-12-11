@@ -148,6 +148,8 @@ services:
       OPENALEX_API_KEY: ${OPENALEX_API_KEY:-}
       OPENALEX_MAILTO: ${OPENALEX_MAILTO:-}
       OPENALEX_DAILY_BUDGET: ${OPENALEX_DAILY_BUDGET:-1000}
+      # Only used to link the contact page from the crawler's User-Agent.
+      FRONTEND_URL: ${FRONTEND_URL:-}
     depends_on:
       db:
         condition: service_healthy
@@ -206,6 +208,7 @@ services:
     environment:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
       API_INTERNAL_URL: http://api:8000
+      CONTACT_EMAIL: ${CONTACT_EMAIL:-}
       INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
     ports:
       - "127.0.0.1:3000:3000"
