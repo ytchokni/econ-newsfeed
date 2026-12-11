@@ -229,6 +229,16 @@ class TestApiTraffic:
         assert result["ok"]
         assert "203.0.113.9 x2" in result["detail"]
 
+    def test_request_count_shown_only_when_the_log_has_request_lines(self):
+        assert "2 API GETs in 24h" in monitor.evaluate_api_traffic(
+            monitor.summarize_api_traffic(self.LINES))["detail"]
+        # Production: gunicorn writes no access log, so there are no request
+        # lines and "0 API GETs" read like an outage (11 Dec 2026).
+        no_access_log = [line for line in self.LINES if '"GET /api/' not in line]
+        detail = monitor.evaluate_api_traffic(monitor.summarize_api_traffic(no_access_log))["detail"]
+        assert "API GETs" not in detail
+        assert detail.endswith("1 wrong-internal-key warnings")
+
     def test_429_flood_fails(self):
         lines = ["rate_limited ip=203.0.113.9 tier=visitor"] * monitor.API_RATE_LIMITED_PER_DAY
         assert not monitor.evaluate_api_traffic(monitor.summarize_api_traffic(lines))["ok"]

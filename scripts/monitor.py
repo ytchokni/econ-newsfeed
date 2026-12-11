@@ -479,8 +479,13 @@ def evaluate_api_traffic(stats: dict) -> dict:
     top_text = ", ".join(f"{ip} x{n}" for ip, n in top) or "none"
     detail = (
         f"{stats['rate_limited']} rate-limited (top: {top_text}), {stats['blocked']} blocked, "
-        f"{stats['invalid_key']} wrong-internal-key warnings, {stats['requests']} API GETs in 24h"
+        f"{stats['invalid_key']} wrong-internal-key warnings"
     )
+    # gunicorn (Dockerfile.api) writes no access log unless --access-logfile
+    # is set, so production logs have no request lines and a count would
+    # always read "0 API GETs". Show it only when there are request lines.
+    if stats["requests"]:
+        detail += f", {stats['requests']} API GETs in 24h"
     paused = stats.get("email_login_paused", 0)
     if paused:
         detail += (f"; email sign-in paused {paused}x after too many wrong codes "
