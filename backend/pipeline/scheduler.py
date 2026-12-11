@@ -279,6 +279,14 @@ class _ExtractionClaims:
     often list the same papers), and a page another loop finished from a
     stale batch is skipped rather than extracted twice. At most
     `long_reread_slots` long-page re-reads run at once.
+
+    A long re-read turned away because the slots are full blocks its
+    researcher's other pages, in every loop, until it is claimed (or
+    `_EXTRACTION_REQUEUE_SECONDS` pass without a loop meeting it again, e.g.
+    it left the queue). The queue puts a researcher's never-extracted pages
+    after its pending changed pages so the changed page's read emits the
+    new_paper events; taking the new page first would seed those papers
+    silently.
     """
 
     def __init__(self, long_reread_slots: int | None = None):
@@ -289,6 +297,9 @@ class _ExtractionClaims:
         self._long_slots = (long_reread_slots if long_reread_slots is not None
                             else _EXTRACTION_LONG_REREAD_SLOTS)
         self._long: set[int] = set()
+        # researcher_id -> (url_id of the long re-read waiting for a slot,
+        # monotonic time the block lapses unless a loop meets the row again).
+        self._waiting: dict = {}
 
     def claim(self, row: dict) -> bool:
         url_id, researcher_id = row['id'], row.get('researcher_id')
@@ -297,11 +308,21 @@ class _ExtractionClaims:
                 return False
             if url_id in self._done and self._done[url_id] == row.get('content_hash'):
                 return False
+            now = time.monotonic()
+            waiting = self._waiting.get(researcher_id) if researcher_id is not None else None
+            if waiting is not None and waiting[1] <= now:
+                del self._waiting[researcher_id]
+                waiting = None
             if row.get('long_reread') and len(self._long) >= self._long_slots:
+                if researcher_id is not None:
+                    self._waiting[researcher_id] = (url_id, now + _EXTRACTION_REQUEUE_SECONDS)
                 return False
+            if waiting is not None and waiting[0] != url_id:
+                return False  # this researcher's long re-read goes first
             self._urls.add(url_id)
             if researcher_id is not None:
                 self._researchers.add(researcher_id)
+                self._waiting.pop(researcher_id, None)
             if row.get('long_reread'):
                 self._long.add(url_id)
             return True
@@ -1052,15 +1073,31 @@ def _extraction_worker_loop(claims: "_ExtractionClaims | None" = None) -> None:
 
         attempted = 0
         polled_at = time.monotonic()
+        finished_long_reread = False
+        # Researchers whose changed page this loop passed over in this batch
+        # (slot full, researcher busy): their never-extracted pages wait for
+        # the next poll, see _ExtractionClaims.
+        held_back: set = set()
         for row in pending:
             if _extraction_stop_event.is_set():
                 break
             if attempted and time.monotonic() - polled_at >= _EXTRACTION_REQUEUE_SECONDS:
                 break  # re-poll: pages changed or aged since this batch was ordered
+            if finished_long_reread:
+                # A batch holds only _EXTRACTION_LONG_REREADS_PER_BATCH of
+                # them: re-poll so the freed slot gets the next one now, not
+                # after _EXTRACTION_REQUEUE_SECONDS.
+                break
             url_id = row['id']
+            researcher_id = row.get('researcher_id')
+            if row.get('never_extracted') and researcher_id in held_back:
+                continue
             if not claims.claim(row):
+                if not row.get('never_extracted') and researcher_id is not None:
+                    held_back.add(researcher_id)
                 continue  # another loop has this page or researcher
             attempted += 1
+            finished_long_reread = bool(row.get('long_reread'))
             outcome = None
             try:
                 with throttle.extraction_gate.hold(), throttle.budget_share(_EXTRACTION_BUDGET_SHARE, "extraction"):
