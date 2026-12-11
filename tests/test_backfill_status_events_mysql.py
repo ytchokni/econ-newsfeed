@@ -347,3 +347,149 @@ def test_recovery_script_applies_plausibility_rules(db):
     blocs = _lost_event_world(new_status="published")
     _exec("UPDATE paper_snapshots SET venue = 'VoxEU column' WHERE paper_id = %s", (blocs,))
     assert _script().load_and_plan(_script().DEFAULT_SINCE) == []
+
+
+def _legacy_paper(title: str, status: str, owner_id: int, year: str = "2025") -> int:
+    """A paper row no snapshot ever recorded (legacy rows from before snapshots)."""
+    from backend.database.papers import compute_title_hash
+    pid = _exec(
+        "INSERT INTO papers (title, title_hash, source_url, status, year, discovered_at, is_seed) "
+        "VALUES (%s, %s, %s, %s, %s, %s, TRUE)",
+        (title, compute_title_hash(title), PAGE, status, year, "2026-03-23 11:29:50"),
+    )
+    _exec("INSERT INTO authorship (researcher_id, publication_id, author_order) VALUES (%s, %s, 1)",
+          (owner_id, pid))
+    return pid
+
+
+def test_legacy_status_without_snapshot_is_not_announced_in_backfill(db):
+    """Prod, 1 Dec 2026: "Online Business Models, Digital Ads, and User Welfare"
+    was stored as a working paper in March with no snapshot, while its page said
+    "forthcoming, Journal of Political Economy". The first full read of the long
+    page announced Working Paper -> Accepted, a year after the acceptance and two
+    months after publication. Nobody saw it as a working paper: no event, but
+    the paper takes the page's status."""
+    kang = _researcher("Elliot", "Kang")
+    url_id = _long_page(kang, _html())
+    pid = _legacy_paper("Online Business Models, Digital Ads, and User Welfare", "working_paper", kang)
+
+    outcome, _ = _extract(url_id, [
+        _pub("Online Business Models, Digital Ads, and User Welfare", "accepted",
+             "Journal of Political Economy", year="2025")])
+
+    assert outcome.ok
+    assert _events() == []
+    row = _q("SELECT status, venue FROM papers WHERE id = %s", (pid,))[0]
+    assert (row["status"], row["venue"]) == ("accepted", "Journal of Political Economy")
+    assert [s["status"] for s in _q("SELECT status FROM paper_snapshots WHERE paper_id = %s", (pid,))] == [
+        "accepted"]
+
+
+def test_legacy_status_without_snapshot_is_not_announced_on_changed_long_page(db):
+    """The sibling one-time path: the long page changed before its tail was
+    extracted, so it is read in full as a non-seed extraction. Same rule."""
+    kang = _researcher("Elliot", "Kang")
+    url_id = _long_page(kang, _html())
+    _exec("UPDATE html_content SET raw_html = %s WHERE url_id = %s",
+          (_html(extra="<li>A brand new study of monetary policy and housing. Mimeo.</li>"), url_id))
+    pid = _legacy_paper("Online Business Models, Digital Ads, and User Welfare", "working_paper", kang)
+
+    outcome, llm = _extract(url_id, [
+        _pub("Online Business Models, Digital Ads, and User Welfare", "accepted",
+             "Journal of Political Economy", year="2025")])
+
+    assert outcome.ok
+    assert len(llm.call_args.kwargs["chunks"]) > 1  # the full chunked read ran
+    assert _events() == []
+    assert _q("SELECT status FROM papers WHERE id = %s", (pid,))[0]["status"] == "accepted"
+
+
+def test_legacy_status_without_snapshot_is_announced_on_the_diff_path(db):
+    """Review of #315: diffs snapshot only changed entries and many March seeds
+    have no snapshot, so on the normal path the stored status stays the
+    baseline: a seeded working paper now accepted at a journal is news."""
+    from backend.pipeline.extraction import _process_diff_changes
+    kang = _researcher("Elliot", "Kang")
+    url_id = _long_page(kang, _html(), untruncated=True)
+    pid = _legacy_paper("Playing with Blocs", "working_paper", kang, year="2026")
+
+    _process_diff_changes([dict(_pub("Playing with Blocs", "accepted", "Journal of International Economics"),
+                                change_type="status_change")], PAGE, url_id, FETCHED)
+
+    assert [(e["paper_id"], e["old_status"], e["new_status"]) for e in _events()] == [
+        (pid, "working_paper", "accepted")]
+
+
+def test_cleanup_script_flags_events_from_unobserved_status(db):
+    """scripts/cleanup_spurious_feed_events.py finds stored events of that shape."""
+    from scripts.cleanup_spurious_feed_events import STATUS_CHANGE_SQL, find_spurious
+    from backend.database import fetch_all
+    kang = _researcher("Elliot", "Kang")
+    legacy = _legacy_paper("Online Business Models, Digital Ads, and User Welfare", "accepted", kang)
+    seen = _paper("Playing with Blocs", "accepted", "Journal of International Economics", "2026", kang)
+    for pid, venue in ((legacy, "Journal of Political Economy"), (seen, "Journal of International Economics")):
+        _exec("INSERT INTO paper_snapshots (paper_id, status, venue, scraped_at, source_url, content_hash) "
+              "VALUES (%s, 'accepted', %s, %s, %s, 'now')", (pid, venue, "2026-12-02 22:55:12", PAGE))
+    # The seen paper was recorded as a working paper before it advanced.
+    _exec("UPDATE paper_snapshots SET status = 'working_paper' WHERE paper_id = %s AND content_hash = 'seed'",
+          (seen,))
+    for pid, venue in ((legacy, "Journal of Political Economy"), (seen, "Journal of International Economics")):
+        _exec("INSERT INTO feed_events (paper_id, event_type, old_status, new_status, created_at, event_venue, "
+              "event_source_url, event_metadata_captured, recorded_at) "
+              "VALUES (%s, 'status_change', 'working_paper', 'accepted', %s, %s, %s, TRUE, %s)",
+              (pid, "2026-12-01 01:16:59", venue, PAGE, "2026-12-02 22:55:13"))
+
+    rows = fetch_all(STATUS_CHANGE_SQL)
+    assert find_spurious(rows) == []  # opt-in only
+    found = find_spurious(rows, unobserved_since=datetime(2026, 11, 27))
+    assert [(r["title"][:22], reason) for r, reason in found] == [
+        ("Online Business Models", "old status never observed")]
+    assert find_spurious(rows, unobserved_since=datetime(2026, 12, 3)) == []
+
+
+def _html_with_top(entry: str, extra: str = "") -> str:
+    """A long page whose first entry is `entry`, inside the 20k characters
+    earlier extractions saw (the MIT page: the JPE entry at character 598)."""
+    return _html(extra=extra).replace("<ul>", f"<ul><li>{entry}</li>", 1)
+
+
+def _changed_long_page_with_top(owner_id: int, old_entry: str, new_entry: str) -> int:
+    url_id = _long_page(owner_id, _html_with_top(old_entry))
+    _exec("UPDATE html_content SET raw_html = %s WHERE url_id = %s",
+          (_html_with_top(new_entry, extra="<li>A brand new study of monetary policy and housing. Mimeo.</li>"),
+           url_id))
+    return url_id
+
+
+ONLINE = "Online Business Models, Digital Ads, and User Welfare"
+JPE_ENTRY = f"{ONLINE} forthcoming, Journal of Political Economy. With D. Huttenlocher, A. Ozdaglar, J. Siderius."
+
+
+def test_unchanged_top_entry_on_changed_long_page_is_not_announced(db):
+    """Event 16462's shape on the changed-long-page path: the entry was in the
+    text earlier extractions read, it did not change, only the stored status
+    (a March misread) differs. Not news."""
+    kang = _researcher("Elliot", "Kang")
+    url_id = _changed_long_page_with_top(kang, JPE_ENTRY, JPE_ENTRY)
+    pid = _legacy_paper(ONLINE, "working_paper", kang)
+
+    outcome, _ = _extract(url_id, [_pub(ONLINE, "accepted", "Journal of Political Economy", year="2025")])
+
+    assert outcome.ok
+    assert _events() == []
+    assert _q("SELECT status FROM papers WHERE id = %s", (pid,))[0]["status"] == "accepted"
+
+
+def test_top_entry_changed_in_the_same_edit_is_announced(db):
+    """Review of #315: a seeded paper without a snapshot whose entry genuinely
+    changed in the edit that triggers the first full read is news."""
+    kang = _researcher("Elliot", "Kang")
+    url_id = _changed_long_page_with_top(
+        kang, f"{ONLINE} Working paper. With D. Huttenlocher, A. Ozdaglar, J. Siderius.", JPE_ENTRY)
+    pid = _legacy_paper(ONLINE, "working_paper", kang)
+
+    outcome, _ = _extract(url_id, [_pub(ONLINE, "accepted", "Journal of Political Economy", year="2025")])
+
+    assert outcome.ok
+    assert [(e["paper_id"], e["old_status"], e["new_status"]) for e in _events()] == [
+        (pid, "working_paper", "accepted")]

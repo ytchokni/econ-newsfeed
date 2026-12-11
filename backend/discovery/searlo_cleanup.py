@@ -25,9 +25,13 @@ Dry run by default.  Every change appends the replaced row to a JSONL backup so
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import re
+import shutil
+import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from backend.discovery.mining_store import MiningStore, candidate_key
@@ -88,13 +92,50 @@ def parse_insert(line: str):
         yield row
 
 
-def read_candidates_from_dump(path: str | Path, wanted: set[int]) -> dict[int, dict]:
-    """Rows of ``site_mining_candidates`` with the given ids from a mysqldump file (.sql or .sql.gz)."""
-    path = str(path)
+@contextmanager
+def _open_zstd(path: str):
+    """Stream a .zst file through the ``zstd`` CLI (no Python dependency).
+
+    backup.sh compresses with ``--long=27``; the decoder accepts that window by
+    default, but saying so keeps a larger future window from failing silently.
+    The reader stops at the table's end, so the decoder usually has more to send
+    when we leave: it is killed then.  If the output was read to its end, the
+    decoder's exit status decides (a corrupt or truncated frame raises).
+    zstd checks a frame's checksum only at the frame's end, and backup.sh
+    writes one frame, so an early stop does not verify the dump.  That is fine:
+    backup.sh decompresses and verifies every dump in full before keeping it.
+    """
+    if shutil.which("zstd") is None:
+        raise RuntimeError(f"{path}: reading a .zst dump needs the zstd CLI (apt install zstd / brew install zstd); "
+                           f"or decompress it first: zstd -dc --long=27 {path} > dump.sql")
+    proc = subprocess.Popen(["zstd", "-q", "-dc", "--long=27", "--", path],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    stream = io.TextIOWrapper(proc.stdout, encoding="utf-8", errors="replace")  # kept open until communicate()
+    stopped_early = True
+    try:
+        yield stream
+        stopped_early = proc.stdout.read(1) != b""   # blocks until more output or EOF
+    finally:
+        if stopped_early:
+            proc.kill()
+        _, err = proc.communicate()
+    if not stopped_early and proc.returncode != 0:
+        raise RuntimeError(f"{path}: zstd failed: {err.decode(errors='replace').strip()}")
+
+
+def _open_dump(path: str):
+    if path.endswith(".zst"):
+        return _open_zstd(path)
     opener = gzip.open if path.endswith(".gz") else open
+    return opener(path, "rt", encoding="utf-8", errors="replace")
+
+
+def read_candidates_from_dump(path: str | Path, wanted: set[int]) -> dict[int, dict]:
+    """Rows of ``site_mining_candidates`` with the given ids from a mysqldump file (.sql, .sql.gz or .sql.zst)."""
+    path = str(path)
     columns, found = [], {}
     in_table = in_create = False
-    with opener(path, "rt", encoding="utf-8", errors="replace") as f:
+    with _open_dump(path) as f:
         for line in f:
             if not in_table:
                 in_table = line.startswith(f"CREATE TABLE `{_TABLE}`")

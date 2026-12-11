@@ -358,7 +358,8 @@ class TestApiScheduling:
     def test_api_startup_resumes_instead_of_new_pass(self):
         job_ids, threads = self._start(scrape_in_api=True, on_startup=True)
         assert "scrape_job" in job_ids
-        assert threads == [scheduler._run_scrape_if_due]
+        # Wrapped by as_worker (the thread uses the worker DB pool).
+        assert [getattr(t, "__wrapped__", t) for t in threads] == [scheduler._run_scrape_if_due]
 
     def test_run_if_due_skips_when_not_due(self):
         with patch.object(scheduler, "scrape_due", return_value=(False, 100.0)), \

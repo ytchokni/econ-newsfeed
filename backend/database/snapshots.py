@@ -33,6 +33,10 @@ class PaperSnapshotResult:
     venue: str | None = None
     source_url: str | None = None
     year: str | None = None
+    # Whether an earlier snapshot of the paper recorded old_status (checked on
+    # a progression only). The first full read of a once-truncated page uses it
+    # to skip events from a status no snapshot recorded (_append_snapshots).
+    old_status_observed: bool = True
 
     @property
     def status_changed(self) -> bool:
@@ -140,6 +144,13 @@ def append_paper_snapshot(paper_id: int, status: str | None, venue: str | None,
             # pages disagree, which would re-emit forward events every cycle.
             # FOR UPDATE serializes concurrent extractions of the same paper.
             old_status = paper_row.get('status')
+            old_status_observed = True
+            if _is_status_progression(old_status, status):
+                cursor.execute(
+                    "SELECT 1 AS seen FROM paper_snapshots WHERE paper_id = %s AND status = %s LIMIT 1",
+                    (paper_id, old_status),
+                )
+                old_status_observed = cursor.fetchone() is not None
 
             # Always store raw LLM output in snapshots for audit
             cursor.execute(
@@ -187,7 +198,7 @@ def append_paper_snapshot(paper_id: int, status: str | None, venue: str | None,
     logging.info(f"Paper snapshot appended for id={paper_id}")
     return PaperSnapshotResult(changed=True, old_status=old_status, new_status=effective_status,
                                venue=merged['venue'], source_url=source_url,
-                               year=merged['year'])
+                               year=merged['year'], old_status_observed=old_status_observed)
 
 
 def get_paper_snapshots(paper_id: int, limit: int = 20) -> list[dict]:

@@ -37,9 +37,14 @@ services:
       DB_USER: ${DB_USER:-econ_app}
       DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
       DB_NAME: ${DB_NAME:-econ_newsfeed}
-      # Request threads, scheduler jobs and the extraction/enrichment workers
-      # share this pool (the code default of 5 ran out in production).
+      # Request handlers' pool (the code default of 5 ran out in production).
       DB_POOL_SIZE: ${DB_POOL_SIZE:-20}
+      # Scheduler jobs and the extraction/enrichment workers have their own
+      # pool, so they cannot starve requests (2 Dec 2026 outage).
+      DB_WORKER_POOL_SIZE: ${DB_WORKER_POOL_SIZE:-8}
+      # Wall-clock budget for one page's LLM calls; a page that runs out
+      # cools down at once (backend/pipeline/publication.py).
+      EXTRACTION_PAGE_BUDGET_SECONDS: ${EXTRACTION_PAGE_BUDGET_SECONDS:-1800}
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:?GOOGLE_API_KEY is required}
       LLM_MODEL: ${LLM_MODEL:-gemini-2.5-flash}
       LLM_INPUT_TOKENS_PER_MINUTE: ${LLM_INPUT_TOKENS_PER_MINUTE:-14000}

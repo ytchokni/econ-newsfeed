@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import mysql.connector
 import mysql.connector.errors
+from apscheduler.executors.pool import ThreadPoolExecutor
 from apscheduler.schedulers.background import BackgroundScheduler
 
 from backend.database import (
@@ -17,6 +18,7 @@ from backend.database import (
     update_draft_url_status,
 )
 from backend.config import db_config
+from backend.database.connection import as_worker, current_pool_kind, mark_worker_thread, set_pool_kind
 from backend.database.researchers import record_extraction_failure
 from backend.researcher import Researcher
 from backend.pipeline.html_fetcher import HTMLFetcher
@@ -46,6 +48,7 @@ _keepalive_thread = None
 
 def _acquire_db_lock() -> "mysql.connector.connection.MySQLConnection | None":
     """Try to acquire a MySQL advisory lock. Returns the connection if acquired, None otherwise."""
+    conn = None
     try:
         conn = mysql.connector.connect(**db_config)
         cursor = conn.cursor()
@@ -59,11 +62,13 @@ def _acquire_db_lock() -> "mysql.connector.connection.MySQLConnection | None":
         return None
     except Exception as e:
         logger.error(f"Failed to acquire DB advisory lock: {e}")
+        _close_lock_connection(conn)
         return None
 
 
 def _reacquire_lock(name: str, lock_name: str) -> "mysql.connector.connection.MySQLConnection | None":
     """Create a new connection and re-acquire an advisory lock after the old connection died."""
+    conn = None
     try:
         conn = mysql.connector.connect(**db_config)
         cursor = conn.cursor()
@@ -79,6 +84,7 @@ def _reacquire_lock(name: str, lock_name: str) -> "mysql.connector.connection.My
         return None
     except Exception as e:
         logger.error("Failed to re-acquire %s advisory lock: %s", name, e)
+        _close_lock_connection(conn)
         return None
 
 
@@ -168,17 +174,19 @@ def _release_db_lock(conn: "mysql.connector.connection.MySQLConnection") -> None
 
 def is_scrape_running() -> bool:
     """Return True if another worker currently holds the scrape advisory lock."""
+    conn = None
     try:
         conn = mysql.connector.connect(**db_config)
         cursor = conn.cursor()
         cursor.execute("SELECT IS_USED_LOCK(%s)", (_LOCK_NAME,))
         result = cursor.fetchone()
         cursor.close()
-        conn.close()
         return result is not None and result[0] is not None
     except Exception as e:
         logger.error(f"Failed to check DB advisory lock: {e}")
         return False
+    finally:
+        _close_lock_connection(conn)
 
 SCRAPE_INTERVAL_HOURS = int(os.environ.get('SCRAPE_INTERVAL_HOURS', '24'))
 SCRAPE_ON_STARTUP = os.environ.get('SCRAPE_ON_STARTUP', 'false').lower() == 'true'
@@ -244,6 +252,19 @@ _EXTRACTION_BUDGET_SHARE = 0.8
 # JEL classification and the bio backfill share this lane.
 _BACKGROUND_BUDGET_SHARE = 0.2
 _EXTRACTION_CLAIMED_WAIT_SECONDS = 30
+# Long-page re-reads (backend.database.extraction_queue, `long_reread`) take
+# several calls each and are mostly silent; at most this many run at once so
+# the other loops keep extracting the changed pages that make the feed
+# (3 Dec 2026: both loops on re-reads, diff extractions down to a trickle).
+_EXTRACTION_LONG_REREAD_SLOTS = max(1, int(os.environ.get('EXTRACTION_LONG_REREAD_SLOTS', '1')))
+# Long re-reads that keep their place in a batch: one per slot plus one spare,
+# so a loop that finishes one finds the next in its batch. More would fill the
+# batch with rows no free loop may take (11 Dec 2026: 193 of 200, the other
+# loop idle).
+_EXTRACTION_LONG_REREADS_PER_BATCH = _EXTRACTION_LONG_REREAD_SLOTS + 1
+# A loop re-polls the queue after this long even mid-batch, so the order
+# reflects pages that changed or aged since (a 200-page batch takes a day).
+_EXTRACTION_REQUEUE_SECONDS = 900
 
 _extraction_thread = None
 _extraction_threads: list[threading.Thread] = []
@@ -256,14 +277,29 @@ class _ExtractionClaims:
     Each loop polls the same prioritised queue; a page is taken by one loop
     at a time, two pages of one researcher are never extracted at once (they
     often list the same papers), and a page another loop finished from a
-    stale batch is skipped rather than extracted twice.
+    stale batch is skipped rather than extracted twice. At most
+    `long_reread_slots` long-page re-reads run at once.
+
+    A long re-read turned away because the slots are full blocks its
+    researcher's never-extracted pages, in every loop, until it is claimed (or
+    `_EXTRACTION_REQUEUE_SECONDS` pass without a loop meeting it again, e.g.
+    it left the queue). The queue puts a researcher's never-extracted pages
+    after its pending changed pages so the changed page's read emits the
+    new_paper events; taking the new page first would seed those papers
+    silently.
     """
 
-    def __init__(self):
+    def __init__(self, long_reread_slots: int | None = None):
         self._lock = threading.Lock()
         self._urls: set[int] = set()
         self._researchers: set = set()
         self._done: dict[int, str | None] = {}
+        self._long_slots = (long_reread_slots if long_reread_slots is not None
+                            else _EXTRACTION_LONG_REREAD_SLOTS)
+        self._long: set[int] = set()
+        # researcher_id -> (url_id of the long re-read waiting for a slot,
+        # monotonic time the block lapses unless a loop meets the row again).
+        self._waiting: dict = {}
 
     def claim(self, row: dict) -> bool:
         url_id, researcher_id = row['id'], row.get('researcher_id')
@@ -272,15 +308,36 @@ class _ExtractionClaims:
                 return False
             if url_id in self._done and self._done[url_id] == row.get('content_hash'):
                 return False
+            now = time.monotonic()
+            waiting = self._waiting.get(researcher_id) if researcher_id is not None else None
+            if waiting is not None and waiting[1] <= now:
+                del self._waiting[researcher_id]
+                waiting = None
+            if row.get('long_reread') and len(self._long) >= self._long_slots:
+                if researcher_id is not None:
+                    self._waiting[researcher_id] = (url_id, now + _EXTRACTION_REQUEUE_SECONDS)
+                return False
+            if waiting is not None and row.get('never_extracted'):
+                return False  # this researcher's long re-read goes first
             self._urls.add(url_id)
             if researcher_id is not None:
                 self._researchers.add(researcher_id)
+                if waiting is not None and waiting[0] == url_id:
+                    del self._waiting[researcher_id]
+            if row.get('long_reread'):
+                self._long.add(url_id)
             return True
+
+    def finished(self, row: dict) -> bool:
+        """True if a loop already extracted this version of the page."""
+        with self._lock:
+            return self._done.get(row['id'], object()) == row.get('content_hash')
 
     def release(self, row: dict, completed: bool) -> None:
         with self._lock:
             self._urls.discard(row['id'])
             self._researchers.discard(row.get('researcher_id'))
+            self._long.discard(row['id'])
             if completed:
                 self._done[row['id']] = row.get('content_hash')
 
@@ -623,7 +680,10 @@ def _fetch_pass(urls: list[dict], log_id: int, state: _PassState,
     def should_stop() -> bool:
         return stop_event.is_set() or time.time() > deadline or state.lock_lost
 
+    pool_kind = current_pool_kind()
+
     def worker() -> None:
+        set_pool_kind(pool_kind)
         try:
             while not should_stop():
                 row = lanes.take()
@@ -918,7 +978,7 @@ def start_enrichment_worker() -> None:
 
     _enrichment_stop_event.clear()
     _enrichment_thread = threading.Thread(
-        target=_enrichment_worker_loop,
+        target=as_worker(_enrichment_worker_loop),
         name="enrichment-worker",
         daemon=True,
     )
@@ -937,12 +997,13 @@ def stop_enrichment_worker() -> None:
     logger.info("Enrichment worker thread stopped")
 
 
-def _persist_extraction_failure(row: dict) -> None:
+def _persist_extraction_failure(row: dict, immediate: bool = False) -> None:
     """Record a page failure in the database so the poison-pill guard
     survives restarts (deploys restart the worker often). The in-memory
-    counters in _extraction_worker_loop still pace retries within a process."""
+    counters in _extraction_worker_loop still pace retries within a process.
+    immediate: the attempt ran out of time; the page cools down at once."""
     try:
-        state = record_extraction_failure(row['id'], row.get('content_hash'))
+        state = record_extraction_failure(row['id'], row.get('content_hash'), immediate=immediate)
     except Exception as e:
         logger.error("Could not persist extraction failure for url_id=%s: %s: %s",
                      row['id'], type(e).__name__, e)
@@ -983,7 +1044,8 @@ def _extraction_worker_loop(claims: "_ExtractionClaims | None" = None) -> None:
                 failed_hashes.pop(url_id, None)
                 url_failures.pop(url_id, None)
         try:
-            queue = get_urls_needing_extraction()
+            queue = get_urls_needing_extraction(
+                max_long_rereads=_EXTRACTION_LONG_REREADS_PER_BATCH)
         except Exception as e:
             logger.error("Extraction worker queue query failed: %s: %s", type(e).__name__, e)
             _extraction_stop_event.wait(_EXTRACTION_IDLE_SECONDS)
@@ -1002,7 +1064,9 @@ def _extraction_worker_loop(claims: "_ExtractionClaims | None" = None) -> None:
         # the database's 200-row batch limit.
         if not pending and retry_at:
             try:
-                pending = [r for r in get_urls_needing_extraction(exclude_url_ids=tuple(retry_at))
+                pending = [r for r in get_urls_needing_extraction(
+                               exclude_url_ids=tuple(retry_at),
+                               max_long_rereads=_EXTRACTION_LONG_REREADS_PER_BATCH)
                            if r['id'] not in retry_at]
             except Exception:
                 logger.exception("Extraction worker could not query past deferred pages")
@@ -1014,13 +1078,34 @@ def _extraction_worker_loop(claims: "_ExtractionClaims | None" = None) -> None:
                     len(pending), len(retry_at))
 
         attempted = 0
+        polled_at = time.monotonic()
+        finished_long_reread = False
+        # Researchers whose changed page this loop passed over in this batch
+        # (slot full, researcher busy): their never-extracted pages wait for
+        # the next poll, see _ExtractionClaims.
+        held_back: set = set()
         for row in pending:
             if _extraction_stop_event.is_set():
                 break
+            if attempted and time.monotonic() - polled_at >= _EXTRACTION_REQUEUE_SECONDS:
+                break  # re-poll: pages changed or aged since this batch was ordered
+            if finished_long_reread:
+                # A batch holds only _EXTRACTION_LONG_REREADS_PER_BATCH of
+                # them: re-poll so the freed slot gets the next one now, not
+                # after _EXTRACTION_REQUEUE_SECONDS.
+                break
             url_id = row['id']
+            researcher_id = row.get('researcher_id')
+            if row.get('never_extracted') and researcher_id in held_back:
+                continue
             if not claims.claim(row):
+                # A page another loop already finished holds nothing back.
+                if (not row.get('never_extracted') and researcher_id is not None
+                        and not claims.finished(row)):
+                    held_back.add(researcher_id)
                 continue  # another loop has this page or researcher
             attempted += 1
+            finished_long_reread = bool(row.get('long_reread'))
             outcome = None
             try:
                 with throttle.extraction_gate.hold(), throttle.budget_share(_EXTRACTION_BUDGET_SHARE, "extraction"):
@@ -1053,10 +1138,13 @@ def _extraction_worker_loop(claims: "_ExtractionClaims | None" = None) -> None:
                 # an outage (5xx/connection) or an unexpected error (outcome
                 # None, e.g. a database blip) must not park every page it
                 # touches for hours. They still count in memory below.
+                timed_out = outcome is not None and outcome.timed_out
                 if outcome is not None and not outcome.provider_error:
-                    _persist_extraction_failure(row)
+                    _persist_extraction_failure(row, immediate=timed_out)
                 url_failures[url_id] = url_failures.get(url_id, 0) + 1
-                if url_failures[url_id] >= _EXTRACTION_MAX_URL_FAILURES:
+                # An attempt that ran out of time held this loop for up to the
+                # page budget: don't spend two more on it before cooling down.
+                if timed_out or url_failures[url_id] >= _EXTRACTION_MAX_URL_FAILURES:
                     retry_at[url_id] = time.monotonic() + _EXTRACTION_URL_COOLDOWN_SECONDS
                     failed_hashes[url_id] = row.get('content_hash')
                     logger.warning("Extraction worker: cooling down url_id=%s (%s) after %d failures for %ds",
@@ -1091,7 +1179,7 @@ def start_extraction_worker() -> None:
     _extraction_threads = []
     for n in range(_EXTRACTION_CONCURRENCY):
         thread = threading.Thread(
-            target=_extraction_worker_loop,
+            target=as_worker(_extraction_worker_loop),
             args=(claims,),
             name="extraction-worker" if n == 0 else f"extraction-worker-{n + 1}",
             daemon=True,
@@ -1132,6 +1220,7 @@ def start_scheduler() -> None:
     # Acquire a non-blocking advisory lock so only one worker runs the scheduler.
     # The lock is held for the lifetime of the connection; if the worker dies,
     # the connection drops and another worker can acquire it.
+    conn = None
     try:
         conn = mysql.connector.connect(**db_config)
         cursor = conn.cursor()
@@ -1147,6 +1236,8 @@ def start_scheduler() -> None:
             _scheduler_lock_conn = conn  # keep connection alive to hold the lock
     except Exception as e:
         logger.warning("Could not acquire scheduler lock: %s — skipping scheduler", e)
+        if _scheduler_lock_conn is not conn:
+            _close_lock_connection(conn)
         return
 
     _cleanup_stale_scrape_logs()
@@ -1156,7 +1247,11 @@ def start_scheduler() -> None:
     signal.signal(signal.SIGINT, _handle_sigterm)
 
     _scrape_stop_event.clear()
-    _scheduler = BackgroundScheduler()
+    # Scheduler jobs are background work: their connections come from the
+    # worker pool, so a stuck job cannot starve the API's request handlers.
+    _scheduler = BackgroundScheduler(executors={
+        'default': ThreadPoolExecutor(10, pool_kwargs={'initializer': mark_worker_thread}),
+    })
     if SCRAPE_IN_API:
         _scheduler.add_job(
             run_scrape_job,
@@ -1198,7 +1293,7 @@ def start_scheduler() -> None:
         # Resumes a pass the last restart interrupted, or starts one if due;
         # a restart no longer begins a new full pass.
         logger.info("SCRAPE_ON_STARTUP is true, resuming or starting a due scrape in background")
-        threading.Thread(target=_run_scrape_if_due, name="startup-scrape").start()
+        threading.Thread(target=as_worker(_run_scrape_if_due), name="startup-scrape").start()
 
     if ENRICHMENT_WORKER_ENABLED:
         start_enrichment_worker()

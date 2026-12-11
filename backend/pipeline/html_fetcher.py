@@ -110,6 +110,9 @@ def _pin_dns(hostname: str, resolved_ip: str):
 
 RATE_LIMIT_SECONDS = float(os.environ.get('SCRAPE_RATE_LIMIT_SECONDS', '2'))
 RATE_LIMIT_FAST_SECONDS = float(os.environ.get('SCRAPE_RATE_LIMIT_FAST_SECONDS', '0.5'))
+# A URL fetched within this share of SCRAPE_INTERVAL_HOURS is not fetched again
+# (see HTMLFetcher._was_fetched_recently).
+RECENT_FETCH_SHARE_OF_INTERVAL = 0.5
 CONTENT_MAX_CHARS = int(os.environ.get('CONTENT_MAX_CHARS'))
 # Stored-HTML limit. Pages above it are compacted (compact_html) before the
 # check; only pages that are still larger are rejected as response_too_large.
@@ -280,6 +283,25 @@ _QUOTE_MAP = str.maketrans({
 _RE_WHITESPACE = re.compile(r'[\s\u00a0]+')
 _RE_CLOSING_PUNCT = re.compile(r' +([)\],;])')
 _RE_DIGIT_SPLIT = re.compile(r'(\d) (\d)')
+
+
+def page_cut_before_chunking(raw_html: str | None, stored_text: str | None,
+                             raw_text: str | None = None) -> bool:
+    """Whether extractions before chunking (#283) saw only part of this page.
+
+    They read the raw extracted text cut at CONTENT_MAX_CHARS and normalized
+    it after the cut, so the raw text's length decides, not the stored
+    (normalized, shorter) text's. Without stored HTML, extraction reads the
+    stored text, so its length decides. Shared by extraction
+    (tail_never_extracted) and the queue's long-page re-reads
+    (backend.database.extraction_queue), so both agree on every page.
+    raw_text: extract_text_content(raw_html), if the caller already has it.
+    """
+    if raw_html:
+        if raw_text is None:
+            raw_text = HTMLFetcher.extract_text_content(raw_html)
+        return len(raw_text) > CONTENT_MAX_CHARS
+    return len(stored_text or '') > CONTENT_MAX_CHARS
 
 
 class HTMLFetcher:
@@ -788,19 +810,29 @@ class HTMLFetcher:
 
     @staticmethod
     def _was_fetched_recently(url_id: int) -> bool:
-        """Return True if this URL was successfully fetched within SCRAPE_INTERVAL_HOURS."""
+        """Return True if this URL was fetched within the last half scrape interval.
+
+        Passes start SCRAPE_INTERVAL_HOURS apart and visit URLs in about the
+        same order, so a URL is normally about one interval old when the next
+        pass reaches it, give or take how much earlier or later in the pass it
+        comes. A window of a whole interval skipped every URL the next pass
+        reached sooner than the previous one had (most of them: a pass that
+        skips runs fast), so pages were fetched every other pass. Half an
+        interval still stops back-to-back passes (a manual /api/scrape right
+        after a scheduled one) from fetching everything twice.
+        """
         hours = int(os.environ.get('SCRAPE_INTERVAL_HOURS', '24'))
         ts = HTMLFetcher.get_fetch_timestamp(url_id)
         if not ts:
             return False
         age = datetime.now(timezone.utc) - ts
-        return age.total_seconds() < hours * 3600
+        return age.total_seconds() < hours * 3600 * RECENT_FETCH_SHARE_OF_INTERVAL
 
     @staticmethod
     def fetch_and_save_if_changed(url_id: int, url: str, researcher_id: int) -> bool:
         """
         Fetch HTML content from the given URL and save its text content if it has changed.
-        Skips fetching if the URL was successfully fetched within the last 24 hours.
+        Skips fetching if the URL was fetched within the last half scrape interval.
         Returns True if content changed, False otherwise.
         """
         if HTMLFetcher._was_fetched_recently(url_id):

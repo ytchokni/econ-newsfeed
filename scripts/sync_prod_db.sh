@@ -6,7 +6,8 @@ set -euo pipefail
 #   ./scripts/sync_prod_db.sh
 #
 # DESTRUCTIVE to local data: drops the local docker volume and rebuilds it
-# from the newest /backups/econ_newsfeed_*.sql.gz on the Lightsail host.
+# from the newest /backups/econ_newsfeed_*.sql.zst (or older .sql.gz) on the
+# server. Reading a .zst dump needs zstd locally (`brew install zstd`).
 # The dump is downloaded and verified BEFORE anything local is touched,
 # so a failed download leaves the local DB exactly as it was.
 #
@@ -16,19 +17,22 @@ set -euo pipefail
 #      stray econ-dq-mysql container holding the volume)
 #   3. Recreate db via docker compose (pinned image, fresh volume)
 #   4. Import as root with a temporary memory bump (large imports OOM at
-#      the compose mem_limit — see CLAUDE.md gotchas)
+#      the compose mem_limit — see CLAUDE.md gotchas); the container's own
+#      limit is put back afterwards
 #   5. Apply schema migrations from the current checkout (create_tables)
 #
-# Overrides: LIGHTSAIL_HOST, LIGHTSAIL_KEY, PYTHON_BIN (e.g. a venv python
-# when poetry is not set up in this checkout).
+# Overrides: PROD_HOST, PROD_SSH_KEY (default: the Hetzner host),
+# IMPORT_MEMORY (container memory during the import, default 2560m),
+# PYTHON_BIN (e.g. a venv python when poetry is not set up in this checkout).
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 cd "$PROJECT_DIR"
 
-LIGHTSAIL_HOST="${LIGHTSAIL_HOST:-ubuntu@18.195.185.188}"
-LIGHTSAIL_KEY="${LIGHTSAIL_KEY:-$HOME/.ssh/LightsailDefaultKey-eu-central-1.pem}"
+PROD_HOST="${PROD_HOST:-root@167.233.132.217}"
+PROD_SSH_KEY="${PROD_SSH_KEY:-$HOME/.ssh/hetzner}"
 PYTHON_BIN="${PYTHON_BIN:-poetry run python}"
+IMPORT_MEMORY="${IMPORT_MEMORY:-2560m}"
 # Pin the compose project so the same containers/volume are targeted no
 # matter which checkout (main repo or worktree) this script runs from.
 COMPOSE=(docker compose -p econ-newsfeed)
@@ -47,29 +51,37 @@ fi
 
 # ── 1. Download latest backup (before touching anything local) ──────────────
 mkdir -p "$WORK_DIR"
-echo "=== Finding latest prod backup on $LIGHTSAIL_HOST ==="
-LATEST=$(ssh -i "$LIGHTSAIL_KEY" -o ConnectTimeout=15 "$LIGHTSAIL_HOST" \
-    'ls -t /backups/econ_newsfeed_*.sql.gz 2>/dev/null | head -1')
+echo "=== Finding latest prod backup on $PROD_HOST ==="
+LATEST=$(ssh -i "$PROD_SSH_KEY" -o ConnectTimeout=15 "$PROD_HOST" \
+    'ls -t /backups/econ_newsfeed_*.sql.zst /backups/econ_newsfeed_*.sql.gz 2>/dev/null | head -1')
 if [ -z "$LATEST" ]; then
     echo "ERROR: no backups found in /backups on the server" >&2
     exit 1
 fi
 DUMP="$WORK_DIR/$(basename "$LATEST")"
 echo "Latest: $LATEST"
+# backup.sh writes zstd since 2026-12; older dumps are gzip.
+case "$DUMP" in
+    *.zst)
+        command -v zstd >/dev/null || { echo "ERROR: zstd not installed (brew install zstd)" >&2; exit 1; }
+        decompress() { zstd -q -dc -- "$1"; } ;;
+    *.gz) decompress() { gunzip -c -- "$1"; } ;;
+    *) echo "ERROR: unexpected backup name: $LATEST" >&2; exit 1 ;;
+esac
 if [ -f "$DUMP" ]; then
     echo "Already downloaded: $DUMP"
 else
-    scp -i "$LIGHTSAIL_KEY" "$LIGHTSAIL_HOST:$LATEST" "$DUMP.partial"
+    scp -i "$PROD_SSH_KEY" "$PROD_HOST:$LATEST" "$DUMP.partial"
     mv "$DUMP.partial" "$DUMP"
 fi
-gunzip -t "$DUMP"
-# A gzip-valid file can still be a TRUNCATED dump (mysqldump died mid-stream
-# but gzip closed cleanly — happened with the 2026-06-01 prod backup, which
-# silently lacked researchers/papers). Only a '-- Dump completed' trailer
-# proves mysqldump finished.
-if ! gunzip -c "$DUMP" | tail -1 | grep -q '^-- Dump completed'; then
+# Decompressing all of it checks the gzip/zstd checksums. A file that passes
+# can still be a TRUNCATED dump (mysqldump died mid-stream but the compressor
+# closed cleanly — happened with the 2026-06-01 prod backup, which silently
+# lacked researchers/papers). Only a '-- Dump completed' trailer proves
+# mysqldump finished.
+if ! decompress "$DUMP" | tail -1 | grep -q '^-- Dump completed'; then
     mv "$DUMP" "$DUMP.truncated"
-    echo "ERROR: backup is TRUNCATED — no '-- Dump completed' trailer." >&2
+    echo "ERROR: backup is TRUNCATED or corrupt — no '-- Dump completed' trailer." >&2
     echo "The server-side mysqldump died mid-dump. Fix backups on the server" >&2
     echo "(scripts/backup.sh) and create a fresh one. Local DB left untouched." >&2
     echo "Truncated file kept at $DUMP.truncated for inspection." >&2
@@ -105,17 +117,29 @@ docker exec "$DB_CONTAINER" mysqladmin ping -uroot -p"$MYSQL_ROOT_PASSWORD" --si
 
 # ── 4. Import with temporary memory bump ────────────────────────────────────
 echo "=== Importing $(basename "$DUMP") ==="
-docker update --memory 1500m --memory-swap 1500m "$DB_CONTAINER" >/dev/null
-restore_memory() { docker update --memory 1024m --memory-swap 1024m "$DB_CONTAINER" >/dev/null 2>&1 || true; }
-trap restore_memory EXIT
-gunzip -c "$DUMP" | docker exec -i "$DB_CONTAINER" mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$DB_NAME"
-restore_memory
+# Put back whatever compose set (mem_limit, 1536m today) instead of a hard-coded size.
+ORIG_MEMORY=$(docker inspect -f '{{.HostConfig.Memory}}' "$DB_CONTAINER")
+ORIG_SWAP=$(docker inspect -f '{{.HostConfig.MemorySwap}}' "$DB_CONTAINER")
+restore_memory() {
+    if [ "$ORIG_MEMORY" = 0 ]; then return; fi  # no limit to put back
+    local swap="$ORIG_SWAP"; [ "$swap" = 0 ] && swap="$ORIG_MEMORY"
+    # Lowering the limit can be refused after a large import (usage above it).
+    if ! docker update --memory "$ORIG_MEMORY" --memory-swap "$swap" "$DB_CONTAINER" >/dev/null; then
+        echo "WARNING: could not restore the db container's memory limit. Run by hand:" >&2
+        echo "  docker update --memory $ORIG_MEMORY --memory-swap $swap $DB_CONTAINER" >&2
+    fi
+}
+trap restore_memory EXIT  # set before the bump, so no exit path leaves it raised
+docker update --memory "$IMPORT_MEMORY" --memory-swap "$IMPORT_MEMORY" "$DB_CONTAINER" >/dev/null
+decompress "$DUMP" | docker exec -i "$DB_CONTAINER" mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$DB_NAME"
 trap - EXIT
+restore_memory
 echo "Import complete."
 
 # ── 5. Apply migrations from this checkout ──────────────────────────────────
 echo "=== Applying schema migrations ($PYTHON_BIN) ==="
-$PYTHON_BIN -c "from database import Database; Database.create_tables(); print('Migrations applied')"
+# From the repo root (cd above), like CLAUDE.md's seed command.
+$PYTHON_BIN -c "from backend.database import Database; Database.create_tables(); print('Migrations applied')"
 
 echo
 echo "=== Summary ==="

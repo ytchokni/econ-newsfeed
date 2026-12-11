@@ -200,6 +200,7 @@ def test_append_snapshot_allows_wip_to_wp_promotion(mock_conn_ctx):
     mock_cursor.fetchone.side_effect = [
         {"status": "work_in_progress"},      # current paper status
         {"content_hash": "old_hash"},       # prev snapshot check
+        {"seen": 1},                        # work_in_progress was observed
     ]
 
     from backend.database.snapshots import append_paper_snapshot

@@ -11,6 +11,10 @@ Pass --apply to write. Steps run in this order (later steps see earlier merges):
                                   one OpenAlex names ("Marcel", not "Quinn" Fafchamps)
   merge_shared_url_twins          #260 records tracking the same URL whose names
                                   agree (Gordon B. Dahl 24 / 17140) become one
+  merge_garbled_name_twins        a corrupted copy of a name ("Mich&le", "Jos\ufffd",
+                                  "Ã…smund", "Bourlè") merges into its clean twin and
+                                  the survivor takes the clean spelling; needs a shared
+                                  paper, URL/personal site or OpenAlex ID, else review
   route_page_papers_to_owner      #260 byline authors on a page that name its owner
                                   move to the owner ("Dora Costa" stub -> Dora L. Costa)
   deactivate_shared_pages         #262 pages tracked for unrelated people (Bundesbank,
@@ -883,6 +887,249 @@ def route_page_papers_to_owner() -> dict:
             "applied_owners": applied, "applied_twins": twins_applied}
 
 
+# ---------------------------------------------------------------- garbled names
+
+# Hosts where many people have pages: only the person's own part of the path
+# counts as their site (sites.google.com/view/<x>, github.com/<x>); on the
+# rest (registries, social media, file hosts) only the exact URL counts.
+_PATH_SITES = {"sites.google.com": 2, "github.com": 1}
+_PLATFORM_HOSTS = (
+    "google.com", "ssrn.com", "nber.org", "repec.org", "linkedin.com", "twitter.com", "x.com",
+    "researchgate.net", "orcid.org", "dropbox.com", "youtube.com", "facebook.com", "wikipedia.org",
+    "academia.edu", "scholar.archive.org", "sciencedirect.com", "cepr.org", "iza.org", "bsky.app",
+    "dropboxusercontent.com", "semanticscholar.org", "openalex.org",
+)
+
+
+def _url_key(url: str) -> str:
+    u = (url or "").strip().lower()
+    u = u.split("://", 1)[-1].split("#", 1)[0]
+    if u.startswith("www."):
+        u = u[4:]
+    return u.rstrip("/")
+
+
+def site_key(url: str) -> str | None:
+    """The part of a URL that belongs to one person, or None for platforms."""
+    u = _url_key(url).split("?", 1)[0]
+    host, _, path = u.partition("/")
+    host = host.split(":", 1)[0]
+    if host in _PATH_SITES:
+        parts = [p for p in path.split("/") if p]
+        need = _PATH_SITES[host]
+        return f"{host}/{'/'.join(parts[:need])}" if len(parts) >= need else None
+    if any(host == p or host.endswith("." + p) for p in _PLATFORM_HOSTS):
+        return None
+    return host or None
+
+
+def _garbled_candidates(rows: list[dict]) -> list[tuple[dict, dict, set[str]]]:
+    """(garbled record, clean record, repair kinds) for every name match."""
+    from backend.database.garbled_names import (
+        WILDCARD, _accent_tail_tokens, _known, _pattern, garbled_match, garbled_surname_key,
+        is_garbled, surname_key,
+    )
+    clean_by_key: dict[str, list[dict]] = collections.defaultdict(list)
+    garbled = []
+    for r in rows:
+        if is_garbled(r["first_name"], r["last_name"]):
+            garbled.append(r)
+            continue
+        clean_by_key[surname_key(r["first_name"], r["last_name"])].append(r)
+        if _accent_tail_tokens(r["first_name"]) or _accent_tail_tokens(r["last_name"]):
+            garbled.append(r)  # may have lost a letter: Bourlè / Bourlès
+    by_stem: dict[str, list[str]] = collections.defaultdict(list)
+    for key in clean_by_key:
+        by_stem[key[:-1]].append(key)
+    out = []
+    for g in garbled:
+        key = garbled_surname_key(g["first_name"], g["last_name"])
+        if WILDCARD in key:
+            if _known(key) < 3:
+                continue
+            pattern = _pattern(key)
+            keys = [k for k in clean_by_key if pattern.fullmatch(k)]
+        else:
+            keys = [key, *by_stem.get(key, [])]
+        for k in keys:
+            for c in clean_by_key.get(k, []):
+                if c["id"] == g["id"]:
+                    continue
+                kinds = garbled_match(g["first_name"], g["last_name"], c["first_name"], c["last_name"])
+                if kinds:
+                    out.append((g, c, kinds))
+    return out
+
+
+def _evidence(pairs: list[tuple[dict, dict, set[str]]]
+              ) -> tuple[dict[tuple[int, int], list[str]], set[tuple[int, int]]]:
+    """Independent evidence that two records are one person, per (garbled, clean)
+    id pair, and the pairs where the garbled record also has papers the clean
+    one lacks."""
+    ids = sorted({r["id"] for g, c, _ in pairs for r in (g, c)})
+    papers: dict[int, set[int]] = collections.defaultdict(set)
+    urls: dict[int, set[str]] = collections.defaultdict(set)
+    sites: dict[int, set[str]] = collections.defaultdict(set)
+    for chunk in _chunks(ids):
+        ph = ",".join(["%s"] * len(chunk))
+        for a in fetch_all(f"SELECT researcher_id, publication_id FROM authorship WHERE researcher_id IN ({ph})",
+                           tuple(chunk)):
+            papers[a["researcher_id"]].add(a["publication_id"])
+        for u in fetch_all(f"SELECT researcher_id, url FROM researcher_urls WHERE researcher_id IN ({ph})",
+                           tuple(chunk)):
+            urls[u["researcher_id"]].add(_url_key(u["url"]))
+            site = site_key(u["url"])
+            if site:
+                sites[u["researcher_id"]].add(site)
+    out, partial = {}, set()
+    for g, c, _ in pairs:
+        ev = []
+        shared = papers[g["id"]] & papers[c["id"]]
+        if shared:
+            ev.append(f"shared_papers={len(shared)}")
+        if papers[g["id"]] - papers[c["id"]]:
+            partial.add((g["id"], c["id"]))
+        if urls[g["id"]] & urls[c["id"]]:
+            ev.append("shared_url")
+        elif sites[g["id"]] & sites[c["id"]]:
+            ev.append("shared_site=" + sorted(sites[g["id"]] & sites[c["id"]])[0])
+        if g.get("openalex_author_id") and g["openalex_author_id"] == c.get("openalex_author_id"):
+            ev.append("same_openalex_id")
+        out[(g["id"], c["id"])] = ev
+    return out, partial
+
+
+def _initials_only(r: dict) -> bool:
+    """Given names are initials only ("M.", "J.-M."): one shared paper says less."""
+    from backend.database.garbled_names import mask
+    given = split_name(mask(r["first_name"]), mask(r["last_name"]))[0]
+    return bool(given) and all(len(t) == 1 for t in given)
+
+
+def merge_garbled_name_twins() -> dict:
+    """Records whose name is a corrupted copy of another record's name
+    ("Mich&le" / "Michèle", "Jos�" / "José", "Ã…smund" / "Åsmund",
+    "Bourlè" / "Bourlès") merge into one record that carries the clean
+    spelling, but only with independent evidence: a shared paper, a shared URL
+    or personal site, or the same OpenAlex author ID. A name match alone, a
+    corrupted record matching several clean ones, a given name that is only a
+    lost letter ("‰. Fize"), a lost letter in a given name (André/Andrés are
+    different names), and initials whose only evidence is some of their papers
+    ("M. M\"ller" on a paper that also has Gernot Müller is not Max Müller)
+    are listed for review."""
+    rows = fetch_all("SELECT id, first_name, last_name, openalex_author_id FROM researchers")
+    pairs = _garbled_candidates(rows)
+    # A record that is itself the corrupted side of a pair is not a clean twin.
+    garbled_ids = {g["id"] for g, _, _ in pairs}
+    pairs = [(g, c, k) for g, c, k in pairs if c["id"] not in garbled_ids]
+    evidence, partial = _evidence(pairs)
+    by_garbled: dict[int, list[tuple[dict, dict, set[str]]]] = collections.defaultdict(list)
+    for p in pairs:
+        by_garbled[p[0]["id"]].append(p)
+
+    review: dict[str, list[dict]] = collections.defaultdict(list)
+    accepted: dict[int, list[tuple[dict, set[str], list[str]]]] = collections.defaultdict(list)
+    for gid, options in sorted(by_garbled.items()):
+        backed = [(g, c, k) for g, c, k in options if evidence[(g["id"], c["id"])]]
+        entry = lambda g, c, k: {"garbled": {"id": g["id"], "name": _name(g)},  # noqa: E731
+                                 "clean": {"id": c["id"], "name": _name(c)},
+                                 "kinds": sorted(k), "evidence": evidence[(g["id"], c["id"])]}
+        if not backed:
+            review["no_evidence"].extend(entry(*o) for o in options)
+        elif len(backed) > 1:
+            review["several_clean_records"].extend(entry(*o) for o in backed)
+        else:
+            g, c, kinds = backed[0]
+            if "unknown_token" in kinds:
+                review["given_name_lost"].append(entry(g, c, kinds))
+            elif "dropped_letter" in kinds and _dropped_in_given(g, c):
+                review["given_name_dropped_letter"].append(entry(g, c, kinds))
+            elif (_initials_only(g) and (g["id"], c["id"]) in partial
+                  and all(e.startswith("shared_papers=") for e in evidence[(g["id"], c["id"])])):
+                review["initials_some_papers_shared"].append(entry(g, c, kinds))
+            else:
+                accepted[c["id"]].append((g, kinds, evidence[(g["id"], c["id"])]))
+
+    weights = _weights([i for cid, gs in accepted.items() for i in (cid, *(g["id"] for g, _, _ in gs))])
+    plan = []
+    for cid, gs in sorted(accepted.items()):
+        clean = weights.get(cid)
+        members = [weights[g["id"]] for g, _, _ in gs if g["id"] in weights]
+        if not clean or not members:
+            continue
+        ranked = sorted([clean, *members], key=canonical_order)
+        # Evidence per merged record: a garbled record's own pair, or for the
+        # clean record (when a garbled one survives) the survivor's pair.
+        info = {g["id"]: (sorted(k), ev) for g, k, ev in gs}
+        per_dup = {d["id"]: info.get(d["id"], info.get(ranked[0]["id"])) for d in ranked[1:]}
+        plan.append((ranked[0], ranked[1:], clean, per_dup))
+
+    for reason, items in review.items():
+        for item in items[:SAMPLES]:
+            log.info("  review (%s): %s %r ~ %s %r %s %s", reason, item["garbled"]["id"], item["garbled"]["name"],
+                     item["clean"]["id"], item["clean"]["name"], item["kinds"], item["evidence"])
+        REPORT[f"merge_garbled_name_twins_review_{reason}"].extend(items)
+    for keep, dups, clean, per_dup in plan[:SAMPLES]:
+        log.info("  keep %s %r as %r <- %s", keep["id"], _name(keep), _name(clean),
+                 "; ".join(f"{d['id']} {_name(d)!r} {per_dup[d['id']][0]} {per_dup[d['id']][1]}" for d in dups))
+
+    applied = 0
+    for keep, dups, clean, per_dup in plan:
+        REPORT["merge_garbled_name_twins"].append(
+            {"keep": keep["id"], "name": _name(clean),
+             "merge": [{"id": d["id"], "name": _name(d)} for d in dups],
+             "evidence": {str(i): ev for i, (_, ev) in per_dup.items()},
+             "kinds": {str(i): k for i, (k, _) in per_dup.items()}})
+        if not APPLY:
+            continue
+
+        def writes(cur, keep=keep, dups=dups, clean=clean):
+            for d in dups:
+                _merge_with_backup(cur, keep["id"], d["id"])
+            cur.execute("SELECT first_name, last_name FROM researchers WHERE id = %s", (keep["id"],))
+            row = cur.fetchone()
+            for col, value in _clean_spelling(row, clean).items():
+                if row[col] != value:
+                    _group().append(["set", "researchers", col, [[keep["id"], row[col], value]]])
+                    cur.execute(f"UPDATE researchers SET {col} = %s WHERE id = %s", (value, keep["id"]))
+        applied += _write(f"merge_garbled_name_twins {keep['id']}", writes)
+
+    dups = [d for _, ds, _, _ in plan for d in ds]
+    return {"name_pairs": len(pairs), "pairs_with_evidence": sum(1 for v in evidence.values() if v),
+            "clusters": len(plan), "records_merged": len(dups),
+            "survivors_renamed": sum(1 for k, _, c, _ in plan if _name(k) != _name(c)),
+            "tracked_records_merged": sum(1 for d in dups if d.get("n_urls")),
+            "authorships_moved": sum(int(d.get("n_pubs") or 0) for d in dups),
+            **{f"left_for_review_{k}": len(v) for k, v in sorted(review.items())},
+            "applied": applied}
+
+
+def _clean_spelling(after: dict, clean: dict) -> dict:
+    """The name the survivor ends with: the clean record's spelling, except a
+    given name the survivor (or the merge) spells out in full and that reads
+    cleanly once repaired ("Juan" + "Juan S&eacute;bastián" -> "Juan Sébastián",
+    "Renaud Bourlè" + "R. Bourlès" -> "Renaud Bourlès")."""
+    from backend.database.garbled_names import WILDCARD, mask
+    first = clean["first_name"]
+    repaired = mask(after["first_name"])
+    if WILDCARD not in repaired and repaired != first:
+        rg, rs = split_name(repaired, clean["last_name"])
+        cg, _ = split_name(first, clean["last_name"])
+        if (len(repaired.rstrip(".")) > len(first.rstrip(".")) and len(rg) >= len(cg)
+                and same_person(repaired, clean["last_name"], first, clean["last_name"])):
+            first = repaired
+    return {"first_name": first, "last_name": clean["last_name"]}
+
+
+def _dropped_in_given(g: dict, c: dict) -> bool:
+    """The lost letter is in a given name (André/Andrés), not the surname (Bourlè/Bourlès)."""
+    from backend.database.garbled_names import _accent_tail_tokens, mask
+    tails = _accent_tail_tokens(g["first_name"]) | _accent_tail_tokens(g["last_name"])
+    given_g = split_name(mask(g["first_name"]), mask(g["last_name"]))[0]
+    given_c = split_name(c["first_name"], c["last_name"])[0]
+    return any(t in tails and t not in given_c and any(u[:-1] == t for u in given_c) for t in given_g)
+
+
 # ---------------------------------------------------------------- #262
 
 def _shared_pages() -> dict[str, str]:
@@ -1067,6 +1314,7 @@ STEP_ORDER = [
     merge_openalex_twins,
     clear_conflicting_openalex_ids,
     merge_shared_url_twins,
+    merge_garbled_name_twins,
     route_page_papers_to_owner,
     deactivate_shared_pages,
     flag_unowned_pages,

@@ -64,6 +64,37 @@ EXTRACTION_CHANGED_MAX_WAIT_HOURS = 72
 # hundreds of changed pages behind.
 EXTRACTION_STALE_CHANGED_MAX = 20
 FEED_WINDOW_HOURS = 72
+# feed_fresh passes on a single event, so a trickle never tripped it (28 Nov-
+# 3 Dec 2026: 5-31 events a day instead of 60-170). feed_volume compares the
+# last FEED_VOLUME_RECENT_DAYS with the upper quartile of the daily counts over
+# the FEED_VOLUME_BASELINE_DAYS before them. A quartile over four weeks, not a
+# 7-day median: a week of trickle would become its own baseline (on 3 Dec the
+# 7-day median was 29 a day, against 19 a day in the last 48h), and one
+# earlier outage in the window would drag a median down. The quartile is
+# capped at FEED_VOLUME_MAX_MEDIAN_RATIO times the median of the days with at
+# least FEED_VOLUME_MIN_PER_DAY events (outage days would pull a plain median
+# down: on 3 Dec its cap let the trickle pass), so a burst of more than a week
+# cannot raise the bar, and FEED_VOLUME_MIN_PER_DAY alerts whatever
+# the baseline, so a trickle of over three weeks cannot become its own
+# baseline. Normal two-day averages from October to 27 Nov 2026 were at least 45.
+FEED_VOLUME_RECENT_DAYS = 2
+FEED_VOLUME_BASELINE_DAYS = 28
+FEED_VOLUME_MIN_SHARE = 0.25
+FEED_VOLUME_MAX_MEDIAN_RATIO = 2
+FEED_VOLUME_MIN_PER_DAY = 10
+# The homepage with no parameters shows status changes into top-5 and
+# top-field journals (by the event's venue, fe.event_venue). Its longest gap
+# from October to 29 Nov 2026 outside an outage was 42h.
+DEFAULT_VIEW_MAX_AGE_HOURS = 72
+# Hand copy of defaultFeedUrl() in app/src/lib/feed-params.ts with per_page=1;
+# app/src/__tests__/feed-params.test.ts pins the frontend to these parameters,
+# so change both together.
+DEFAULT_VIEW_QUERY = ("/api/publications?page=1&per_page=1&preset=top5_and_field"
+                      "&event_type=status_change&status=revise_and_resubmit,accepted,published")
+# backend.database.schema.SNAPSHOT_GUARD_TRIGGER (#244 replaced the unversioned
+# trigger, which #282's check looked for, so the check failed from 27 Nov 2026
+# while the guard was in place).
+SNAPSHOT_GUARD_TRIGGER = "trg_feed_events_snapshot_guard_v2"
 ENRICHMENT_MAX_AGE_HOURS = 48
 LLM_ACCOUNT_ERRORS_PER_HOUR = 3
 # API scrape protection (backend/api_protection.py), over the last 24 hours.
@@ -116,13 +147,20 @@ SELECT
   (SELECT COUNT(*) FROM feed_events WHERE recorded_at >= NOW() - INTERVAL {FEED_WINDOW_HOURS} HOUR),
   TIMESTAMPDIFF(HOUR, (SELECT MAX(enrichment_attempted_at) FROM papers), NOW()),
   (SELECT COUNT(*) FROM information_schema.TRIGGERS
-     WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME = 'trg_feed_events_snapshot_guard'),
+     WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME = '{SNAPSHOT_GUARD_TRIGGER}'),
   (SELECT COUNT(*) {_PENDING} AND hc.extracted_hash IS NULL),
   ({_OLDEST_CHANGED}),
   ({_STALE_CHANGED}),
   -- Last full fetch pass that finished (extract CLI rows check no URLs).
   TIMESTAMPDIFF(HOUR, (SELECT MAX(finished_at) FROM scrape_log
                        WHERE status = 'completed' AND urls_checked > 0), NOW());
+"""
+# Feed events per 24h bucket counted back from now (0 = the last 24 hours).
+FEED_VOLUME_SQL = f"""
+SELECT FLOOR(TIMESTAMPDIFF(MINUTE, recorded_at, NOW()) / 1440) AS days_ago, COUNT(*)
+FROM feed_events
+WHERE recorded_at >= NOW() - INTERVAL {FEED_VOLUME_RECENT_DAYS + FEED_VOLUME_BASELINE_DAYS} DAY
+GROUP BY days_ago;
 """
 
 
@@ -180,11 +218,42 @@ def tls_check(now: float | None = None) -> dict:
     return check("tls_certificate", days >= TLS_MIN_DAYS, f"{host} certificate expires in {days:.0f} days")
 
 
+def evaluate_default_view(newest: str | None, now: datetime | None = None) -> dict:
+    """Newest item of the homepage's default view (ISO event_date) vs its age limit."""
+    if not newest:
+        return check("homepage_default_view", False, "the homepage's default view has no items")
+    try:
+        when = datetime.fromisoformat(newest.replace("Z", "+00:00"))
+    except ValueError:
+        return check("homepage_default_view", False, f"unreadable event_date {newest!r}")
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    age = ((now or datetime.now(timezone.utc)) - when).total_seconds() / 3600
+    return check("homepage_default_view", age <= DEFAULT_VIEW_MAX_AGE_HOURS,
+                 "newest item in the homepage's default view (status changes into top-5 and "
+                 f"top-field journals) is {age:.0f}h old")
+
+
+def default_view_check() -> dict:
+    """The homepage with no parameters, through the frontend's /api proxy."""
+    url = f"{FRONTEND_URL}{DEFAULT_VIEW_QUERY}"
+    status, body = http_get(url)
+    if status != 200:
+        return check("homepage_default_view", False, f"{url} returned {status or 'no response'}")
+    try:
+        items = json.loads(body).get("items") or []
+        newest = items[0].get("event_date") if items else None
+    except (ValueError, AttributeError):
+        return check("homepage_default_view", False, f"{url} returned unreadable JSON")
+    return evaluate_default_view(newest)
+
+
 def external_checks() -> list[dict]:
     return [
         http_check("public_api", f"{API_URL}/api/ready"),
         http_check("frontend", f"{FRONTEND_URL}/"),
         proxy_check(),
+        default_view_check(),
         tls_check(),
     ]
 
@@ -225,7 +294,8 @@ def disk_check(path: str = "/") -> dict:
 
 def backup_check(backup_dir: Path = BACKUP_DIR, now: float | None = None) -> dict:
     now = now or time.time()
-    dumps = sorted(backup_dir.glob("econ_newsfeed_*.sql.gz"), key=lambda p: p.stat().st_mtime)
+    dumps = sorted((p for ext in ("gz", "zst") for p in backup_dir.glob(f"econ_newsfeed_*.sql.{ext}")),
+                   key=lambda p: p.stat().st_mtime)
     if not dumps:
         return check("backup", False, f"no backup files in {backup_dir}")
     newest = dumps[-1]
@@ -289,8 +359,55 @@ def evaluate_pipeline(stats: dict) -> list[dict]:
         # does not show triggers to, so the trigger is checked here as root.
         check("snapshot_guard_trigger", stats["snapshot_guard"] == 1,
               "feed_events snapshot-guard trigger "
-              + ("exists" if stats["snapshot_guard"] == 1 else "is missing (see PR #158)")),
+              + (f"{SNAPSHOT_GUARD_TRIGGER} exists" if stats["snapshot_guard"] == 1
+                 else f"{SNAPSHOT_GUARD_TRIGGER} is missing (see PR #158)")),
     ]
+
+
+def parse_feed_volume(output: str) -> dict[int, int]:
+    """Parse `days_ago<TAB>count` rows into {days_ago: count}."""
+    counts: dict[int, int] = {}
+    for line in output.strip().splitlines():
+        if not line.strip():
+            continue
+        days_ago, count = line.split("\t")
+        counts[int(days_ago)] = int(count)
+    return counts
+
+
+def _upper_quartile(values: list[int]) -> float:
+    ordered = sorted(values)
+    position = 0.75 * (len(ordered) - 1)
+    low = int(position)
+    high = min(low + 1, len(ordered) - 1)
+    return ordered[low] + (ordered[high] - ordered[low]) * (position - low)
+
+
+def _median(values: list[int]) -> float:
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+
+
+def evaluate_feed_volume(counts: dict[int, int]) -> dict:
+    """Events a day lately vs the weeks before (missing days are 0).
+
+    Usual = the upper quartile of the baseline days, at most
+    FEED_VOLUME_MAX_MEDIAN_RATIO times the median of those with at least
+    FEED_VOLUME_MIN_PER_DAY events. Alert below FEED_VOLUME_MIN_SHARE of
+    usual, or below FEED_VOLUME_MIN_PER_DAY.
+    """
+    recent = sum(counts.get(d, 0) for d in range(FEED_VOLUME_RECENT_DAYS)) / FEED_VOLUME_RECENT_DAYS
+    days = [counts.get(d, 0) for d in range(
+        FEED_VOLUME_RECENT_DAYS, FEED_VOLUME_RECENT_DAYS + FEED_VOLUME_BASELINE_DAYS)]
+    active = [d for d in days if d >= FEED_VOLUME_MIN_PER_DAY]
+    usual = min(_upper_quartile(days),
+                FEED_VOLUME_MAX_MEDIAN_RATIO * _median(active) if active else 0)
+    minimum = max(FEED_VOLUME_MIN_SHARE * usual, FEED_VOLUME_MIN_PER_DAY)
+    return check("feed_volume", recent >= minimum,
+                 f"{recent:.0f} feed events a day over the last {FEED_VOLUME_RECENT_DAYS * 24}h, "
+                 f"usual {usual:.0f} a day over the {FEED_VOLUME_BASELINE_DAYS} days before; "
+                 f"alert below {minimum:.0f}")
 
 
 def pipeline_checks() -> list[dict]:
@@ -302,7 +419,15 @@ def pipeline_checks() -> list[dict]:
         stats = parse_pipeline_row(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError, IndexError) as e:
         return [check("database_query", False, f"could not read pipeline state: {e}")]
-    return evaluate_pipeline(stats)
+    results = evaluate_pipeline(stats)
+    try:
+        result = run(["docker", "exec", "-i", DB_CONTAINER, "sh", "-c", mysql], stdin=FEED_VOLUME_SQL)
+        if result.returncode != 0:
+            raise ValueError("mysql exited with an error")
+        results.append(evaluate_feed_volume(parse_feed_volume(result.stdout)))
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        results.append(check("feed_volume", False, f"could not count feed events: {e}"))
+    return results
 
 
 def count_account_errors(log_text: str) -> int:
@@ -354,8 +479,13 @@ def evaluate_api_traffic(stats: dict) -> dict:
     top_text = ", ".join(f"{ip} x{n}" for ip, n in top) or "none"
     detail = (
         f"{stats['rate_limited']} rate-limited (top: {top_text}), {stats['blocked']} blocked, "
-        f"{stats['invalid_key']} wrong-internal-key warnings, {stats['requests']} API GETs in 24h"
+        f"{stats['invalid_key']} wrong-internal-key warnings"
     )
+    # gunicorn (Dockerfile.api) writes no access log unless --access-logfile
+    # is set, so production logs have no request lines and a count would
+    # always read "0 API GETs". Show it only when there are request lines.
+    if stats["requests"]:
+        detail += f", {stats['requests']} API GETs in 24h"
     paused = stats.get("email_login_paused", 0)
     if paused:
         detail += (f"; email sign-in paused {paused}x after too many wrong codes "
@@ -449,9 +579,18 @@ def plan_issue_action(failing: list[str], open_issue: dict | None,
 
     ask_claude  new failure: open the issue and ask Claude to fix it (no email)
     open        new failure and Claude cannot be asked: alert the owner now
+    reask       owner already alerted, and checks that passed before fail
+                now: ask Claude about them in the open issue (escalates like
+                a new issue)
+    alert_new   the same, when Claude cannot be asked: alert the owner now
     escalate    still failing a day after asking Claude: alert the owner
-    update      owner already alerted and the failing set changed
+    update      owner already alerted and checks only recovered: quiet note
     close       everything passes again
+
+    A new failure must never be only a quiet note on an issue that is open for
+    something else: from 28 Nov 2026 the API's pool exhaustion and a stopped
+    extraction worker were added that way to an issue open since 26 Nov for
+    snapshot_guard_trigger, and nobody was told for five days.
     """
     if not failing:
         return "close" if open_issue else "none"
@@ -461,7 +600,15 @@ def plan_issue_action(failing: list[str], open_issue: dict | None,
     if state.get("stage") == "claude":
         waited = hours_since(state.get("asked_at"), now)
         return "escalate" if waited >= ESCALATE_AFTER_HOURS else "none"
+    if new_failures(failing, state):
+        return "reask" if can_ask_claude else "alert_new"
     return "none" if set(state.get("failing", [])) == set(failing) else "update"
+
+
+def new_failures(failing: list[str], state: dict) -> list[str]:
+    """Failing checks the open issue did not list yet."""
+    known = set(state.get("failing", []))
+    return [name for name in failing if name not in known]
 
 
 def issue_title(failing: list[str]) -> str:
@@ -536,6 +683,7 @@ def report(paths: list[str], dry_run: bool) -> int:
     title = issue_title(failing)
     alerted_body = issue_body(results, now, run_url, "alerted")
     names = ", ".join(failing)
+    newly = ", ".join(new_failures(failing, read_state(open_issue.get("body", "")))) if open_issue else ""
 
     if action == "open":
         gh("issue", "create", "--title", title, "--label", ALERT_LABEL,
@@ -560,6 +708,25 @@ def report(paths: list[str], dry_run: bool) -> int:
             gh("issue", "comment", number, "--body",
                f"{mention(notify)}Still failing at {now:%Y-%m-%d %H:%M} UTC after Claude was "
                f"asked to fix it: the fix did not work or has not been merged. Failing: {names}")
+        elif action == "reask":
+            gh("issue", "edit", number, "--title", title, "--body",
+               issue_body(results, now, run_url, "claude", asked_at=now.isoformat()))
+            try:
+                gh("issue", "comment", number, "--body",
+                   f"{CLAUDE_REQUEST}\n\nNewly failing at {now:%Y-%m-%d %H:%M} UTC: {newly}",
+                   token=ask_token)
+            except RuntimeError as e:
+                print(f"could not ask Claude: {e}")
+                gh("issue", "edit", number, "--body", alerted_body)
+                gh("issue", "comment", number, "--body",
+                   f"{mention(notify)}New failing checks at {now:%Y-%m-%d %H:%M} UTC: {newly} "
+                   f"(Claude could not be asked: the MONITOR_GH_TOKEN secret was rejected). "
+                   f"Failing: {names}")
+        elif action == "alert_new":
+            gh("issue", "edit", number, "--title", title, "--body", alerted_body)
+            gh("issue", "comment", number, "--body",
+               f"{mention(notify)}New failing checks at {now:%Y-%m-%d %H:%M} UTC: {newly}. "
+               f"Failing: {names}")
         elif action == "update":
             gh("issue", "edit", number, "--title", title, "--body", alerted_body)
             gh("issue", "comment", number, "--body",

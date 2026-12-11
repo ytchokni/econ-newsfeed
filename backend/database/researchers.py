@@ -11,10 +11,11 @@ import unicodedata
 from contextlib import contextmanager
 
 from backend.database.connection import execute_query, fetch_one, fetch_all, get_connection
+from backend.database.garbled_names import repair_text
 from backend.database.identity import merge_researcher_into, same_person, strip_repeated_surname
 from backend.database.llm import log_llm_usage
 from backend.database.optouts import name_optout_query, url_not_opted_out_sql, url_optout_query
-from backend.database.extraction_queue import prioritise
+from backend.database.extraction_queue import mark_long_rereads, prioritise
 from backend.config import fix_encoding
 
 
@@ -333,13 +334,12 @@ def prefetch_disambiguation(first_name: str, last_name: str) -> None:
     answers = getattr(_prefetch_local, "answers", None)
     if answers is None or is_bad_researcher_name(first_name, last_name):
         return
-    first_name, _ = fix_encoding(first_name)
-    last_name, _ = fix_encoding(last_name)
+    first_name = repair_text(fix_encoding(first_name)[0])
+    last_name = repair_text(fix_encoding(last_name)[0])
     first_name = normalize_name_case(first_name)
     last_name = normalize_name_case(last_name)
-    if fetch_one("SELECT id FROM researchers WHERE first_name = %s AND last_name = %s",
-                 (first_name, last_name)):
-        return
+    if exact_name_match(fetch_one(_EXACT_NAME_SQL, (first_name, last_name)), first_name, last_name):
+        return  # tier 1 resolves it
     candidates = fetch_all("SELECT id, first_name, last_name FROM researchers WHERE last_name = %s",
                            (last_name,))
     if not candidates:
@@ -354,16 +354,84 @@ def prefetch_disambiguation(first_name: str, last_name: str) -> None:
         answers[key] = _ask_disambiguation(first_name, last_name, candidates)
 
 
-def _disambiguate_researcher(first_name: str, last_name: str, candidates: list[dict]) -> int | None:
+# One row however many records share the name, so nothing is ever left
+# unread on the connection; HAVING drops the all-NULL row when none match.
+_EXACT_NAME_SQL = """SELECT MIN(id) AS id, COUNT(*) AS n, GROUP_CONCAT(id ORDER BY id) AS ids
+                     FROM researchers WHERE first_name = %s AND last_name = %s
+                     HAVING COUNT(*) > 0"""
+_duplicate_names_logged: set[tuple[str, str]] = set()
+
+
+def exact_name_match(row: dict | None, first_name: str, last_name: str) -> int | None:
+    """The researcher id for an exact-name lookup (_EXACT_NAME_SQL): the oldest record.
+
+    Duplicate exact names are real (263 groups in production, Dec 2026: one
+    person split into two records, or two people). The oldest record is
+    used, as before by accident of row order, and each name is logged once
+    so scripts/repair_researcher_identity.py can merge the split ones.
+    Reading only the first row of a several-row result on an unbuffered
+    cursor lost a pooled connection each time (2 Dec 2026 outage).
+    """
+    if not row or row.get('id') is None:
+        return None
+    if int(row.get('n') or 1) > 1 and (first_name, last_name) not in _duplicate_names_logged:
+        _duplicate_names_logged.add((first_name, last_name))
+        logging.info("Several researchers named %s %s (ids %s); using id %s",
+                     first_name, last_name, row.get('ids'), row['id'])
+    return row['id']
+
+
+class DisambiguationNeeded(Exception):
+    """get_researcher_id() inside a save transaction needs a model answer
+    that was not prefetched. The caller rolls back, gives its connection back,
+    asks (answer_disambiguation) and saves again: a model call (up to 300 s)
+    never runs while a pooled connection and row locks are held."""
+
+    def __init__(self, first_name: str, last_name: str, candidates: list[dict]):
+        super().__init__(f"disambiguation needed for {first_name} {last_name}")
+        self.first_name = first_name
+        self.last_name = last_name
+        self.candidates = candidates
+
+
+@contextmanager
+def allow_disambiguation_in_transaction():
+    """Last resort for a page that keeps needing answers: ask inside the
+    transaction as before rather than loop."""
+    previous = getattr(_prefetch_local, "allow_in_transaction", False)
+    _prefetch_local.allow_in_transaction = True
+    try:
+        yield
+    finally:
+        _prefetch_local.allow_in_transaction = previous
+
+
+def answer_disambiguation(need: DisambiguationNeeded) -> None:
+    """Ask the model the question a save transaction stopped for, outside any
+    transaction, and cache the answer in the current disambiguation_prefetch()."""
+    answers = getattr(_prefetch_local, "answers", None)
+    if answers is None:
+        return
+    key = _disambiguation_key(need.first_name, need.last_name, need.candidates)
+    if key not in answers:
+        answers[key] = _ask_disambiguation(need.first_name, need.last_name, need.candidates)
+
+
+def _disambiguate_researcher(first_name: str, last_name: str, candidates: list[dict],
+                             in_transaction: bool = False) -> int | None:
     """Return the matching researcher id among same-last-name candidates, or None.
 
     Uses an answer prefetched before the save transaction when there is one.
+    Inside a prefetch context, a transaction that misses the cache raises
+    DisambiguationNeeded instead of calling the model with its connection held.
     """
     answers = getattr(_prefetch_local, "answers", None)
-    if answers:
+    if answers is not None:
         key = _disambiguation_key(first_name, last_name, candidates)
         if key in answers:
             return answers[key]
+        if in_transaction and not getattr(_prefetch_local, "allow_in_transaction", False):
+            raise DisambiguationNeeded(first_name, last_name, candidates)
     return _ask_disambiguation(first_name, last_name, candidates)
 
 
@@ -437,9 +505,11 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
         )
         return None
 
-    # Fix any mojibake in name/affiliation fields
-    first_name, _ = fix_encoding(first_name)
-    last_name, _ = fix_encoding(last_name)
+    # Fix any mojibake in name/affiliation fields; also HTML entities the
+    # model copied ("J&aacutecome") and UTF-8 read as Latin-1 ("Ã…smund")
+    # that ftfy leaves alone in short strings.
+    first_name = repair_text(fix_encoding(first_name)[0])
+    last_name = repair_text(fix_encoding(last_name)[0])
     if position:
         position, _ = fix_encoding(position)
     if affiliation:
@@ -477,13 +547,10 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
             return lid
         return execute_query(query, params)
 
-    # 1. Exact match
-    result = _fetch_one(
-        "SELECT id FROM researchers WHERE first_name = %s AND last_name = %s",
-        (first_name, last_name),
-    )
-    if result:
-        return result['id']
+    # 1. Exact match (several records can share a name: see exact_name_match)
+    exact = exact_name_match(_fetch_one(_EXACT_NAME_SQL, (first_name, last_name)), first_name, last_name)
+    if exact is not None:
+        return exact
 
     # Existing IDs can be contaminated by old surname-only backfills. Never
     # treat an ID as stronger evidence than a conflicting person's name.
@@ -535,7 +602,8 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
 
     # 3. Same-last-name candidates — let LLM decide if any is the same person
     if candidates:
-        match_id = _disambiguate_researcher(first_name, last_name, candidates)
+        match_id = _disambiguate_researcher(first_name, last_name, candidates,
+                                            in_transaction=conn is not None)
         if match_id is not None:
             logging.info(
                 f"LLM matched '{first_name} {last_name}' to existing researcher id={match_id}"
@@ -789,7 +857,8 @@ def get_at_risk_urls() -> list[dict]:
 
 
 def get_urls_needing_extraction(exclude_url_ids: tuple[int, ...] = (),
-                                limit: int | None = 200) -> list[dict]:
+                                limit: int | None = 200,
+                                max_long_rereads: int | None = None) -> list[dict]:
     """Active researcher URLs whose stored HTML changed since last extraction.
 
     A URL needs extraction when its content_hash differs from extracted_hash
@@ -799,6 +868,8 @@ def get_urls_needing_extraction(exclude_url_ids: tuple[int, ...] = (),
     Returns at most `limit` rows (all of them for None) in priority order, see
     backend.database.extraction_queue — the worker processes a batch and
     re-polls when it is done, so the order is recomputed every batch.
+    `max_long_rereads` caps the long-page re-reads that keep their place in
+    it (see prioritise).
     """
     # Only columns of idx_extraction_state (plus researcher_urls): reading any
     # other html_content column makes MySQL fetch every stored page (~60 s on
@@ -829,25 +900,29 @@ def get_urls_needing_extraction(exclude_url_ids: tuple[int, ...] = (),
     query += " ORDER BY ru.id"
     rows = fetch_all(query, exclude_url_ids) if exclude_url_ids else fetch_all(query)
     _attach_pending_since(rows)
-    return prioritise(rows, limit=limit)
+    mark_long_rereads(rows)
+    return prioritise(rows, limit=limit, max_long_rereads=max_long_rereads)
 
 
 def _attach_pending_since(rows: list[dict], chunk: int = 500) -> None:
-    """Add when each page's text last changed, by url_id lookups (~0.7 s for
-    12k pages on production; reading these columns in the queue query instead
-    scans every stored page). content_changed_at is NULL on rows last changed
-    before it existed; their last fetch time stands in."""
+    """Add when each page's text last changed, and whether its last
+    extraction read it whole (extracted_untruncated, for mark_long_rereads),
+    by url_id lookups (~0.7 s for 12k pages on production; reading these
+    columns in the queue query instead scans every stored page).
+    content_changed_at is NULL on rows last changed before it existed; their
+    last fetch time stands in."""
     by_id = {r['id']: r for r in rows}
     ids = list(by_id)
     for start in range(0, len(ids), chunk):
         part = ids[start:start + chunk]
         found = fetch_all(
-            "SELECT url_id, COALESCE(content_changed_at, timestamp) AS pending_since "
-            "FROM html_content WHERE url_id IN (" + ",".join(["%s"] * len(part)) + ")",
+            "SELECT url_id, COALESCE(content_changed_at, timestamp) AS pending_since, "
+            "extracted_untruncated FROM html_content WHERE url_id IN (" + ",".join(["%s"] * len(part)) + ")",
             tuple(part),
         )
         for f in found:
             by_id[f['url_id']]['pending_since'] = f['pending_since']
+            by_id[f['url_id']]['extracted_untruncated'] = f.get('extracted_untruncated')
 
 
 EXTRACTION_MAX_FAILURES = 3
@@ -855,7 +930,8 @@ EXTRACTION_COOLDOWN_SECONDS = 3600
 EXTRACTION_MAX_COOLDOWN_SECONDS = 7 * 24 * 3600
 
 
-def record_extraction_failure(url_id: int, content_hash: str | None) -> dict | None:
+def record_extraction_failure(url_id: int, content_hash: str | None,
+                              immediate: bool = False) -> dict | None:
     """Count a failed extraction of one page version, persisted across restarts.
 
     The count is per content hash: a new page version starts again at one.
@@ -865,18 +941,26 @@ def record_extraction_failure(url_id: int, content_hash: str | None) -> dict | N
     page that always fails costs a few calls a week instead of one per poll.
     mark_extracted clears the state.
 
+    immediate: the attempt ran out of time (LLM timeouts, the page budget).
+    Each such attempt holds an extraction loop for up to
+    EXTRACTION_PAGE_BUDGET_SECONDS, so the page cools down at once instead of
+    after EXTRACTION_MAX_FAILURES attempts (2 Dec 2026: two pages whose calls
+    kept timing out held both loops for hours).
+
     MySQL applies SET clauses left to right: the count is updated first, and
     extraction_retry_at deliberately reads the new count.
     """
+    floor = EXTRACTION_MAX_FAILURES if immediate else 1
     execute_query(
         """UPDATE html_content
-           SET extraction_failures = IF(extraction_failed_hash <=> %s, extraction_failures + 1, 1),
+           SET extraction_failures = GREATEST(
+                   IF(extraction_failed_hash <=> %s, extraction_failures + 1, 1), %s),
                extraction_failed_hash = %s,
                extraction_retry_at = IF(extraction_failures >= %s,
                    NOW() + INTERVAL LEAST(%s * POW(2, extraction_failures - %s), %s) SECOND,
                    NULL)
            WHERE url_id = %s""",
-        (content_hash, content_hash, EXTRACTION_MAX_FAILURES, EXTRACTION_COOLDOWN_SECONDS,
+        (content_hash, floor, content_hash, EXTRACTION_MAX_FAILURES, EXTRACTION_COOLDOWN_SECONDS,
          EXTRACTION_MAX_FAILURES, EXTRACTION_MAX_COOLDOWN_SECONDS, url_id),
     )
     return fetch_one(

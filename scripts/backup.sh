@@ -3,7 +3,8 @@ set -euo pipefail
 umask 077  # dumps hold the whole database
 
 # Daily MySQL backup for econ-newsfeed
-# Cron: 0 3 * * * /opt/econ-newsfeed/scripts/backup.sh >> /backups/backup.log 2>&1
+# Cron: 0 3 * * * KEEP_BACKUPS=1 /opt/econ-newsfeed/scripts/backup.sh >> /backups/backup.log 2>&1
+# (production keeps only the newest dump; the default of 3 is for manual runs)
 #
 # The log MUST live somewhere the ubuntu user can write (/backups, not
 # /var/log) — a failing redirect kills the cron job before this script
@@ -18,7 +19,14 @@ umask 077  # dumps hold the whole database
 # written, timeouts so a hung dump can't hold the lock, and a free-space check
 # that skips the dump (with an ERROR in the log) rather than fill the disk.
 #
-# Requires: MYSQL_ROOT_PASSWORD set in environment or sourced from .env
+# Compression: zstd (.sql.zst) since 2026-12, replacing gzip (.sql.gz). See
+# ZSTD_LEVEL below for the benchmark. zstd checksums every frame, so a full
+# decompress both tests integrity and finds the trailer. Restore with
+# `zstd -dc FILE | mysql ...`; older .sql.gz dumps still restore with gunzip.
+# The first verified .zst dump retires the last .gz through normal retention.
+#
+# Requires: MYSQL_ROOT_PASSWORD set in environment or sourced from .env, and
+# zstd on the host (`apt install zstd`; preinstalled on Ubuntu 26.04).
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" >/dev/null && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
@@ -26,7 +34,11 @@ BACKUP_DIR="${BACKUP_DIR:-/backups}"
 KEEP_BACKUPS="${KEEP_BACKUPS:-3}"             # newest verified dumps kept locally
 MIN_FREE_MB="${MIN_FREE_MB:-2048}"            # headroom left for MySQL after the dump
 FALLBACK_DUMP_MB="${FALLBACK_DUMP_MB:-3072}"  # size estimate when no previous dump exists
-DUMP_TIMEOUT_MIN="${DUMP_TIMEOUT_MIN:-120}"   # the dump normally takes ~3 minutes
+DUMP_TIMEOUT_MIN="${DUMP_TIMEOUT_MIN:-120}"   # the dump normally takes ~10 minutes
+# Benchmark on the 2026-12-02 dump (10.3 GB raw; gzip -6 made 5.40 GB in ~7 min):
+# zstd -12 --long=27 made 3.65 GB with 10 min of one core and 340 MB of RAM.
+# Level 15 saves ~2% more for 3x the CPU; 19 and xz take well over an hour.
+ZSTD_LEVEL="${ZSTD_LEVEL:-12}"
 
 PARTIAL_FILE=""
 DUMP_START=""
@@ -56,9 +68,15 @@ trap 'exit 1' INT TERM HUP
 if ! [[ "$KEEP_BACKUPS" =~ ^[1-9][0-9]{0,2}$ ]] \
     || ! [[ "$MIN_FREE_MB" =~ ^(0|[1-9][0-9]{0,6})$ ]] \
     || ! [[ "$FALLBACK_DUMP_MB" =~ ^[1-9][0-9]{0,6}$ ]] \
-    || ! [[ "$DUMP_TIMEOUT_MIN" =~ ^[1-9][0-9]{0,4}$ ]]; then
-    echo "ERROR: KEEP_BACKUPS (1-999), MIN_FREE_MB, FALLBACK_DUMP_MB and DUMP_TIMEOUT_MIN" \
-         "must be plain whole numbers (no leading zeros)" >&2
+    || ! [[ "$DUMP_TIMEOUT_MIN" =~ ^[1-9][0-9]{0,4}$ ]] \
+    || ! [[ "$ZSTD_LEVEL" =~ ^([1-9]|1[0-9])$ ]]; then
+    echo "ERROR: KEEP_BACKUPS (1-999), MIN_FREE_MB, FALLBACK_DUMP_MB, DUMP_TIMEOUT_MIN and" \
+         "ZSTD_LEVEL (1-19) must be plain whole numbers (no leading zeros)" >&2
+    exit 1
+fi
+
+if ! command -v zstd >/dev/null; then
+    echo "ERROR: zstd not installed (apt install zstd) — backup skipped" >&2
     exit 1
 fi
 
@@ -86,19 +104,22 @@ fi
 # Leftovers from a run killed outright (OOM, reboot), which the trap never got
 # to clean up. This comes before the first log line: on a 100% full disk that
 # write fails and `set -e` would stop the run every night.
-find -H "$BACKUP_DIR" -maxdepth 1 -type f -name 'econ_newsfeed_*.sql.gz.partial' -print -delete \
+find -H "$BACKUP_DIR" -maxdepth 1 -type f -name 'econ_newsfeed_*.sql.*.partial' -print -delete \
     | sed 's/^/Removed stale partial: /'
 
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) Starting backup" || true
 
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-BACKUP_FILE="$BACKUP_DIR/econ_newsfeed_${TIMESTAMP}.sql.gz"
+BACKUP_FILE="$BACKUP_DIR/econ_newsfeed_${TIMESTAMP}.sql.zst"
 
-# Verified dumps, newest first. Only names this script creates count, so a
-# hand-made file can't take a retention slot or skew the size estimate.
+# Verified dumps, newest first, in either format (.gz from before the switch to
+# zstd). Only names this script creates count, so a hand-made file can't take a
+# retention slot or skew the size estimate. The timestamp leads the name, so
+# sorting by name orders the two formats together.
 list_backups() {
     find -H "$BACKUP_DIR" -maxdepth 1 -type f \
-        -name 'econ_newsfeed_[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9].sql.gz' \
+        -regextype posix-extended \
+        -regex '.*/econ_newsfeed_[0-9]{8}_[0-9]{6}\.sql\.(gz|zst)' \
         -printf '%f\n' | LC_ALL=C sort -r
 }
 
@@ -111,7 +132,11 @@ fi
 
 # Size the next dump from the largest kept one (not the newest, which could be
 # unusually small) and refuse to start unless MySQL keeps MIN_FREE_MB free.
-LARGEST_BYTES=$(list_backups | while read -r f; do stat -c %s "$BACKUP_DIR/$f"; done | sort -n | tail -1)
+# Only zstd dumps count once one exists; until then the larger gzip dump gives a
+# safe overestimate.
+SIZE_FROM=$(list_backups | grep '\.zst$' || list_backups)
+LARGEST_BYTES=$(printf '%s\n' "$SIZE_FROM" | while read -r f; do
+    if [ -n "$f" ]; then stat -c %s "$BACKUP_DIR/$f"; fi; done | sort -n | tail -1)
 if [ -n "$LARGEST_BYTES" ]; then
     EST_MB=$(( LARGEST_BYTES * 12 / 10 / 1048576 + 1 ))
 else
@@ -129,7 +154,8 @@ if [ "$AVAIL_MB" -lt $(( EST_MB + MIN_FREE_MB )) ]; then
 fi
 
 # Dump to a .partial file and only promote it after verifying the
-# '-- Dump completed' trailer. A mysqldump that dies mid-stream (e.g. the
+# '-- Dump completed' trailer (decompressing all of it, which also checks every
+# zstd frame checksum). A mysqldump that dies mid-stream (e.g. the
 # db container under memory pressure on the html blob tables) still leaves
 # a gzip-valid file — without this check a truncated dump silently becomes
 # the "latest backup" (happened on 2026-06-01: the dump lacked researchers
@@ -140,15 +166,19 @@ fi
 # backstop for a stuck CLI, run in the foreground so Ctrl-C still reaches it.
 # `head -c` caps the file at the space the check above allowed, so a dump that
 # grew past the estimate aborts (SIGPIPE) instead of eating MySQL's headroom.
+# zstd runs on one core at low priority so MySQL and the API keep the other;
+# --long=27 (128 MB window, the decoder's default limit) catches page text repeated
+# across html_content rows without needing a flag to restore.
 PARTIAL_FILE="$BACKUP_FILE.partial"
 DUMP_START=$SECONDS
 MYSQL_PWD="$MYSQL_ROOT_PASSWORD" timeout --foreground -k 1m "$(( DUMP_TIMEOUT_MIN + 5 ))m" \
     docker exec -e MYSQL_PWD "$DB_CONTAINER" \
     timeout -k 1m "${DUMP_TIMEOUT_MIN}m" mysqldump -u root --single-transaction --quick econ_newsfeed \
-    | gzip | head -c "$(( (AVAIL_MB - MIN_FREE_MB) * 1048576 ))" > "$PARTIAL_FILE"
+    | nice -n 10 zstd -q -T1 --long=27 "-$ZSTD_LEVEL" \
+    | head -c "$(( (AVAIL_MB - MIN_FREE_MB) * 1048576 ))" > "$PARTIAL_FILE"
 
-if ! gunzip -c "$PARTIAL_FILE" | tail -1 | grep -q '^-- Dump completed'; then
-    echo "ERROR: dump truncated (no '-- Dump completed' trailer) — backup discarded" >&2
+if ! zstd -q -dc "$PARTIAL_FILE" | tail -1 | grep -q '^-- Dump completed'; then
+    echo "ERROR: dump truncated or corrupt (no '-- Dump completed' trailer) — backup discarded" >&2
     exit 1
 fi
 mv "$PARTIAL_FILE" "$BACKUP_FILE"

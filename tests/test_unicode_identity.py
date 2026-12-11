@@ -273,7 +273,7 @@ def test_snapshot_caller_owned_connection_does_not_commit_or_close():
     from backend.database.snapshots import append_paper_snapshot
     conn, cursor = MagicMock(), MagicMock()
     conn.cursor.return_value.__enter__.return_value = cursor
-    cursor.fetchone.side_effect = [{'status': 'working_paper'}, None]
+    cursor.fetchone.side_effect = [{'status': 'working_paper'}, None, {'seen': 1}]
     with patch('backend.database.snapshots.get_connection') as connect:
         result = append_paper_snapshot(1, 'published', 'Journal', None, None, '2026', conn=conn)
     assert result.status_changed

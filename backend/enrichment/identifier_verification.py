@@ -10,9 +10,11 @@ Each candidate's work is fetched by ID (50 per filter request, charged to the
 shared daily OpenAlex budget) and classified:
 
 - verified: the work's title and an author match the paper.
-- cleared: clear evidence the work is another one: no shared author surname,
-  a book whose title is not the paper's (a variant of the paper's title goes
-  to review when the book shares an author surname or lists no authors), or a
+- cleared: clear evidence the work is another one: no shared author surname
+  (unless the titles differ only by typos/spelling, or the paper is a thesis's
+  main title), a book whose title is not the paper's (a variant of the paper's
+  title, up to two respelled/inflected words, goes to review when the book
+  shares an author surname or lists no authors), or a
   title that exactly matches a different paper in the database. The DOI, OpenAlex ID, OpenAlex coauthors
   and topics, an abstract copied from the work, and the matching
   paper_links.doi are removed; the paper becomes eligible for enrichment again.
@@ -43,6 +45,9 @@ logger = logging.getLogger(__name__)
 CUTOFF = '2026-10-16'
 BATCH_SIZE = 50
 _SELECT = 'id,doi,title,display_name,type,authorships,abstract_inverted_index,publication_year'
+# Clears whose rules changed after they were applied (title variants, #306 and
+# later); belongs_to_other_paper is left alone, its owners may since be merged.
+RECLASSIFY_REASONS = ('book_mismatch', 'no_author_overlap')
 _BOOK_TYPES = {'book', 'edited-book', 'monograph', 'reference-book', 'book-set', 'book-series'}
 
 
@@ -89,44 +94,176 @@ def _romanisation_ambiguous(authors: list[dict], work_names: list[str]) -> bool:
 
 
 _FUNCTION_WORDS = {'and', 'for', 'of', 'the', 'in', 'on', 'a', 'an', 'to', 'with'}
+# British/American spellings, applied to both words: decentralised/decentralized,
+# organisation/organization, analyse/analyze, labour/labor, modelling/modeling.
+_SPELLING = [
+    (re.compile(r'isation(s?)$'), r'ization\1'),
+    (re.compile(r'is(e|ed|es|ing|er|ers)$'), r'iz\1'),
+    (re.compile(r'ys(e|ed|es|ing)$'), r'yz\1'),
+    (re.compile(r'our(s?)$'), r'or\1'),
+    (re.compile(r'll(ed|ing|er|ers)$'), r'l\1'),
+]
+
+
+def _spelling_key(word: str) -> str:
+    if len(word) < 6:
+        return word
+    for pattern, repl in _SPELLING:
+        word = pattern.sub(repl, word)
+    return word
+
+
+def _same_spelling(x: str, y: str) -> bool:
+    """The same word up to accents or British/American spelling."""
+    return _fold(x) == _fold(y) or _spelling_key(_fold(x)) == _spelling_key(_fold(y))
+
+
+def _garbled_variant(x: str, y: str) -> bool:
+    """Same word with accented letters garbled (mojibake): forât/forêt.
+    Every differing position holds a non-ASCII letter on both sides."""
+    if len(x) != len(y) or len(x) < 4:
+        return False
+    diffs = [(c, d) for c, d in zip(x, y) if c != d]
+    return bool(diffs) and all(not c.isascii() and not d.isascii() for c, d in diffs)
+
+
+_INFLECTIONS = ('s', 'es', 'ed', 'ing')
+
+
+def _inflected(x: str, y: str) -> bool:
+    """One word is the other plus an inflection suffix (rule/rules,
+    market/markets), -ies/-y (policies/policy) or -is/-es (crisis/crises)."""
+    short, long_ = sorted((x, y), key=len)
+    if long_.endswith('ies') and short == long_[:-3] + 'y':
+        return True
+    if len(x) == len(y) >= 5 and {x[-2:], y[-2:]} == {'is', 'es'} and x[:-2] == y[:-2]:
+        return True  # crisis/crises, analysis/analyses
+    return len(short) >= 3 and any(long_ == short + suffix for suffix in _INFLECTIONS)
+
+
+def _one_letter_dropped(x: str, y: str) -> bool:
+    """One word is the other with one letter left out (Developmen). A swapped
+    letter is not accepted: Content/Context, Health/Wealth are real words."""
+    if abs(len(x) - len(y)) != 1:
+        return False
+    short, long_ = sorted((x, y), key=len)
+    i = next((k for k, (c, d) in enumerate(zip(short, long_)) if c != d), len(short))
+    return short[i:] == long_[i + 1:]
+
+
+def _word_variant(x: str, y: str) -> bool:
+    """One word replaced by an inflection, spelling variant or typo of itself
+    (rule/rules, labor/labour, decentralized/decentralised, forât/forêt,
+    Developmen). A typo is one dropped letter in words of 6+ letters that keep
+    their first four letters, so Health/Wealth, Micro/Macroeconomic,
+    Content/Context, Trade/Track and Risk/Rise stay different words."""
+    if _same_spelling(x, y) or _garbled_variant(x, y) or _inflected(x, y):
+        return True
+    return min(len(x), len(y)) >= 6 and x[:4] == y[:4] and _one_letter_dropped(x, y)
+
+
+_MAX_WORD_CHANGES = 2
 
 
 def _main_titles_variant(a: str, b: str) -> bool:
-    """Two main titles that differ only in function words, or in one word
-    replaced by an inflection or spelling variant (rule/rules, labor/labour)."""
+    """Two titles that differ only in function words, respellings
+    (labor/labour, -ized/-ised, accents) and at most two inflections or typos
+    (rule/rules, Developmen, forât/forêt, Industrialisierun g). At least one
+    content word must stay the same up to spelling."""
     from difflib import SequenceMatcher
     wa, wb = a.split(), b.split()
-    content_replacements = 0
+    changes = 0
+    shared_content = False
     for op, i1, i2, j1, j2 in SequenceMatcher(None, wa, wb, autojunk=False).get_opcodes():
+        x, y = wa[i1:i2], wb[j1:j2]
         if op == 'equal':
+            shared_content = shared_content or any(w not in _FUNCTION_WORDS for w in x)
             continue
-        changed = wa[i1:i2] + wb[j1:j2]
-        if all(w in _FUNCTION_WORDS for w in changed):
+        if all(w in _FUNCTION_WORDS for w in x + y):
             continue
-        if op == 'replace' and i2 - i1 == 1 and j2 - j1 == 1:
-            x, y = wa[i1], wb[j1]
-            need = max(3, min(len(x), len(y)) - 2)
-            if len(x) >= need and len(y) >= need and x[:need] == y[:need]:
-                content_replacements += 1
-                continue
-        return False
-    return content_replacements <= 1
+        if op != 'replace':
+            return False  # a content word added or dropped
+        if ''.join(x) == ''.join(y):
+            changes += 1  # a word split in two
+            continue
+        x = [w for w in x if w not in _FUNCTION_WORDS]
+        y = [w for w in y if w not in _FUNCTION_WORDS]
+        if len(x) != len(y) or not all(_word_variant(p, q) for p, q in zip(x, y)):
+            return False
+        for p, q in zip(x, y):
+            if _same_spelling(p, q):
+                shared_content = True  # labor/labour, accents: the same word
+            else:
+                changes += 1  # an inflection or typo
+    return shared_content and changes <= _MAX_WORD_CHANGES
 
 
-def _book_title_variant(title: str | None, book_title: str | None) -> bool:
+def _clean_title(title: str | None) -> str:
+    return normalize_title((title or '').replace('&', ' and '))
+
+
+def _main_title(title: str | None) -> str:
+    """The title before a subtitle (':' or a spaced dash)."""
+    return _clean_title(re.split(r':|\s[-\u2013\u2014]\s', title or '', maxsplit=1)[0])
+
+
+def _book_title_variant(title: str | None, book_title: str | None, allow_one_word: bool = False) -> bool:
     """The paper names the book itself: equal heads before ':'/',' or one a prefix,
-    or main titles (before ':') that differ only in function words or one
-    inflected/respelled word."""
-    clean = lambda t: normalize_title((t or '').replace('&', ' and '))
-    head = lambda t: clean(re.split(r'[:,]', t or '', maxsplit=1)[0])
+    or main titles (before ':' or a dash) that differ only in function words or
+    inflected/respelled words. With allow_one_word (the book shares an author
+    surname), a one-word title equal to the book's main title counts too."""
+    head = lambda t: _clean_title(re.split(r'[:,]', t or '', maxsplit=1)[0])
     a, b = head(title), head(book_title)
     if len(a.split()) >= 2 and len(b.split()) >= 2 and (a.startswith(b) or b.startswith(a)):
         return True
-    main = lambda t: clean((t or '').split(':', 1)[0])
-    a, b = main(title), main(book_title)
+    a, b = _main_title(title), _main_title(book_title)
+    if allow_one_word and a and a == b and has_title_identity(a):
+        return True
     if len(a.split()) < 2 or len(b.split()) < 2:
         return False
     return a.startswith(b) or b.startswith(a) or _main_titles_variant(a, b)
+
+
+def _title_variant(title: str | None, work_title: str | None) -> bool:
+    """Whole titles that differ only by typos, spelling or inflection."""
+    a, b = _clean_title(title), _clean_title(work_title)
+    return len(a.split()) >= 2 and len(b.split()) >= 2 and _main_titles_variant(a, b)
+
+
+# Words that make thesis-like titles look alike without naming a topic: with no
+# shared author, "Essays in Labor Economics" is someone else's thesis.
+_GENERIC_TITLE_WORDS = {
+    'essays', 'essay', 'two', 'three', 'four', 'five', 'topics', 'studies', 'dissertation',
+    'thesis', 'chapters', 'evidence', 'from',
+}
+_FIELD_WORDS = {
+    'economics', 'economic', 'economy', 'labor', 'labour', 'development', 'public', 'finance',
+    'financial', 'macroeconomics', 'microeconomics', 'macroeconomic', 'microeconomic', 'applied',
+    'empirical', 'theoretical', 'international', 'trade', 'monetary', 'political', 'health',
+    'environmental', 'urban', 'industrial', 'organization', 'organisation', 'behavioral',
+    'behavioural', 'experimental', 'econometrics', 'policy', 'policies', 'markets', 'market',
+    'history', 'growth', 'theory',
+}
+
+
+_THESIS_WORDS = {'essay', 'essays', 'thesis', 'dissertation'}
+
+
+def _specific_title(title: str | None) -> bool:
+    """A title that a typo-level or main-title match without a shared author can
+    rest on: not thesis-like ("Essays on Firm Dynamics" is a common thesis title)
+    and with at least two words that are neither function, generic nor field words."""
+    words = _clean_title(title).split()
+    if _THESIS_WORDS & set(words):
+        return False
+    words = [w for w in words
+             if w not in _FUNCTION_WORDS and w not in _GENERIC_TITLE_WORDS and w not in _FIELD_WORDS]
+    return len(words) >= 2
+
+
+def _is_dissertation_main_title(title: str | None, work_title: str | None) -> bool:
+    """The paper's whole title is the thesis's main title ("AI at work")."""
+    return _clean_title(title) == _main_title(work_title)
 
 
 def _surname_overlap(authors: list[dict], work_names: list[str]) -> bool:
@@ -213,7 +350,8 @@ def classify(paper: dict, work: dict | None, authors: list[dict],
             if _book_title_variant(paper.get('title'), work_title):
                 return Verdict('review', 'book_has_no_authors')
             return Verdict('cleared', 'book_mismatch', clear_abstract=abstract_from_work)
-        if _surname_overlap(authors, work_names) and _book_title_variant(paper.get('title'), work_title):
+        if _surname_overlap(authors, work_names) and \
+                _book_title_variant(paper.get('title'), work_title, allow_one_word=True):
             # The author's own book or volume with a subtitle/volume number.
             return Verdict('review', 'book_title_variant')
         return Verdict('cleared', 'book_mismatch', clear_abstract=abstract_from_work)
@@ -230,6 +368,15 @@ def classify(paper: dict, work: dict | None, authors: list[dict],
         if title_ok:
             # Same title, no shared surname: a namesake work or a name we cannot match.
             return Verdict('review', 'title_match_no_author_overlap')
+        specific = _specific_title(paper.get('title'))
+        if specific and _title_variant(paper.get('title'), work_title):
+            # A typo or respelling of the title (Developmen/Development): a
+            # corporate or unmatched author name, not another work.
+            return Verdict('review', 'title_variant_no_author_overlap')
+        if specific and (work.get('type') or '') == 'dissertation' and \
+                _is_dissertation_main_title(paper.get('title'), work_title):
+            # The paper is the thesis's main title ("AI at work: how AI reshapes ...").
+            return Verdict('review', 'dissertation_title_no_author_overlap')
         if _romanisation_ambiguous(authors, work_names):
             return Verdict('review', 'possible_name_variant')
         return Verdict('cleared', 'no_author_overlap', clear_abstract=abstract_from_work)
@@ -390,6 +537,7 @@ def _fetch_single(session, oid: str):
     try:
         resp = session.get(f'{openalex.OPENALEX_BASE_URL}/works/{oid}',
                            params={'select': _SELECT}, timeout=10)
+        openalex.account_singleton_cost(resp)
         if resp.status_code == 404:
             return None
         resp.raise_for_status()
@@ -516,18 +664,33 @@ def get_undo_candidates(paper_ids: list[int] | None = None, reason: str | None =
     )
 
 
-def undo_clear(paper_id: int, openalex_id: str) -> str:
+def get_cleared_for_reclassification(reasons: tuple[str, ...] = RECLASSIFY_REASONS) -> list[dict]:
+    """Cleared, not restored checks with these reasons, shaped like plan_batch's papers
+    (openalex_id is the cleared ID, which the paper itself no longer carries)."""
+    return fetch_all(
+        f"""SELECT p.id, p.title, p.doi, c.openalex_id, p.abstract, c.reason AS cleared_reason
+            FROM openalex_identifier_checks c JOIN papers p ON p.id = c.paper_id
+            WHERE c.verdict = 'cleared' AND c.restored_at IS NULL AND c.backup IS NOT NULL
+              AND c.reason IN ({','.join(['%s'] * len(reasons))})
+            ORDER BY p.id""",
+        tuple(reasons),
+    )
+
+
+def undo_clear(paper_id: int, openalex_id: str, reason: str = 'undone') -> str:
     """Restore a clear from its backup. Returns 'restored' or why it was skipped.
 
-    Only while the paper is still unenriched; the check becomes review/undone so
-    later runs skip it and it stays on the review list.
+    Only while the paper is still unenriched; the check becomes review/`reason`
+    so later runs skip it and it stays on the review list. A dead-ID
+    replacement (dead_id_replaced) is undone while the paper still holds the
+    replacement: see _undo_replacement.
     """
     import json
     with get_connection() as conn:
         cursor = conn.cursor(dictionary=True)
         try:
             cursor.execute(
-                """SELECT backup FROM openalex_identifier_checks
+                """SELECT backup, reason FROM openalex_identifier_checks
                    WHERE paper_id = %s AND openalex_id = %s AND verdict = 'cleared'
                      AND restored_at IS NULL FOR UPDATE""", (paper_id, openalex_id))
             check = cursor.fetchone()
@@ -539,10 +702,12 @@ def undo_clear(paper_id: int, openalex_id: str) -> str:
             if not row:
                 conn.rollback()
                 return 'paper_gone'
+            backup = json.loads(check['backup']) if isinstance(check['backup'], (str, bytes)) else check['backup']
+            if check.get('reason') == DEAD_ID_REASON:
+                return _undo_replacement(conn, cursor, paper_id, openalex_id, row, backup, reason)
             if row['openalex_id']:
                 conn.rollback()
                 return 're_enriched'
-            backup = json.loads(check['backup']) if isinstance(check['backup'], (str, bytes)) else check['backup']
             cursor.execute(
                 """UPDATE papers SET openalex_id = %s, doi = COALESCE(doi, %s),
                        abstract = COALESCE(abstract, %s), enrichment_attempted_at = %s
@@ -567,9 +732,9 @@ def undo_clear(paper_id: int, openalex_id: str) -> str:
                 cursor.execute('UPDATE paper_links SET doi = %s WHERE id = %s AND paper_id = %s AND doi IS NULL',
                                (link['doi'], link['id'], paper_id))
             cursor.execute(
-                """UPDATE openalex_identifier_checks SET verdict = 'review', reason = 'undone',
+                """UPDATE openalex_identifier_checks SET verdict = 'review', reason = %s,
                        restored_at = UTC_TIMESTAMP() WHERE paper_id = %s AND openalex_id = %s""",
-                (paper_id, openalex_id))
+                (reason, paper_id, openalex_id))
             conn.commit()
             return 'restored'
         except Exception:
@@ -577,3 +742,191 @@ def undo_clear(paper_id: int, openalex_id: str) -> str:
             raise
         finally:
             cursor.close()
+
+
+def _undo_replacement(conn, cursor, paper_id, old_id, row, backup, reason) -> str:
+    """Put the dead ID back: the paper's ID, DOI, year, OpenAlex coauthors and
+    topics as they were, and drop the replacement's verified check row. Only
+    while the paper still holds the replacement (otherwise 're_enriched')."""
+    new_id = backup.get('replaced_by')
+    if not new_id or row['openalex_id'] != new_id:
+        conn.rollback()
+        return 're_enriched'
+    cursor.execute('UPDATE papers SET openalex_id = %s, doi = %s, year = %s WHERE id = %s',
+                   (old_id, backup.get('doi'), backup.get('year'), paper_id))
+    cursor.execute('DELETE FROM openalex_coauthors WHERE paper_id = %s', (paper_id,))
+    if backup.get('coauthors'):
+        cursor.executemany(
+            'INSERT IGNORE INTO openalex_coauthors (paper_id, display_name, openalex_author_id) VALUES (%s, %s, %s)',
+            [(paper_id, c['display_name'], c.get('openalex_author_id')) for c in backup['coauthors']],
+        )
+    cursor.execute('DELETE FROM paper_topics WHERE paper_id = %s', (paper_id,))
+    if backup.get('topics'):
+        cursor.executemany(
+            """INSERT IGNORE INTO paper_topics (paper_id, openalex_topic_id, topic_name, subfield_name,
+                   field_name, domain_name, score) VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+            [(paper_id, t['openalex_topic_id'], t['topic_name'], t.get('subfield_name'),
+              t.get('field_name'), t.get('domain_name'), t.get('score')) for t in backup['topics']],
+        )
+    cursor.execute("""DELETE FROM openalex_identifier_checks
+                      WHERE paper_id = %s AND openalex_id = %s AND reason = %s""",
+                   (paper_id, new_id, REPLACED_ID_REASON))
+    cursor.execute(
+        """UPDATE openalex_identifier_checks SET verdict = 'review', reason = %s,
+               restored_at = UTC_TIMESTAMP() WHERE paper_id = %s AND openalex_id = %s""",
+        (reason, paper_id, old_id))
+    conn.commit()
+    return 'restored'
+
+
+# --- dead identifiers -----------------------------------------------------------
+# OpenAlex merges and deletes works; the old ID then answers 404 on /works/{id}
+# (not just missing from the filter index, which lags for new works). Such a
+# paper is re-resolved once by its DOI, then by title search, and the ID is
+# replaced only on a verified match: exact title and an author's full name.
+
+DEAD_ID_REASON = 'dead_id_replaced'          # check row of the old, dead ID
+REPLACED_ID_REASON = 'replaced_dead_id'      # check row of the new ID
+
+
+def get_missing_work_papers(limit: int) -> list[dict]:
+    """Papers that still hold an ID the re-check could not fetch (review/work_not_found)."""
+    return fetch_all(
+        """SELECT p.id, p.title, p.doi, p.openalex_id, p.abstract
+           FROM openalex_identifier_checks c
+           JOIN papers p ON p.id = c.paper_id AND p.openalex_id = c.openalex_id
+           WHERE c.verdict = 'review' AND c.reason = 'work_not_found'
+           ORDER BY p.id
+           LIMIT %s""",
+        (limit,),
+    )
+
+
+def _author_names(authors: list[dict]) -> list[str]:
+    names = [f"{a.get('first_name') or ''} {a.get('last_name') or ''}".strip() for a in authors]
+    return [n for n in names if len(n.split()) >= 2]
+
+
+def reresolve_dead_id(paper: dict, authors: list[dict], allow_search: bool = True) -> dict | None:
+    """The paper's current OpenAlex work (openalex._parse_work form), or None.
+
+    First the paper's own DOI (a free singleton lookup), then one title search
+    (one request from the daily budget). Only a work that passes
+    openalex.work_matches_paper for one of the paper's authors, and is not the
+    dead ID itself, counts.
+    """
+    title = paper.get('title')
+    names = _author_names(authors)
+    if not names or not has_title_identity(title):
+        return None
+    old = (paper.get('openalex_id') or '').upper()
+    doi = normalize_doi(paper.get('doi'))
+    if doi:
+        found = openalex.lookup_by_doi(doi)
+        if found and (found.get('openalex_id') or '').upper() not in ('', old) and \
+                any(openalex.work_matches_paper(found, title, name) for name in names):
+            return found
+    if allow_search:
+        found = openalex.search_work(title, names)
+        if found and (found.get('openalex_id') or '').upper() not in ('', old):
+            return found
+    return None
+
+
+def resolve_missing_work(paper: dict, authors: list[dict], allow_search: bool = True) -> tuple[str, dict | None]:
+    """For a paper whose stored work was not found:
+
+    ('exists', compact work) when OpenAlex now returns it after all (index lag),
+    ('replacement', parsed work) on a verified match under a new ID,
+    ('search_needed', None) when the DOI gave nothing and allow_search is
+    False (a dry run: the budgeted search is left to --apply),
+    ('missing', None) when it is gone and nothing verified replaces it,
+    ('error', None) on a transient failure (retry later).
+    """
+    work = _fetch_single(openalex._get_session(), paper['openalex_id'])
+    if work is False:
+        return 'error', None
+    if work:
+        return 'exists', compact_work(work)
+    found = reresolve_dead_id(paper, authors, allow_search)
+    if found:
+        return 'replacement', found
+    if not allow_search and _author_names(authors) and has_title_identity(paper.get('title')):
+        return 'search_needed', None
+    return 'missing', None
+
+
+def replace_dead_id(paper: dict, found: dict) -> bool:
+    """Swap a dead OpenAlex ID for its verified replacement, in one transaction.
+
+    The paper takes the new work's ID, DOI (kept if the work has none; a
+    supplement DOI is dropped), OpenAlex coauthors and topics; its abstract is
+    kept. Two check rows record it: the old ID as cleared/dead_id_replaced
+    (with the replaced data as backup, which undo_clear restores) and the new
+    ID as verified/replaced_dead_id (naming the old ID). Skips (False) when
+    the paper's ID changed since it was read.
+    """
+    from backend.config import fix_encoding
+
+    old_id, new_id = paper['openalex_id'], found['openalex_id']
+    new_doi = normalize_doi(found.get('doi'))
+    with get_connection() as conn:
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute('SELECT openalex_id, doi, year FROM papers WHERE id = %s FOR UPDATE', (paper['id'],))
+            row = cursor.fetchone()
+            if not row or row['openalex_id'] != old_id:
+                conn.rollback()
+                return False
+            cursor.execute('SELECT display_name, openalex_author_id FROM openalex_coauthors '
+                           'WHERE paper_id = %s ORDER BY id FOR UPDATE', (paper['id'],))
+            old_coauthors = cursor.fetchall()
+            cursor.execute('SELECT openalex_topic_id, topic_name, subfield_name, field_name, domain_name, score '
+                           'FROM paper_topics WHERE paper_id = %s ORDER BY id FOR UPDATE', (paper['id'],))
+            old_topics = cursor.fetchall()
+            doi = new_doi or normalize_doi(row['doi'])
+            cursor.execute('UPDATE papers SET openalex_id = %s, doi = %s, year = COALESCE(year, %s) WHERE id = %s',
+                           (new_id, doi, found.get('year'), paper['id']))
+            cursor.execute('DELETE FROM openalex_coauthors WHERE paper_id = %s', (paper['id'],))
+            coauthors = found.get('coauthors') or []
+            if coauthors:
+                cursor.executemany(
+                    'INSERT IGNORE INTO openalex_coauthors (paper_id, display_name, openalex_author_id) '
+                    'VALUES (%s, %s, %s)',
+                    [(paper['id'], fix_encoding(c['display_name'])[0], c.get('openalex_author_id'))
+                     for c in coauthors],
+                )
+            cursor.execute('DELETE FROM paper_topics WHERE paper_id = %s', (paper['id'],))
+            topics = found.get('topics') or []
+            if topics:
+                cursor.executemany(
+                    """INSERT IGNORE INTO paper_topics (paper_id, openalex_topic_id, topic_name, subfield_name,
+                           field_name, domain_name, score) VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                    [(paper['id'], t['openalex_topic_id'], t['topic_name'], t.get('subfield_name'),
+                      t.get('field_name'), t.get('domain_name'), t.get('score')) for t in topics],
+                )
+            backup = {'doi': row['doi'], 'year': row.get('year'), 'coauthors': old_coauthors,
+                      'topics': old_topics, 'replaced_by': new_id}
+            upsert = """INSERT INTO openalex_identifier_checks
+                           (paper_id, openalex_id, doi, verdict, reason, work_title, matched_paper_id,
+                            cleared_abstract, backup, restored_at, checked_at)
+                       VALUES (%s, %s, %s, %s, %s, %s, NULL, FALSE, %s, NULL, UTC_TIMESTAMP())
+                       ON DUPLICATE KEY UPDATE doi = VALUES(doi), verdict = VALUES(verdict),
+                           reason = VALUES(reason), work_title = VALUES(work_title),
+                           matched_paper_id = NULL, cleared_abstract = FALSE, backup = VALUES(backup),
+                           restored_at = NULL, checked_at = VALUES(checked_at)"""
+            cursor.execute(upsert, (paper['id'], old_id, None, 'cleared', DEAD_ID_REASON, None, _json(backup)))
+            cursor.execute(upsert, (paper['id'], new_id, new_doi, 'verified', REPLACED_ID_REASON,
+                                    (found.get('title') or '')[:1000] or None,
+                                    _json({'replaced_openalex_id': old_id})))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cursor.close()
+    try:
+        openalex._backfill_researcher_openalex_ids(paper['id'], coauthors)
+    except Exception:
+        logger.warning('Could not backfill author IDs for paper %s', paper['id'], exc_info=True)
+    return True

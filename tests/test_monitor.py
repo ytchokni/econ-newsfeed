@@ -68,6 +68,114 @@ class TestEvaluatePipeline:
         assert _failing(monitor.evaluate_pipeline({**HEALTHY, **override})) == [expected]
 
 
+class TestSnapshotGuardName:
+    def test_monitor_checks_the_trigger_the_schema_installs(self):
+        """#282 looked for the pre-#244 name, so the check failed from 27 Nov
+        2026 while the guard was in place."""
+        from backend.database.schema import SNAPSHOT_GUARD_TRIGGER
+        assert monitor.SNAPSHOT_GUARD_TRIGGER == SNAPSHOT_GUARD_TRIGGER
+        assert f"TRIGGER_NAME = '{SNAPSHOT_GUARD_TRIGGER}'" in monitor.PIPELINE_SQL
+
+
+def _volume(recent, baseline):
+    """{days_ago: count}: `recent` per day for the window, `baseline` per day before."""
+    counts = {d: recent for d in range(monitor.FEED_VOLUME_RECENT_DAYS)}
+    counts.update({d: baseline for d in range(
+        monitor.FEED_VOLUME_RECENT_DAYS,
+        monitor.FEED_VOLUME_RECENT_DAYS + monitor.FEED_VOLUME_BASELINE_DAYS)})
+    return counts
+
+
+class TestFeedVolume:
+    def test_parse_rows(self):
+        assert monitor.parse_feed_volume("0\t31\n1\t7\n5\t120\n") == {0: 31, 1: 7, 5: 120}
+
+    def test_normal_volume_passes(self):
+        assert monitor.evaluate_feed_volume(_volume(90, 100))["ok"]
+
+    def test_trickle_fails(self):
+        result = monitor.evaluate_feed_volume(_volume(10, 100))
+        assert not result["ok"]
+        assert "10 feed events a day" in result["detail"] and "usual 100" in result["detail"]
+
+    def test_3_dec_2026_trickle_fails_despite_earlier_outages(self):
+        """The 7-day median (29) would have passed; this does not."""
+        result = monitor.evaluate_feed_volume(dict(enumerate(_PROD_DAILY_NEWEST_FIRST)))
+        assert not result["ok"]
+
+    def test_replay_of_production_counts(self):
+        """Every day with 30 days of history: normal days pass, and the
+        trickle of 29 Nov-3 Dec 2026 (days 0-4 back from 3 Dec) fails."""
+        failing = []
+        for start in range(len(_PROD_DAILY_NEWEST_FIRST) - 29):
+            window = _PROD_DAILY_NEWEST_FIRST[start:start + 30]
+            if not monitor.evaluate_feed_volume(dict(enumerate(window)))["ok"]:
+                failing.append(start)
+        assert failing == [0, 1, 2, 3, 4]
+
+    def test_quiet_weekend_dip_passes(self):
+        """45 a day after a usual ~120 (22-23 Nov 2026) is not an outage."""
+        assert monitor.evaluate_feed_volume(_volume(45, 120))["ok"]
+
+    def test_missing_days_count_as_zero(self):
+        counts = {d: 100 for d in range(2, 30)}
+        assert not monitor.evaluate_feed_volume(counts)["ok"]
+
+    def test_long_trickle_cannot_become_its_own_baseline(self):
+        """8 a day for over three weeks: the usual is 8, the floor still alerts."""
+        assert not monitor.evaluate_feed_volume(_volume(8, 8))["ok"]
+        assert monitor.evaluate_feed_volume(_volume(monitor.FEED_VOLUME_MIN_PER_DAY, 8))["ok"]
+
+    def test_long_burst_cannot_raise_the_bar(self):
+        """8 days at 350 and 20 at 100: the quartile is 350, the median cap 200."""
+        counts = _volume(60, 100)
+        counts.update({d: 350 for d in range(2, 10)})
+        assert monitor.evaluate_feed_volume(counts)["ok"]
+        counts.update({0: 40, 1: 40})
+        assert not monitor.evaluate_feed_volume(counts)["ok"]
+
+
+# feed_events per day by recorded_at on production, 3 Dec 2026 back to 20 Oct.
+_PROD_DAILY_NEWEST_FIRST = [
+    31, 7, 0, 5, 7, 14, 131, 66, 169, 29, 69, 21, 121, 113, 123, 228, 342, 180, 10, 2,
+    2, 7, 1, 1, 0, 1, 0, 56, 170, 85, 142, 59, 73, 49, 113, 85, 114, 87, 20, 81,
+    63, 114, 99, 92, 81,
+]
+
+
+class TestDefaultView:
+    NOW = datetime(2026, 12, 3, 14, 0, tzinfo=timezone.utc)
+
+    def test_recent_item_passes(self):
+        assert monitor.evaluate_default_view("2026-12-02T10:00:00Z", now=self.NOW)["ok"]
+
+    def test_stale_item_fails(self):
+        """3 Dec 2026: the homepage's newest item was from 29 Nov."""
+        result = monitor.evaluate_default_view("2026-11-29T01:28:43Z", now=self.NOW)
+        assert not result["ok"] and "109h old" in result["detail"]
+
+    @pytest.mark.parametrize("value", [None, "", "not a date"])
+    def test_missing_or_unreadable_date_fails(self, value):
+        assert not monitor.evaluate_default_view(value, now=self.NOW)["ok"]
+
+    def test_check_reads_the_default_view_through_the_frontend(self, monkeypatch):
+        seen = []
+
+        def fake_get(url, attempts=3, pause=10.0):
+            seen.append(url)
+            return 200, json.dumps({"items": [{"event_date": "2026-11-29T01:28:43Z"}]}).encode()
+
+        monkeypatch.setattr(monitor, "http_get", fake_get)
+        result = monitor.default_view_check()
+        assert result["name"] == "homepage_default_view" and not result["ok"]
+        assert seen == [monitor.FRONTEND_URL + monitor.DEFAULT_VIEW_QUERY]
+        assert "preset=top5_and_field" in seen[0] and "event_type=status_change" in seen[0]
+
+    def test_http_failure_fails(self, monkeypatch):
+        monkeypatch.setattr(monitor, "http_get", lambda url, **kw: (None, b""))
+        assert not monitor.default_view_check()["ok"]
+
+
 class TestParsePipelineRow:
     def test_parses_integers_and_nulls(self):
         row = monitor.parse_pipeline_row("3\t0\t14658\t17\t29\tNULL\t1\t11594\tNULL\t0\t26\n")
@@ -121,6 +229,16 @@ class TestApiTraffic:
         assert result["ok"]
         assert "203.0.113.9 x2" in result["detail"]
 
+    def test_request_count_shown_only_when_the_log_has_request_lines(self):
+        assert "2 API GETs in 24h" in monitor.evaluate_api_traffic(
+            monitor.summarize_api_traffic(self.LINES))["detail"]
+        # Production: gunicorn writes no access log, so there are no request
+        # lines and "0 API GETs" read like an outage (11 Dec 2026).
+        no_access_log = [line for line in self.LINES if '"GET /api/' not in line]
+        detail = monitor.evaluate_api_traffic(monitor.summarize_api_traffic(no_access_log))["detail"]
+        assert "API GETs" not in detail
+        assert detail.endswith("1 wrong-internal-key warnings")
+
     def test_429_flood_fails(self):
         lines = ["rate_limited ip=203.0.113.9 tier=visitor"] * monitor.API_RATE_LIMITED_PER_DAY
         assert not monitor.evaluate_api_traffic(monitor.summarize_api_traffic(lines))["ok"]
@@ -157,8 +275,8 @@ class TestApiTraffic:
 class TestBackupCheck:
     NOW = 1_800_000_000.0
 
-    def _dump(self, tmp_path, age_hours, size=monitor.BACKUP_MIN_BYTES):
-        path = tmp_path / "econ_newsfeed_20261116_030001.sql.gz"
+    def _dump(self, tmp_path, age_hours, size=monitor.BACKUP_MIN_BYTES, ext="gz"):
+        path = tmp_path / f"econ_newsfeed_20261116_030001.sql.{ext}"
         with open(path, "wb") as f:
             f.truncate(size)  # sparse: no real disk use
         mtime = self.NOW - age_hours * 3600
@@ -167,6 +285,11 @@ class TestBackupCheck:
 
     def test_recent_full_size_backup_passes(self, tmp_path):
         self._dump(tmp_path, age_hours=10)
+        assert monitor.backup_check(tmp_path, now=self.NOW)["ok"]
+
+    def test_zstd_backup_counts(self, tmp_path):
+        self._dump(tmp_path, age_hours=40)
+        self._dump(tmp_path, age_hours=10, ext="zst")
         assert monitor.backup_check(tmp_path, now=self.NOW)["ok"]
 
     def test_missing_backup_fails(self, tmp_path):
@@ -256,8 +379,27 @@ class TestAlertIssue:
     def test_same_failures_do_not_notify_again_once_alerted(self):
         assert self._plan(["backup", "disk_space"], self._issue("disk_space", "backup")) == "none"
 
-    def test_changed_failures_update_an_alerted_issue(self):
-        assert self._plan(["backup", "llm_provider"], self._issue("backup")) == "update"
+    def test_recovered_checks_update_an_alerted_issue_quietly(self):
+        assert self._plan(["backup"], self._issue("backup", "llm_provider")) == "update"
+
+    def test_new_failure_on_an_alerted_issue_asks_claude_again(self):
+        """28 Nov - 2 Dec 2026: extraction_throughput and the API's pool
+        exhaustion only got a quiet note on an issue open for another check."""
+        issue = self._issue("snapshot_guard_trigger")
+        failing = ["snapshot_guard_trigger", "extraction_throughput", "api_ready"]
+        assert self._plan(failing, issue) == "reask"
+        assert monitor.new_failures(failing, monitor.read_state(issue["body"])) == [
+            "extraction_throughput", "api_ready"]
+
+    def test_new_failure_on_an_alerted_issue_alerts_the_owner_without_claude(self):
+        issue = self._issue("snapshot_guard_trigger")
+        assert self._plan(["snapshot_guard_trigger", "extraction_throughput"], issue,
+                          can_ask=False) == "alert_new"
+
+    def test_reasked_issue_escalates_the_next_day(self):
+        issue = self._issue("snapshot_guard_trigger", "extraction_throughput",
+                            stage="claude", asked_hours_ago=24)
+        assert self._plan(["snapshot_guard_trigger", "extraction_throughput"], issue) == "escalate"
 
     def test_recovery_closes_the_issue(self):
         assert self._plan([], self._issue("backup")) == "close"
@@ -349,6 +491,23 @@ class TestReportFlow:
         assert comment[1] is None, "a mention posted with the owner's own token sends no email"
         assert self._body(comment).startswith("@octocat ")
         assert "@claude" not in self._body(comment), "would start another Claude run"
+
+    def test_new_failure_on_an_open_issue_asks_claude_as_the_user(self, tmp_path, monkeypatch):
+        state = {"failing": ["snapshot_guard_trigger"], "stage": "alerted", "asked_at": None}
+        issue = {"number": 7, "body": f"<!-- monitor-state: {json.dumps(state)} -->"}
+        edit, comment = self._run(tmp_path, monkeypatch, failing=True, open_issue=issue)
+        state = monitor.read_state(self._body(edit))
+        assert state["stage"] == "claude" and state["asked_at"]
+        assert comment[0] == ("issue", "comment") and comment[1] == "pat"
+        assert self._body(comment).startswith(monitor.CLAUDE_REQUEST)
+        assert "Newly failing" in self._body(comment) and "backup" in self._body(comment)
+
+    def test_new_failure_without_a_token_alerts_the_owner(self, tmp_path, monkeypatch):
+        state = {"failing": ["snapshot_guard_trigger"], "stage": "alerted", "asked_at": None}
+        issue = {"number": 7, "body": f"<!-- monitor-state: {json.dumps(state)} -->"}
+        edit, comment = self._run(tmp_path, monkeypatch, failing=True, open_issue=issue, ask_token="")
+        assert comment[1] is None and self._body(comment).startswith("@octocat New failing checks")
+        assert "backup" in self._body(comment)
 
     def test_recovery_closes_with_a_single_call(self, tmp_path, monkeypatch):
         issue = {"number": 7, "body": '<!-- monitor-state: {"failing": ["backup"], "stage": "alerted"} -->'}

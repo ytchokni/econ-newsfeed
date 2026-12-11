@@ -7,6 +7,14 @@
   posts, policy briefs, working-paper series), "published" events for items
   dated more than FEED_PUBLISHED_MAX_AGE_YEARS (default 1) before the event,
   and other forward transitions for items more than ten years old (#264).
+- Opt-in (--unobserved-since DATE): status_change events recorded since DATE
+  whose old status no earlier snapshot of the paper recorded. The pipeline
+  applies this only on the first full read of a page earlier extractions saw
+  cut off (#283, deployed 27 Nov 2026), where a legacy row stored as a working
+  paper whose page said "forthcoming" all along was announced as newly
+  accepted. Stored events do not record their extraction path, and on other
+  paths such events are often real (diffs snapshot only changed entries), so
+  review the dry-run list and delete with --event-ids.
 
 The rules are the ones the pipeline applies when emitting events
 (backend.publication_rules), so a re-run after --apply finds nothing.
@@ -19,6 +27,8 @@ the same transaction as the delete. --undo RUN restores a run.
     poetry run python scripts/cleanup_spurious_feed_events.py
     poetry run python scripts/cleanup_spurious_feed_events.py --apply
     poetry run python scripts/cleanup_spurious_feed_events.py --before 2026-11-28 --published-max-age 2
+    poetry run python scripts/cleanup_spurious_feed_events.py --unobserved-since 2026-11-27 --reason "never observed"
+    poetry run python scripts/cleanup_spurious_feed_events.py --event-ids 16462,16463 --apply
     poetry run python scripts/cleanup_spurious_feed_events.py --list-runs
     poetry run python scripts/cleanup_spurious_feed_events.py --undo 20261128T101500Z
 """
@@ -50,9 +60,12 @@ NEW_PAPER_SQL = """
 # Events recorded before event_metadata_captured existed have no stored venue;
 # the paper's current venue is the best evidence for them.
 STATUS_CHANGE_SQL = """
-    SELECT fe.id, fe.event_type, fe.created_at, fe.old_status, fe.new_status,
+    SELECT fe.id, fe.event_type, fe.created_at, fe.recorded_at, fe.old_status, fe.new_status,
            CASE WHEN fe.event_metadata_captured THEN fe.event_venue ELSE p.venue END AS venue,
-           p.year, LEFT(p.title, 80) AS title
+           p.year, LEFT(p.title, 80) AS title,
+           EXISTS (SELECT 1 FROM paper_snapshots ps
+                   WHERE ps.paper_id = fe.paper_id AND ps.status = fe.old_status
+                     AND ps.scraped_at <= COALESCE(fe.recorded_at, UTC_TIMESTAMP())) AS old_status_observed
     FROM feed_events fe
     JOIN papers p ON p.id = fe.paper_id
     WHERE fe.event_type = 'status_change'
@@ -268,8 +281,13 @@ def list_runs(conn) -> list[tuple]:
         cursor.close()
 
 
-def spurious_reason(row: dict, published_max_age_years: int | None = None) -> str | None:
-    """Why an existing event would not be emitted today, or None to keep it."""
+def spurious_reason(row: dict, published_max_age_years: int | None = None,
+                    unobserved_since: datetime | None = None) -> str | None:
+    """Why an existing event would not be emitted today, or None to keep it.
+
+    unobserved_since opts in to the "old status never observed" rule for
+    status_change events recorded on or after it (see the module docstring).
+    """
     if row["event_type"] == "new_paper":
         # The emitter skips seeds before this check; the stored is_seed flag
         # carries that over. A paper first saved by this event was discovered
@@ -287,15 +305,26 @@ def spurious_reason(row: dict, published_max_age_years: int | None = None) -> st
         return status_change_suppression_reason(
             row["new_status"], row["venue"], row["year"], row["created_at"].year,
             published_max_age_years,
+            old_status_observed=not _unobserved_applies(row, unobserved_since),
         )
     return None
 
 
-def find_spurious(rows: list[dict], published_max_age_years: int | None = None) -> list[tuple[dict, str]]:
+def _unobserved_applies(row: dict, unobserved_since: datetime | None) -> bool:
+    if unobserved_since is None or row.get("old_status_observed", True):
+        return False
+    recorded = row.get("recorded_at") or row["created_at"]
+    return recorded >= unobserved_since
+
+
+def find_spurious(rows: list[dict], published_max_age_years: int | None = None,
+                  reason_filter: str | None = None,
+                  unobserved_since: datetime | None = None) -> list[tuple[dict, str]]:
+    """Spurious events with their reason; reason_filter keeps reasons containing it."""
     found = []
     for row in rows:
-        reason = spurious_reason(row, published_max_age_years)
-        if reason:
+        reason = spurious_reason(row, published_max_age_years, unobserved_since)
+        if reason and (not reason_filter or reason_filter.lower() in reason.lower()):
             found.append((row, reason))
     return found
 
@@ -319,6 +348,15 @@ def main(argv=None) -> int:
     parser.add_argument("--before", help="only events recorded before this date (YYYY-MM-DD); default: all")
     parser.add_argument("--published-max-age", type=int, default=None,
                         help="years a 'published' item may predate its event (default: FEED_PUBLISHED_MAX_AGE_YEARS or 1)")
+    parser.add_argument("--reason", metavar="TEXT",
+                        help="only events whose reason contains TEXT (e.g. 'never observed')")
+    parser.add_argument("--unobserved-since", metavar="YYYY-MM-DD",
+                        help="also flag status_change events recorded since this date whose old "
+                             "status no earlier snapshot recorded (opt-in; review before deleting)")
+    parser.add_argument("--event-ids", metavar="ID,ID",
+                        help="only these feed event ids (e.g. a reviewed subset of a dry run). Without "
+                             "--unobserved-since, the unobserved-status rule is on for these ids "
+                             "whatever their date")
     args = parser.parse_args(argv)
 
     from backend.database import fetch_all, get_connection
@@ -342,7 +380,15 @@ def main(argv=None) -> int:
     if args.before:
         cutoff_sql, params = " AND COALESCE(fe.recorded_at, fe.created_at) < %s", (args.before,)
     rows = fetch_all(NEW_PAPER_SQL + cutoff_sql, params) + fetch_all(STATUS_CHANGE_SQL + cutoff_sql, params)
-    spurious = find_spurious(rows, args.published_max_age)
+    if args.event_ids:
+        wanted = {int(x) for x in args.event_ids.split(",") if x.strip()}
+        rows = [r for r in rows if r["id"] in wanted]
+    unobserved_since = (datetime.strptime(args.unobserved_since, "%Y-%m-%d")
+                        if args.unobserved_since else None)
+    if args.event_ids and unobserved_since is None:
+        # A reviewed id list from an --unobserved-since dry run: keep that rule on.
+        unobserved_since = datetime(1970, 1, 1)
+    spurious = find_spurious(rows, args.published_max_age, args.reason, unobserved_since)
 
     by_reason: dict[str, list[dict]] = {}
     for row, reason in spurious:

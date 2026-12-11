@@ -442,7 +442,7 @@ def match_and_save_paper_links(url_id, publications):
             # Also try matching DOI directly against papers.doi
             if not paper_id:
                 paper_row = fetch_one(
-                    "SELECT id FROM papers WHERE doi = %s", (link_doi,)
+                    "SELECT id FROM papers WHERE doi = %s ORDER BY id LIMIT 1", (link_doi,)
                 )
                 if paper_row:
                     paper_id = paper_row['id']

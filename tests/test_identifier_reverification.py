@@ -178,6 +178,227 @@ class TestReviewFixes:
         assert classify(paper, w, [{"first_name": "Wei", "last_name": "Chou"}]).reason == "possible_name_variant"
 
 
+def _book(title, authors, wid="W20"):
+    return work(wid, title, authors, type_="book")
+
+
+class TestTitleVariants:
+    """Spelling variants and typos of the same work go to review (false clears
+    found by hand in production batches 1 and 2); content swaps stay cleared."""
+
+    FAGUET = [{"first_name": "Jean-Paul", "last_name": "Faguet"}]
+    DOE = [{"first_name": "Jane", "last_name": "Doe"}]
+
+    def test_127606_ized_ised_is_review(self):
+        book = _book("Decentralised Governance: Crafting Effective Democracies Around the World",
+                     ["Jean-Paul Faguet", "Pal, Sarmistha"], "W4220701339")
+        paper = {"id": 127606, "title": "Decentralized Governance: Crafting Effective Democracies Around the World"}
+        assert classify(paper, book, self.FAGUET).reason == "book_title_variant"
+
+    @pytest.mark.parametrize("ours, theirs", [
+        ("Decentralized Governance", "Decentralised Governance"),
+        ("The Organization of Industry", "The Organisation of Industry"),
+        ("Analyzing Inequality", "Analysing Inequality"),
+        ("Behavior and Institutions", "Behaviour and Institutions"),
+        ("Modeling Growth", "Modelling Growth"),
+        ("Labor Market Policy", "Labour Markets Policy"),  # two changes in one title
+        ("Globalization and Labor Markets", "Globalisation and Labour Market"),
+        ("Labor Markets and Policies in Europe", "Labour Market and Policy in Europe"),
+        ("Labor Markets", "Labour Market"),
+    ])
+    def test_spelling_and_inflection_variants_are_review(self, ours, theirs):
+        verdict = classify({"id": 20, "title": ours}, _book(theirs, ["Jane Doe"]), self.DOE)
+        assert verdict == Verdict("review", "book_title_variant")
+
+    @pytest.mark.parametrize("ours, theirs", [
+        ("The Political Economy of Trade", "The Political Economy of Aid"),
+        ("Microeconomic Theory", "Macroeconomic Theory"),
+        ("Urban Economics", "Rural Economics"),
+        ("Health and Development", "Wealth and Development"),
+        ("The Economics of Education", "The Economics of Migration"),
+        ("Growth in Europe", "Growth in Africa"),
+        ("Development Economics", "Environmental Economics"),
+        # One spelling change does not let a content swap through.
+        ("Labor Markets in Europe", "Labour Markets in Africa"),
+        ("Organization of Health Care", "Organisation of Wealth Care"),
+        # Three inflections are too many.
+        ("Markets, Policies and Institutions in Europe", "Market, Policy and Institution in Europe"),
+        # Every content word inflected.
+        ("Market Rules", "Markets Rule"),
+    ])
+    def test_content_swaps_stay_cleared(self, ours, theirs):
+        verdict = classify({"id": 21, "title": ours}, _book(theirs, ["Jane Doe"]), self.DOE)
+        assert verdict == Verdict("cleared", "book_mismatch")
+
+    def test_375810_split_word_is_review(self):
+        book = _book("Patente und Innovationen in der Industrialisierung: Wie Institutionen den technologischen "
+                     "Wandel in den deutschen Staaten beeinflussten", ["Alexander Donges", "Felix Selgert"],
+                     "W4390149149")
+        paper = {"id": 375810, "title": "Patente und Innovationen in der Industrialisierun g"}
+        authors = [{"first_name": "Felix", "last_name": "Selgert"}]
+        assert classify(paper, book, authors).reason == "book_title_variant"
+        # A split that leaves different letters is not the same word.
+        paper = {"id": 375810, "title": "Patente und Innovationen in der Industrialisierun gen"}
+        assert classify(paper, book, authors).reason == "book_mismatch"
+
+    def test_381749_garbled_accent_is_review(self):
+        book = _book("Filière forêt-bois et atténuation du changement climatique",
+                     ["Alice Roux", "Antoine Colin", "Jean‐François Dhôte", "Bertrand Schmitt"], "W3038306972")
+        paper = {"id": 381749, "title": "Filière forât-bois et atténuation du changement climatique : entre "
+                                         "séquestration du carbone en forât et développement de la bioéconomie."}
+        authors = [{"first_name": "Bertrand", "last_name": "Schmitt"}]
+        assert classify(paper, book, authors).reason == "book_title_variant"
+        # A plain-letter swap in the same place is a different word.
+        paper = {"id": 381749, "title": "Filière forat-bois et atténuation du changement climatique"}
+        book = _book("Filière foret-bois et atténuation du changement climatique", ["Bertrand Schmitt"])
+        assert classify(paper, book, authors).reason == "book_mismatch"
+
+    @pytest.mark.parametrize("ours, theirs", [
+        # Short words one letter apart are different words (review of #310).
+        ("Trade Shocks", "Track Shocks"),
+        ("Price Dispersion", "Pride Dispersion"),
+        ("Risk Sharing", "Rise Sharing"),
+        ("Trade Policy", "Trade Politics"),
+        ("Firm Exit and Risk", "Fire Exit and Rise"),
+        ("Content Analysis", "Context Analysis"),
+    ])
+    def test_short_word_typos_are_not_variants(self, ours, theirs):
+        assert not iv._title_variant(ours, theirs)
+        verdict = classify({"id": 22, "title": ours}, _book(theirs, ["Jane Doe"]), self.DOE)
+        assert verdict == Verdict("cleared", "book_mismatch")
+        verdict = classify({"id": 22, "title": ours}, work("W23", theirs, ["Wei Zhang"]), self.DOE)
+        assert verdict == Verdict("cleared", "no_author_overlap")
+
+    @pytest.mark.parametrize("x, y, expected", [
+        ("development", "developmen", True),   # typo: one letter dropped, long word
+        ("crisis", "crises", True),
+        ("analysis", "analyses", True),
+        ("markets", "market", True),          # inflection
+        ("policies", "policy", True),
+        ("labour", "labor", True),             # spelling
+        ("health", "wealth", False),           # one letter swapped: real words
+        ("content", "context", False),
+        ("microeconomic", "macroeconomic", False),
+        ("margin", "marginal", False),         # not an inflection
+        ("person", "personal", False),
+        ("nation", "national", False),
+        ("trade", "track", False),
+        ("policy", "politics", False),
+    ])
+    def test_word_variant(self, x, y, expected):
+        assert iv._word_variant(x, y) is expected
+
+    def test_garbled_variant_needs_non_ascii_on_both_sides(self):
+        assert iv._garbled_variant("forât", "forêt")
+        assert not iv._garbled_variant("forat", "foret")
+        assert not iv._garbled_variant("micro", "macro")
+        assert not iv._garbled_variant("forât", "forat")  # accent only: equal after folding instead
+        assert iv._word_variant("forât", "forat")
+
+    def test_369281_function_word_and_dash_subtitle_on_authorless_book_is_review(self):
+        book = _book("Contribution of the livestock sector to food security and sustainable agrifood systems", [],
+                     "W7213974824")
+        paper = {"id": 369281, "title": "Contribution of the livestock sector to food security and to sustainable "
+                                        "agrifood systems – benefits, constraints, synergies and trade-offs"}
+        authors = [{"first_name": "Jane", "last_name": "Doe"}]
+        assert classify(paper, book, authors).reason == "book_has_no_authors"
+        paper = {"id": 369281, "title": "Contribution of the fisheries sector to food security and to sustainable "
+                                        "agrifood systems – benefits"}
+        assert classify(paper, book, authors).reason == "book_mismatch"
+
+    def test_235314_one_word_main_title_of_own_book_is_review(self):
+        book = _book("Economy: Critical Essays in Human Geography", ["Ron A. Boschma", "Koen Frenken"], "W609008563")
+        paper = {"id": 235314, "title": "Economy"}
+        assert classify(paper, book, [{"first_name": "Koen", "last_name": "Frenken"}]).reason == "book_title_variant"
+
+    def test_one_word_title_without_shared_author_or_equal_main_title_stays_cleared(self):
+        book = _book("Economy: Critical Essays in Human Geography", [], "W609008563")
+        paper = {"id": 235314, "title": "Economy"}
+        assert classify(paper, book, [{"first_name": "Koen", "last_name": "Frenken"}]).reason == "book_mismatch"
+        book = _book("Economics: Critical Essays in Human Geography", ["Koen Frenken"])
+        assert classify(paper, book, [{"first_name": "Koen", "last_name": "Frenken"}]).reason == "book_mismatch"
+        # 62435: a textbook named like the paper but by other authors.
+        book = _book("Game Theory: An Introduction with Step-by-Step Examples",
+                     ["Ana Espínola‐Arredondo", "Félix Muñoz-García"], "W4389370893")
+        verdict = classify({"id": 62435, "title": "Game Theory"}, book, self.DOE)
+        assert verdict == Verdict("cleared", "book_mismatch")
+
+    @pytest.mark.parametrize("pid, ours, theirs", [
+        # Chapters in unrelated or edited volumes from batches 1 and 2 stay cleared.
+        (201284, "Detecting Money Laundering in the Real Estate Sector",
+         "Money Laundering in the Real Estate Sector: Suspicious Properties"),
+        (189795, "High-Skilled Immigration, STEM Employment, and Non-Routine-Biased Technical Change",
+         "High-Skilled Migration to the United States and Its Economic Consequences"),
+        (219127, "Maternal employment, fathers' childcare time and children's wellbeing",
+         "Mothers in the Labor Market"),
+        (181004, "Toward Inclusive Territories Through Entrepreneurial Dynamics, volume 1",
+         "Inclusive Territories 1: Role of Enterprises and Organizations"),
+        (88003, "Determinants and Consequences of International Migration",
+         "New Frontiers in Interregional Migration Research"),
+    ])
+    def test_chapters_in_edited_volumes_stay_cleared(self, pid, ours, theirs):
+        verdict = classify({"id": pid, "title": ours}, _book(theirs, ["Jane Doe"]), self.DOE)
+        assert verdict == Verdict("cleared", "book_mismatch")
+
+    def test_356209_typo_with_corporate_author_is_review(self):
+        report = work("W7160105849", "Global Value Chains and Inclusive Developmen: Asian Development Policy "
+                      "Report 2026", ["Asian Development Bank"], type_="report")
+        paper = {"id": 356209, "title": "Global Value Chains and Inclusive Development: Asian Development "
+                                        "Policy Report 2026"}
+        verdict = classify(paper, report, [{"first_name": "Jane", "last_name": "Doe"}])
+        assert verdict == Verdict("review", "title_variant_no_author_overlap")
+
+    @pytest.mark.parametrize("pid, ours, theirs, type_", [
+        # Datasets, RSS discussion pieces, JEL book reviews and other works keep their clears.
+        (190553, "Population diversity and economic growth: A meta-regression analysis",
+         "Replication Data for: Population Diversity and Economic Growth: A Meta-Regression Analysis", "dataset"),
+        (162597, "A discussion on: Sparse graphs using exchangeable random measures by F. Caron and E.B. Fox",
+         "Sparse Graphs Using Exchangeable Random Measures", "article"),
+        (184079, 'Review of "Europe Isn\'t Working" (L. Elliott and D. Atkinson)', "Book Reviews", "article"),
+        (209071, "Financial Development and Economic Growth: A Meta-Analysis",
+         "The effect of financial development on economic growth: a meta-analysis", "article"),
+        (195298, "Winter is coming? Zombie firms and ownership type in Canada", "Zombie firms in Canada", "article"),
+        (60369, "Editorial", "Editorial: Inequality and the future of capitalism", "article"),
+        (60369, "Editorial", "Editorial: Inequality and the future of capitalism", "dissertation"),
+        (1, "Growth in Europe", "Growth in Africa", "article"),
+    ])
+    def test_no_author_overlap_clears_that_were_right_stay_cleared(self, pid, ours, theirs, type_):
+        w = work("W21", theirs, ["Wei Zhang"], type_=type_)
+        verdict = classify({"id": pid, "title": ours}, w, [{"first_name": "Jane", "last_name": "Doe"}])
+        assert verdict == Verdict("cleared", "no_author_overlap")
+
+    @pytest.mark.parametrize("ours, theirs, type_", [
+        # Generic thesis titles by someone else are other works, typo-level match or not.
+        ("Essays in Labor Economics", "Essays on Labor Economics", "dissertation"),
+        ("Three Essays in Development Economics", "Three Essays on Development Economics", "dissertation"),
+        ("Essays in Labor Economics", "Essays in Labor Economics: Evidence from Brazil", "dissertation"),
+        ("Three Essays in Development Economics", "Three Essays in Development Economic", "article"),
+        # Thesis-like titles with specific topics too (second review of #310).
+        ("Essays on Firm Dynamics", "Essays in Firm Dynamics", "dissertation"),
+        ("Essays on Education and Inequality", "Essays in Education and Inequality", "dissertation"),
+        ("Three Essays on Household Behavior", "Three Essays in Household Behaviour", "dissertation"),
+        ("Essays on Firm Dynamics", "Essays on Firm Dynamics: Evidence from Chile", "dissertation"),
+        ("Essays on Firm Dynamics", "Essays in Firm Dynamics", "article"),
+    ])
+    def test_generic_thesis_titles_without_shared_author_stay_cleared(self, ours, theirs, type_):
+        w = work("W24", theirs, ["Wei Zhang"], type_=type_)
+        verdict = classify({"id": 23, "title": ours}, w, [{"first_name": "Jane", "last_name": "Doe"}])
+        assert verdict == Verdict("cleared", "no_author_overlap")
+
+    def test_369052_dissertation_main_title_is_review(self):
+        thesis = work("W7215050037", "AI at work: how AI reshapes work and workers’ labour market outcomes",
+                      ["Pelin Özgül"], type_="dissertation")
+        paper = {"id": 369052, "title": "AI at work"}
+        authors = [{"first_name": "Jane", "last_name": "Doe"}]
+        assert classify(paper, thesis, authors) == Verdict("review", "dissertation_title_no_author_overlap")
+        # Only for theses: an article by others with that main title is another work.
+        article = work("W22", "AI at work: how AI reshapes work and workers’ labour market outcomes",
+                       ["Pelin Özgül"])
+        assert classify(paper, article, authors) == Verdict("cleared", "no_author_overlap")
+        # And only for the thesis's own main title.
+        assert classify({"id": 369052, "title": "AI at home"}, thesis, authors).verdict == "cleared"
+
+
 class TestFetchWorks:
     def test_batches_filter_and_falls_back_to_singleton(self):
         ids = [f"W{i}" for i in range(60)]
@@ -322,7 +543,8 @@ class TestUndo:
                                   "2026-10-13 10:00:43", 87182)
         assert next(c for c in calls if c.args[0].startswith("UPDATE paper_links")).args[1] == \
             ("10.1007/978-3-319-13746-9", 70, 87182)
-        assert any("reason = 'undone'" in c.args[0] for c in calls)
+        check = next(c for c in calls if c.args[0].lstrip().startswith("UPDATE openalex_identifier_checks"))
+        assert check.args[1] == ("undone", 87182, "W2153688434")
         assert cur.executemany.call_count == 2
         conn.commit.assert_called_once()
 
@@ -361,3 +583,74 @@ class TestWorkCache:
              patch.object(iv.time, "sleep"):
             iv.fetch_works(["W1"], {}, persist=True)
         assert store.call_args.args[0]["W1"]["title"] == "T1"
+
+
+class TestReclassifyCleared:
+    """--reclassify-cleared restores earlier clears today's rules send to review."""
+
+    def test_restores_only_clears_now_sent_to_review(self, capsys, tmp_path):
+        from scripts import reverify_openalex_ids as script
+
+        papers = [
+            {"id": 127606, "title": "Decentralized Governance: Crafting Effective Democracies Around the World",
+             "doi": None, "openalex_id": "W4220701339", "abstract": None, "cleared_reason": "book_mismatch"},
+            {"id": 87182, "title": "The impact of environmental strengths and concerns on the accounting "
+                                   "performance of firms in the energy sector",
+             "doi": None, "openalex_id": "W2153688434", "abstract": None, "cleared_reason": "book_mismatch"},
+            {"id": 9, "title": "Not cached", "doi": None, "openalex_id": "W9", "abstract": None,
+             "cleared_reason": "no_author_overlap"},
+        ]
+        works = {
+            "W4220701339": iv.compact_work(_book(
+                "Decentralised Governance: Crafting Effective Democracies Around the World",
+                ["Jean-Paul Faguet"], "W4220701339")),
+            "W2153688434": iv.compact_work(_book("Energy Technology and Valuation Issues", ["Andre Dorsman"],
+                                                 "W2153688434")),
+        }
+        authors = {127606: [{"first_name": "Jean-Paul", "last_name": "Faguet"}],
+                   87182: [{"first_name": "Andre", "last_name": "Dorsman"}]}
+        args = MagicMock(apply=True, log=None)
+        with patch.object(iv, "get_cleared_for_reclassification", return_value=papers), \
+             patch.object(iv, "load_cached_works", return_value=works), \
+             patch.object(iv, "_authors_for", side_effect=lambda ids: {i: authors.get(i, []) for i in ids}), \
+             patch.object(iv, "_title_owners", return_value={}), \
+             patch.object(iv, "undo_clear", return_value="restored") as undo, \
+             patch.object(iv, "fetch_works") as fetch, \
+             patch.object(script, "_reclassify_log_path", return_value=tmp_path / "reclassify.log"):
+            script._reclassify_cleared(args)
+        undo.assert_called_once_with(127606, "W4220701339", reason="book_title_variant (was book_mismatch)")
+        logged = (tmp_path / "reclassify.log").read_text()
+        assert "book_mismatch" in logged and "[127606]" in logged and "[restored]" in logged
+        fetch.assert_not_called()
+        out = capsys.readouterr().out
+        assert "'still cleared': 1" in out and "'not in work cache (skipped)': 1" in out
+
+    def test_log_defaults_to_backups_only_with_apply(self, tmp_path):
+        from scripts import reverify_openalex_ids as script
+
+        assert script._reclassify_log_path(MagicMock(apply=False, log=None)) is None
+        assert script._reclassify_log_path(MagicMock(apply=False, log=str(tmp_path / "x.log"))) == tmp_path / "x.log"
+        with patch.object(script.Path, "is_dir", return_value=True), patch.object(script.os, "access", return_value=True):
+            path = script._reclassify_log_path(MagicMock(apply=True, log=None))
+        assert str(path).startswith("/backups/reverify-reclassify-")
+
+    def test_apply_refuses_without_a_writable_log_location(self):
+        from scripts import reverify_openalex_ids as script
+
+        with patch.object(script.Path, "is_dir", return_value=False), pytest.raises(SystemExit, match="--log"):
+            script._reclassify_log_path(MagicMock(apply=True, log=None))
+        with patch.object(script.Path, "is_dir", return_value=True), patch.object(script.os, "access", return_value=False), \
+                pytest.raises(SystemExit):
+            script._reclassify_log_path(MagicMock(apply=True, log=None))
+
+    def test_undo_clear_records_the_new_reason(self):
+        with patch.object(iv, "get_connection") as get_conn:
+            conn = MagicMock()
+            conn.__enter__.return_value = conn
+            get_conn.return_value = conn
+            cur = conn.cursor.return_value
+            cur.fetchone.side_effect = [{"backup": json.dumps({"doi": None})}, {"openalex_id": None}]
+            assert iv.undo_clear(1, "W1", reason="book_title_variant") == "restored"
+        check = next(c for c in cur.execute.call_args_list
+                     if c.args[0].lstrip().startswith("UPDATE openalex_identifier_checks"))
+        assert check.args[1] == ("book_title_variant", 1, "W1")
