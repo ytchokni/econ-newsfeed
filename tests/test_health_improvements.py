@@ -119,7 +119,7 @@ def test_failed_page_recovers_after_cooldown_without_restart():
             return ExtractionOutcome('empty')
         return ExtractionOutcome('failed')
 
-    def queue(exclude_url_ids=()):
+    def queue(exclude_url_ids=(), **_kwargs):
         return [] if exclude_url_ids else [{'id': 1, 'url': 'https://example.org', 'content_hash': 'same'}]
 
     try:
@@ -140,7 +140,7 @@ def test_deferred_pages_do_not_hide_later_queue_batches():
     scheduler._extraction_stop_event.clear()
     calls = []
 
-    def queue(exclude_url_ids=()):
+    def queue(exclude_url_ids=(), **_kwargs):
         return [{'id': 2 if exclude_url_ids else 1, 'url': 'https://example.org'}]
 
     def extract(row):
@@ -168,7 +168,7 @@ def test_cooldown_expires_for_failed_pages_beyond_first_batch():
     clock, calls = [0.0], []
     rows = [{'id': i, 'url': f'https://example.org/{i}', 'content_hash': 'same'} for i in (1, 2)]
 
-    def queue(exclude_url_ids=()):
+    def queue(exclude_url_ids=(), **_kwargs):
         return [r for r in rows if r['id'] not in exclude_url_ids][:1]
 
     def wait(delay):
