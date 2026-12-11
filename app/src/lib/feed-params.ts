@@ -20,10 +20,11 @@ export const FEED_PAGE_SIZE = 20;
 
 /**
  * Signed-in users choose between For You (the default feed, with their
- * filters and presets) and Following (only researchers they follow). For You
- * is left out of URLs, so the default feed keeps its plain URL.
+ * filters and presets), Following (only researchers they follow) and All
+ * (every update, no preset). For You is left out of URLs, so the default feed
+ * keeps its plain URL.
  */
-export type FeedView = "for_you" | "following";
+export type FeedView = "for_you" | "following" | "all";
 
 export const FEED_VIEW_PARAM = "feed";
 
@@ -31,10 +32,10 @@ export const FEED_VIEW_PARAM = "feed";
 export const FOLLOWING_PRESET = "following";
 
 export function parseFeedView(params: URLSearchParams): FeedView {
+  const view = params.get(FEED_VIEW_PARAM);
   // preset=following is the old "My Feed" link.
-  return params.get(FEED_VIEW_PARAM) === "following" || params.get("preset") === FOLLOWING_PRESET
-    ? "following"
-    : "for_you";
+  if (view === "following" || params.get("preset") === FOLLOWING_PRESET) return "following";
+  return view === "all" ? "all" : "for_you";
 }
 
 export function parseTab(value: string | null): TabValue {
@@ -68,12 +69,16 @@ export function mergeTabFilters(filters: FeedFilters, tab: TabValue): FeedFilter
 }
 
 /**
- * What the feed requests: the tab's filters, and in the Following view the
- * following preset in place of the user's own (the API takes one preset).
+ * What the feed requests: the tab's filters with the user's preset in For
+ * You, the following preset in its place in Following (the API takes one
+ * preset), and no preset in All.
  */
 export function feedRequestFilters(filters: FeedFilters, tab: TabValue, view: FeedView): FeedFilters {
   const merged = mergeTabFilters(filters, tab);
-  return view === "following" ? { ...merged, preset: FOLLOWING_PRESET } : merged;
+  if (view === "for_you") return merged;
+  const rest = { ...merged };
+  delete rest.preset;
+  return view === "following" ? { ...rest, preset: FOLLOWING_PRESET } : rest;
 }
 
 export function buildPublicationsUrl(
