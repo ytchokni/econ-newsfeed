@@ -11,6 +11,7 @@ function Trigger() {
 }
 
 it.each([undefined, false, true])("only promises a digest when delivery is available (%s)", async (available) => {
+  window.history.replaceState({}, "", "/?feed=following");
   (useCapabilities as jest.Mock).mockReturnValue({ data: available === undefined ? undefined : { weekly_digest_available: available } });
   const user = userEvent.setup();
   render(<AuthProvider><Trigger /></AuthProvider>);
@@ -19,7 +20,7 @@ it.each([undefined, false, true])("only promises a digest when delivery is avail
   if (available) expect(screen.getByText(/weekly email digest/)).toBeInTheDocument();
   else expect(screen.queryByText(/weekly email digest/)).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Continue with Google" }));
-  expect(signIn).toHaveBeenCalledWith("google");
+  expect(signIn).toHaveBeenCalledWith("google", { callbackUrl: "http://localhost/?feed=following" });
 });
 
 it.each([undefined, false, true])("offers email-code login only when the backend can send codes (%s)", async (available) => {
