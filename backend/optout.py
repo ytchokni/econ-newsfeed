@@ -11,8 +11,10 @@ What remains is a hash-only tombstone (``researcher_optouts``,
 ``researcher_optout_urls`` and ``researcher_optout_names``) that refuses
 re-creation through co-author extraction, URL imports, Searlo approvals and the
 site miner (whose enqueue and preflight read the hashed tables). Their tracked
-page addresses are not kept in plaintext: site-miner candidates about them are
-deleted, other candidates found on their pages lose that source_url, their
+page addresses are not kept in plaintext: site-miner candidates about them or
+proposing one of their pages as the main url are deleted, other bundles listing one of
+their pages are trimmed, other candidates found on their pages lose that
+source_url (and candidates kept lose their pages from evidence), their
 lookup checkpoints are deleted, and their page addresses are cleared from kept
 papers' URL lists, paper snapshots and the LLM usage log.
 
@@ -66,6 +68,15 @@ def _host_patterns(urls) -> list[str]:
     return [f"%{h.translate(escape)}%" for h in hosts]
 
 
+def _json_value(value):
+    if isinstance(value, (str, bytes)):
+        try:
+            return json.loads(value)
+        except (ValueError, TypeError):
+            return None
+    return value
+
+
 def _candidate_pages(row: dict) -> list[str]:
     """The pages a site_mining_candidates row proposes (url and urls[]).
 
@@ -73,40 +84,65 @@ def _candidate_pages(row: dict) -> list[str]:
     someone else's.
     """
     values = [row.get("url")]
-    pages = row.get("urls")
-    if isinstance(pages, (str, bytes)):
-        try:
-            pages = json.loads(pages)
-        except (ValueError, TypeError):
-            pages = []
+    pages = _json_value(row.get("urls"))
     if isinstance(pages, list):
         values += [p.get("url") for p in pages if isinstance(p, dict)]
     return [v for v in values if v]
 
 
-def _miner_rows_for(cursor, researcher_id: int, full_name: str, keys: set[str]) -> list[dict]:
-    """Site-miner candidates about this person: theirs, or naming them or proposing their pages.
+def _is_their_url(value, keys: set[str]) -> bool:
+    from backend.discovery.mining_policy import url_key
 
-    ``own`` marks rows that are about them as a person (their researcher id or
-    their name); a row that only lists one of their pages in a bundle may
-    propose other people's pages too.
+    return (isinstance(value, str) and value.lower().startswith(("http://", "https://"))
+            and url_key(value) in keys)
+
+
+def _scrub(value, keys: set[str]):
+    """``value`` (decoded JSON) without their page addresses.
+
+    Drops list items that are one of their URLs or an object whose ``url`` is,
+    and blanks other strings that are one of their URLs.
+    """
+    if isinstance(value, dict):
+        return {k: _scrub(v, keys) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_scrub(v, keys) for v in value
+                if not _is_their_url(v, keys)
+                and not (isinstance(v, dict) and _is_their_url(v.get("url"), keys))]
+    return "" if _is_their_url(value, keys) else value
+
+
+def _miner_rows_for(cursor, researcher_id: int, full_name: str, keys: set[str],
+                    urls: list[str]) -> tuple[list[dict], list[dict]]:
+    """Site-miner candidates that hold this person in plaintext.
+
+    Returns ``(delete, trim)``. Rows are deleted when they are about them
+    (``own``: their researcher id, or an unassigned row with their name) or
+    propose one of their pages as the main ``url``, whoever the row is for.
+    Rows for someone else that only list one of their pages in ``urls[]`` (a
+    lab or group bundle) are kept and trimmed.
     """
     name = full_name_hash(full_name)
+    patterns = _host_patterns(urls)
+    where = ["researcher_id = %s", "researcher_id IS NULL"]
+    where += ["url LIKE %s"] * len(patterns) + ["CAST(urls AS CHAR) LIKE %s"] * len(patterns)
     cursor.execute(
-        """SELECT id, researcher_id, name, url, source_url, urls FROM site_mining_candidates
-           WHERE researcher_id = %s OR researcher_id IS NULL""",
-        (researcher_id,),
+        "SELECT id, researcher_id, name, url, source_url, urls, evidence FROM site_mining_candidates WHERE "
+        + " OR ".join(where),
+        [researcher_id, *patterns, *patterns],
     )
-    rows = []
+    delete, trim = [], []
     for row in cursor.fetchall():
         own = (row["researcher_id"] == researcher_id
-               or full_name_hash(row.get("name") or "") == name)
-        if own or _url_keys(_candidate_pages(row)) & keys:
-            rows.append({**row, "own": own})
-    return rows
+               or (row["researcher_id"] is None and full_name_hash(row.get("name") or "") == name))
+        if own or _is_their_url(row.get("url"), keys):
+            delete.append({**row, "own": own})
+        elif _url_keys(_candidate_pages(row)) & keys:
+            trim.append({**row, "own": False})
+    return delete, trim
 
 
-def _rows_found_on(cursor, keys: set[str], urls: list[str], skip_ids: set[int]) -> list[int]:
+def _rows_found_on(cursor, keys: set[str], urls: list[str], skip_ids: set[int]) -> list[dict]:
     """Other candidates whose source_url (the page they were found on) is one of theirs."""
     from backend.discovery.mining_policy import url_key
 
@@ -114,11 +150,11 @@ def _rows_found_on(cursor, keys: set[str], urls: list[str], skip_ids: set[int]) 
     if not patterns:
         return []
     cursor.execute(
-        "SELECT id, source_url FROM site_mining_candidates WHERE "
+        "SELECT id, source_url, evidence FROM site_mining_candidates WHERE "
         + " OR ".join(["source_url LIKE %s"] * len(patterns)),
         patterns,
     )
-    return [row["id"] for row in cursor.fetchall()
+    return [row for row in cursor.fetchall()
             if row["id"] not in skip_ids and url_key(row["source_url"] or "") in keys]
 
 
@@ -202,9 +238,9 @@ def opt_out_researcher(researcher_id: int, *, apply: bool = False) -> dict:
         keep_ids = sorted(p["id"] for p in papers if p["shared"])
         keys = _url_keys(url_strings)
         shared = _shared_urls(cursor, researcher_id, keys, url_strings)
-        miner_rows, found_on = [], []
+        miner_rows, trimmed, found_on = [], [], []
         if _table_exists(cursor, "site_mining_candidates"):
-            miner_rows = _miner_rows_for(cursor, researcher_id, name, keys)
+            miner_rows, trimmed = _miner_rows_for(cursor, researcher_id, name, keys, url_strings)
             found_on = _rows_found_on(cursor, keys, url_strings, {row["id"] for row in miner_rows})
 
         summary = {
@@ -214,6 +250,7 @@ def opt_out_researcher(researcher_id: int, *, apply: bool = False) -> dict:
             "papers_deleted": len(delete_ids),
             "papers_kept_for_coauthors": len(keep_ids),
             "miner_candidates_deleted": len(miner_rows),
+            "miner_bundles_trimmed": len(trimmed),
             "miner_source_urls_cleared": len(found_on),
             # Tombstoning these stops their crawl for the other researcher too.
             "urls_also_tracked_by_others": shared,
@@ -277,19 +314,27 @@ def opt_out_researcher(researcher_id: int, *, apply: bool = False) -> dict:
         # Checkpoints go for their own pages and for the profiles their own
         # candidates came from; pages where they were only mentioned stay.
         pages, profiles = set(url_strings), set()
-        for row in miner_rows:
+        for row in [*miner_rows, *trimmed]:
             pages.update(u for u in _candidate_pages(row) if row["own"] or _url_keys([u]) & keys)
             if row["researcher_id"] == researcher_id and row.get("source_url"):
                 profiles.add(row["source_url"])
         if miner_rows:
             ids = [row["id"] for row in miner_rows]
             cursor.execute(f"DELETE FROM site_mining_candidates WHERE id IN ({_in(ids)})", ids)
-        if found_on:
-            # Candidates for other people found on their page keep their row,
-            # without the address of the page (source_url is NOT NULL).
+        # Rows for other people keep their row without their page addresses:
+        # bundles lose their pages from urls[], rows found on their page lose
+        # that source_url ('' as the column is NOT NULL), and both lose them
+        # from evidence (verification checks list every page fetched).
+        for row in trimmed:
             cursor.execute(
-                f"UPDATE site_mining_candidates SET source_url = '' WHERE id IN ({_in(found_on)})",
-                found_on,
+                "UPDATE site_mining_candidates SET urls = %s, evidence = %s WHERE id = %s",
+                (json.dumps(_scrub(_json_value(row["urls"]), keys)),
+                 json.dumps(_scrub(_json_value(row["evidence"]) or {}, keys)), row["id"]),
+            )
+        for row in found_on:
+            cursor.execute(
+                "UPDATE site_mining_candidates SET source_url = '', evidence = %s WHERE id = %s",
+                (json.dumps(_scrub(_json_value(row["evidence"]) or {}, keys)), row["id"]),
             )
         if _table_exists(cursor, "site_mining_sources"):
             source_keys = _source_keys(pages, profiles, person.get("openalex_author_id"))

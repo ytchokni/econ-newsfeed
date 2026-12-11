@@ -176,10 +176,13 @@ class FakeCursor:
             self.rows = self.db.urls
         elif q.startswith("SELECT a.publication_id"):
             self.rows = self.db.papers
-        elif q.startswith("SELECT id, researcher_id, name, url, source_url, urls FROM site_mining_candidates"):
-            self.rows = [c for c in self.db.candidates if c["researcher_id"] in (None, params[0])]
-        elif q.startswith("SELECT id, source_url FROM site_mining_candidates WHERE source_url LIKE"):
-            self.rows = self.db.candidates  # the host pre-filter; exact matching is in Python
+        elif q.startswith("SELECT id, researcher_id, name, url, source_url, urls, evidence FROM site_mining_candidates"):
+            # With host patterns any row may match (exact matching is in Python).
+            self.rows = [{"evidence": "{}", **c} for c in self.db.candidates
+                         if len(params) > 1 or c["researcher_id"] in (None, params[0])]
+        elif q.startswith("SELECT id, source_url, evidence FROM site_mining_candidates WHERE source_url LIKE"):
+            # The host pre-filter; exact matching is in Python.
+            self.rows = [{"evidence": "{}", **c} for c in self.db.candidates]
         elif q.startswith("SELECT researcher_id, url FROM researcher_urls WHERE researcher_id <> %s"):
             self.rows = self.db.others
         elif "information_schema.tables" in q:
@@ -218,9 +221,20 @@ class FakeConn:
              "source_url": "https://bob.example/", "urls": None},
             {"id": 3, "researcher_id": None, "name": "jane  DOE", "url": "https://other.example/",
              "source_url": "https://bob.example/", "urls": None},
+            # Bundles for someone else listing her page: kept, without her pages.
             {"id": 4, "researcher_id": None, "name": "Lab", "url": "https://lab.example/",
              "source_url": "https://bob.example/",
-             "urls": json.dumps([{"url": "https://janedoe.example/", "page_type": "HOME"}])},
+             "urls": json.dumps([{"url": "https://janedoe.example/", "page_type": "HOME"}]),
+             "evidence": json.dumps({"checks": [{"url": "https://lab.example/"},
+                                                {"url": "https://janedoe.example/"}],
+                                     "anchor": "https://janedoe.example/papers"})},
+            {"id": 9, "researcher_id": 9, "name": "Bob Smith", "url": "https://bob.example/cv",
+             "source_url": "https://econ.example/people",
+             "urls": json.dumps([{"url": "https://bob.example/cv", "page_type": "HOME"},
+                                 {"url": "http://janedoe.example/", "page_type": "HOME"}])},
+            # Another researcher's candidate proposing her page as its url: deleted.
+            {"id": 10, "researcher_id": 9, "name": "Bob Smith", "url": "https://www.janedoe.example/",
+             "source_url": "https://econ.example/people", "urls": None},
             # Found on her page, about someone else: kept, without that source_url.
             {"id": 6, "researcher_id": None, "name": "Carol White", "url": "https://carol.example/",
              "source_url": "https://janedoe.example/papers", "urls": None},
@@ -268,7 +282,7 @@ def test_dry_run_reports_and_changes_nothing():
         "researcher_id": 5, "name": "Jane Doe",
         "urls": ["https://janedoe.example/", "https://janedoe.example/papers"],
         "papers_deleted": 2, "papers_kept_for_coauthors": 1,
-        "miner_candidates_deleted": 4, "miner_source_urls_cleared": 2,
+        "miner_candidates_deleted": 4, "miner_bundles_trimmed": 2, "miner_source_urls_cleared": 2,
         "urls_also_tracked_by_others": [{"researcher_id": 9, "url": "http://janedoe.example/papers/"}],
         "applied": False,
     }
@@ -301,14 +315,24 @@ def test_apply_tombstones_and_deletes_plaintext_in_one_commit():
     assert ("UPDATE llm_usage SET context_url = NULL WHERE context_url IN (%s,%s)", urls) in db.calls
 
     # The miner's plaintext rows about her go; nothing new is written there.
-    assert ("DELETE FROM site_mining_candidates WHERE id IN (%s,%s,%s,%s)", [1, 2, 3, 4]) in db.calls
+    assert ("DELETE FROM site_mining_candidates WHERE id IN (%s,%s,%s,%s)", [1, 2, 3, 10]) in db.calls
+    # Other people's bundles stay, without her pages in urls[] or evidence.
+    trims = {p[2]: (json.loads(p[0]), json.loads(p[1])) for q, p in db.calls
+             if q.startswith("UPDATE site_mining_candidates SET urls = %s, evidence = %s")}
+    assert trims == {
+        4: ([], {"checks": [{"url": "https://lab.example/"}], "anchor": ""}),
+        9: ([{"url": "https://bob.example/cv", "page_type": "HOME"}], {}),
+    }
     # Candidates for other people found on her pages stay, without her address.
-    assert ("UPDATE site_mining_candidates SET source_url = '' WHERE id IN (%s,%s)", [6, 7]) in db.calls
+    cleared = [p[1] for q, p in db.calls
+               if q.startswith("UPDATE site_mining_candidates SET source_url = '', evidence = %s")]
+    assert cleared == [6, 7]
     assert not any(q.startswith("INSERT INTO site_mining_candidates") for q in sql)
     keys = next(p for q, p in db.calls if q.startswith("DELETE FROM site_mining_sources"))
     # cached: her pages, the alias row 2 proposes, the page row 3 (her name) proposes,
-    # and her page in row 4's bundle, but not row 4's lab page.
-    pages = [*urls, "http://www.janedoe.example/papers/", "https://other.example/"]
+    # the alias row 10 proposes, and her pages in the bundles (not their other pages).
+    pages = [*urls, "http://www.janedoe.example/papers/", "https://other.example/",
+             "https://www.janedoe.example/", "http://janedoe.example/"]
     expected = {source_key("cached", u) for u in pages}
     expected.add(source_key("repec_author", "https://ideas.repec.org/e/pdo1.html"))
     expected.add(source_key("openalex_orcid", "openalex:A123"))
@@ -316,6 +340,7 @@ def test_apply_tombstones_and_deletes_plaintext_in_one_commit():
     # Pages where she was only mentioned keep their checkpoints.
     assert source_key("cached", "https://bob.example/") not in keys
     assert source_key("cached", "https://lab.example/") not in keys
+    assert source_key("cached", "https://bob.example/cv") not in keys
     assert sql[-1] == "DELETE FROM researchers WHERE id = %s"
     assert any(q.startswith("CREATE TABLE IF NOT EXISTS site_mining_candidates") for q in sql)
 
