@@ -2,7 +2,7 @@
 import logging
 import os
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html import escape
 from urllib.parse import quote
 
@@ -17,6 +17,34 @@ RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "")
 DIGEST_FROM_EMAIL = os.environ.get("DIGEST_FROM_EMAIL", "digest@econ-newsfeed.com")
 FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:3000")
 NEXTAUTH_SECRET = os.environ.get("NEXTAUTH_SECRET", "")
+
+# A digest covers at most this far back: from the last send (or, for a first
+# digest, from now), never before signup. Without it an account's first digest
+# held every event since signup. The 7 days before the last send stay in the
+# query so events ingested late are still caught; the delivery ledger keeps
+# them from repeating.
+DIGEST_LOOKBACK = timedelta(days=7)
+# Most events in one email (the newest); the rest are counted in a footer line.
+DIGEST_MAX_EVENTS = 50
+
+
+def digest_window_start(created_at: datetime, last_digest_sent: datetime | None,
+                        now: datetime) -> datetime:
+    """Earliest ingestion time a user's next digest looks at."""
+    return max(created_at, (last_digest_sent or now) - DIGEST_LOOKBACK)
+
+
+def _cap_events(events: list[dict]) -> tuple[list[dict], int]:
+    """Keep the newest DIGEST_MAX_EVENTS events in their original order."""
+    if len(events) <= DIGEST_MAX_EVENTS:
+        return events, 0
+    newest = sorted(events, key=lambda ev: ev["created_at"], reverse=True)[:DIGEST_MAX_EVENTS]
+    keep = {id(ev) for ev in newest}
+    return [ev for ev in events if id(ev) in keep], len(events) - DIGEST_MAX_EVENTS
+
+
+def _more_text(more: int) -> str:
+    return f"…and {more} more update{'s' if more != 1 else ''} on Econ Newsfeed."
 
 
 def unsubscribe_link(token: str) -> str:
@@ -103,7 +131,8 @@ def _event_label(paper_events: list[dict]) -> str:
 
 
 def _render_digest_html(events: list[dict], user_name: str | None,
-                        unsubscribe_url: str, since: datetime, until: datetime) -> str:
+                        unsubscribe_url: str, since: datetime, until: datetime,
+                        more: int = 0) -> str:
     """Render digest events as an HTML email body grouped by researcher."""
     since_str = since.strftime("%B %d")
     until_str = until.strftime("%B %d, %Y")
@@ -128,6 +157,11 @@ def _render_digest_html(events: list[dict], user_name: str | None,
         )
 
     body_html = "".join(sections) if sections else "<p>No new activity this week.</p>"
+    if more:
+        body_html += (
+            f'<p style="margin-top:16px;"><a href="{escape(FRONTEND_URL, quote=True)}" '
+            f'style="color:#2563eb;">{escape(_more_text(more))}</a></p>'
+        )
     unsub_href = escape(unsubscribe_url, quote=True)
     settings_href = escape(f"{FRONTEND_URL}/settings", quote=True)
     home_href = escape(FRONTEND_URL, quote=True)
@@ -179,7 +213,8 @@ def _render_digest_html(events: list[dict], user_name: str | None,
 
 
 def _render_digest_text(events: list[dict], user_name: str | None,
-                        unsubscribe_url: str, since: datetime, until: datetime) -> str:
+                        unsubscribe_url: str, since: datetime, until: datetime,
+                        more: int = 0) -> str:
     """Plain-text alternative of the digest, with the same unsubscribe links."""
     lines = [
         "Econ Newsfeed — Weekly Digest",
@@ -198,6 +233,8 @@ def _render_digest_text(events: list[dict], user_name: str | None,
             ev = paper_events[0]
             lines.append(f"- {ev['title']} ({_event_label(paper_events)})")
             lines.append(f"  {_paper_url(ev)}")
+    if more:
+        lines += ["", f"{_more_text(more)} {FRONTEND_URL}"]
     lines += [
         "",
         "--",
@@ -234,6 +271,12 @@ def _send_email(to: str, subject: str, html: str, text: str | None = None,
         return False
 
 
+def _utc(value) -> datetime:
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value)
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
 def run_weekly_digest() -> int:
     """Send weekly digest to all eligible users. Returns number of emails sent."""
     now = datetime.now(timezone.utc)
@@ -249,23 +292,20 @@ def run_weekly_digest() -> int:
 
     sent = 0
     for user in recipients:
-        since = user.get("last_digest_sent") or user["created_at"]
-        if isinstance(since, str):
-            since = datetime.fromisoformat(since)
-        if since.tzinfo is None:
-            since = since.replace(tzinfo=timezone.utc)
-
-        # Keep the display window, but query undelivered events since signup.
-        # A later insertion can carry an arbitrarily old source/fetch date.
-        created_at = user["created_at"]
-        if isinstance(created_at, str):
-            created_at = datetime.fromisoformat(created_at)
-        events = Database.get_feed_events_for_researchers(
-            user["researcher_ids"], created_at, user_id=user["id"],
+        created_at = _utc(user["created_at"])
+        last_sent = _utc(user["last_digest_sent"]) if user.get("last_digest_sent") else None
+        # Query undelivered events by ingestion time from the window start; a
+        # later insertion can carry an older source/fetch date. The display
+        # range starts at the last send, or at the window start the first time.
+        window_start = digest_window_start(created_at, last_sent, now)
+        since = last_sent or window_start
+        fetched = Database.get_feed_events_for_researchers(
+            user["researcher_ids"], window_start, user_id=user["id"],
             legacy_since=since,
         )
-        if not events:
+        if not fetched:
             continue
+        events, more = _cap_events(fetched)
 
         unsubscribe_token = Database.generate_unsubscribe_token(
             user["id"], NEXTAUTH_SECRET
@@ -277,17 +317,19 @@ def run_weekly_digest() -> int:
         subject = f"Econ Newsfeed — Weekly Digest ({since_str} – {until_str})"
 
         html = _render_digest_html(
-            events, user.get("name"), unsubscribe_url, since, now
+            events, user.get("name"), unsubscribe_url, since, now, more
         )
         text = _render_digest_text(
-            events, user.get("name"), unsubscribe_url, since, now
+            events, user.get("name"), unsubscribe_url, since, now, more
         )
 
         if _send_email(user["email"], subject, html, text,
                        unsubscribe_headers(unsubscribe_url)):
-            record_digest_delivery(user["id"], [event["event_id"] for event in events], now)
+            # The capped-off events count as delivered too (the email links
+            # to them), so they don't pile up into the next digest.
+            record_digest_delivery(user["id"], [event["event_id"] for event in fetched], now)
             sent += 1
-            logger.info("Digest sent to %s (%d events)", user["email"], len(events))
+            logger.info("Digest sent to %s (%d events, %d more)", user["email"], len(events), more)
 
     logger.info("Weekly digest complete: %d/%d emails sent", sent, len(recipients))
     return sent
