@@ -1,0 +1,215 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { SWRConfig } from "swr";
+import NewsfeedContent from "../NewsfeedContent";
+import { useAuth } from "@/lib/auth";
+import { defaultFeedUrl } from "@/lib/feed-params";
+import type { PaginatedResponse, Publication } from "@/lib/types";
+
+const mockReplace = jest.fn();
+
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: jest.fn(), back: jest.fn(), replace: mockReplace }),
+  useSearchParams: () => new URLSearchParams(window.location.search),
+  usePathname: () => "/",
+}));
+
+jest.mock("@/lib/auth", () => ({ useAuth: jest.fn() }));
+
+const TOKEN = "test-token";
+
+function signedIn() {
+  (useAuth as jest.Mock).mockReturnValue({
+    user: { name: "Test" }, isAuthenticated: true, isLoading: false, accessToken: TOKEN,
+  });
+}
+
+function signedOut() {
+  (useAuth as jest.Mock).mockReturnValue({
+    user: null, isAuthenticated: false, isLoading: false, accessToken: null,
+  });
+}
+
+function pub(id: number, title: string): Publication {
+  return {
+    id,
+    title,
+    authors: [{ id, first_name: "Max", last_name: "Steinhardt", affiliation: null }],
+    year: "2025",
+    venue: "QJE",
+    source_url: null,
+    discovered_at: "2026-03-15T14:30:00Z",
+    status: null,
+    abstract: null,
+    draft_url: null,
+    draft_url_status: "unchecked" as const,
+    draft_available: false,
+    doi: null,
+    coauthors: [],
+    links: [],
+  };
+}
+
+function feed(items: Publication[]): PaginatedResponse<Publication> {
+  return { items, total: items.length, page: 1, per_page: 20, pages: items.length ? 1 : 0 };
+}
+
+function mockFetch({ followed = [7], followingItems = [pub(2, "Followed Paper")] } = {}) {
+  (global.fetch as jest.Mock).mockImplementation((url: string) => {
+    const json = (body: unknown) => Promise.resolve({ ok: true, status: 200, json: async () => body });
+    if (url.includes("/api/filter-options")) return json({ institutions: [], positions: [], fields: [] });
+    if (url.includes("/api/jel-codes")) return json({ items: [] });
+    if (url.includes("/api/users/following")) return json({ researcher_ids: followed });
+    if (url.includes("preset=following")) return json(feed(followingItems));
+    return json(feed([pub(1, "For You Paper")]));
+  });
+}
+
+function publicationCalls(): { url: string; auth?: string }[] {
+  return (global.fetch as jest.Mock).mock.calls
+    .filter(([url]: [string]) => url.includes("/api/publications"))
+    .map(([url, init]: [string, RequestInit | undefined]) => ({
+      url,
+      auth: (init?.headers as Record<string, string> | undefined)?.Authorization,
+    }));
+}
+
+function renderFeed() {
+  return render(
+    <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>
+      <NewsfeedContent />
+    </SWRConfig>,
+  );
+}
+
+beforeEach(() => {
+  jest.resetAllMocks();
+  global.fetch = jest.fn();
+  window.history.replaceState({}, "", "/");
+});
+
+describe("For You / Following tabs", () => {
+  it("are hidden for signed-out visitors, whose feed is the default view", async () => {
+    signedOut();
+    mockFetch();
+    renderFeed();
+
+    await screen.findByText("For You Paper");
+    expect(screen.queryByRole("tablist", { name: "Feed" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Following" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /my feed/i })).not.toBeInTheDocument();
+    expect(publicationCalls().map((c) => c.url)).toEqual([defaultFeedUrl()]);
+  });
+
+  it("ignore a Following link for signed-out visitors", async () => {
+    signedOut();
+    window.history.replaceState({}, "", "/?tab=publications&feed=following");
+    mockFetch();
+    renderFeed();
+
+    await screen.findByText("For You Paper");
+    expect(publicationCalls().every((c) => !c.url.includes("preset=following"))).toBe(true);
+  });
+
+  it("open on For You, the default view, for signed-in users", async () => {
+    signedIn();
+    mockFetch();
+    renderFeed();
+
+    await screen.findByText("For You Paper");
+    expect(screen.getByRole("tab", { name: "For You" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Following" })).toHaveAttribute("aria-selected", "false");
+    expect(screen.queryByRole("button", { name: /my feed/i })).not.toBeInTheDocument();
+    expect(publicationCalls().map((c) => c.url)).toEqual([defaultFeedUrl()]);
+    expect(screen.getByRole("button", { name: "Remove Top-5 & Top Field Journals" })).toBeInTheDocument();
+  });
+
+  it("switch to Following: followed researchers only, signed request, linkable URL", async () => {
+    signedIn();
+    mockFetch();
+    renderFeed();
+    await screen.findByText("For You Paper");
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Following" }));
+
+    await screen.findByText("Followed Paper");
+    expect(screen.getByRole("tab", { name: "Following" })).toHaveAttribute("aria-selected", "true");
+    const followingCall = publicationCalls().find((c) => c.url.includes("preset=following"));
+    expect(followingCall?.auth).toBe(`Bearer ${TOKEN}`);
+    // The user's own preset does not apply here, so its chip is hidden...
+    expect(screen.queryByRole("button", { name: "Remove Top-5 & Top Field Journals" })).not.toBeInTheDocument();
+    // ...but it stays in the URL for when they go back to For You.
+    const url = new URLSearchParams((mockReplace.mock.calls.at(-1)![0] as string).split("?")[1]);
+    expect(url.get("feed")).toBe("following");
+    expect(url.get("preset")).toBe("top5_and_field");
+
+    await user.click(screen.getByRole("tab", { name: "For You" }));
+    await screen.findByText("For You Paper");
+    const back = new URLSearchParams((mockReplace.mock.calls.at(-1)![0] as string).split("?")[1]);
+    expect(back.has("feed")).toBe(false);
+    expect(screen.getByRole("button", { name: "Remove Top-5 & Top Field Journals" })).toBeInTheDocument();
+  });
+
+  it("restore Following from the URL after a refresh", async () => {
+    signedIn();
+    window.history.replaceState({}, "", "/?tab=all&feed=following");
+    mockFetch();
+    renderFeed();
+
+    await screen.findByText("Followed Paper");
+    expect(screen.getByRole("tab", { name: "Following" })).toHaveAttribute("aria-selected", "true");
+    expect(publicationCalls().every((c) => c.url.includes("preset=following"))).toBe(true);
+  });
+
+  it("open old My Feed links (preset=following) on the Following tab", async () => {
+    signedIn();
+    window.history.replaceState({}, "", "/?tab=publications&preset=following");
+    mockFetch();
+    renderFeed();
+
+    await screen.findByText("Followed Paper");
+    expect(screen.getByRole("tab", { name: "Following" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("wait for the session before loading a Following link", async () => {
+    (useAuth as jest.Mock).mockReturnValue({
+      user: null, isAuthenticated: false, isLoading: true, accessToken: null,
+    });
+    window.history.replaceState({}, "", "/?tab=all&feed=following");
+    mockFetch();
+    renderFeed();
+
+    await waitFor(() => {
+      expect((global.fetch as jest.Mock).mock.calls.some(([u]: [string]) => u.includes("/api/jel-codes"))).toBe(true);
+    });
+    expect(publicationCalls()).toEqual([]);
+  });
+
+  it("point to the researcher directory when the user follows nobody", async () => {
+    signedIn();
+    window.history.replaceState({}, "", "/?tab=all&feed=following");
+    mockFetch({ followed: [], followingItems: [] });
+    renderFeed();
+
+    expect(await screen.findByText("You're not following anyone yet.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Browse researchers" })).toHaveAttribute("href", "/researchers");
+  });
+
+  it("offer all kinds of updates when followed researchers have none in this tab", async () => {
+    signedIn();
+    window.history.replaceState({}, "", "/?tab=publications&feed=following");
+    mockFetch({ followed: [7], followingItems: [] });
+    renderFeed();
+
+    expect(await screen.findByText("No updates from researchers you follow.")).toBeInTheDocument();
+    expect(screen.queryByText("You're not following anyone yet.")).not.toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Show all kinds of updates" }));
+    await waitFor(() => {
+      const url = new URLSearchParams((mockReplace.mock.calls.at(-1)![0] as string).split("?")[1]);
+      expect(url.get("tab")).toBe("all");
+      expect(url.get("feed")).toBe("following");
+    });
+  });
+});
