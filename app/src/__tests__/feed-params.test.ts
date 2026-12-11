@@ -58,6 +58,7 @@ describe("For You / Following view", () => {
     expect(parseFeedView(new URLSearchParams())).toBe("for_you");
     expect(parseFeedView(new URLSearchParams("tab=all&feed=following"))).toBe("following");
     expect(parseFeedView(new URLSearchParams("feed=nonsense"))).toBe("for_you");
+    expect(parseFeedView(new URLSearchParams("tab=all&feed=all"))).toBe("all");
   });
 
   it("maps old My Feed links (preset=following) to Following without keeping the preset", () => {
@@ -70,6 +71,12 @@ describe("For You / Following view", () => {
     const params = new URLSearchParams();
     const url = buildPublicationsUrl(1, 20, feedRequestFilters(filtersFromParams(params), parseTab(null), "for_you"));
     expect(url).toBe(defaultFeedUrl());
+  });
+
+  it("drops the user's preset on All", () => {
+    expect(feedRequestFilters({ preset: "top5_and_field", search: "trade" }, "all", "all")).toEqual({
+      search: "trade",
+    });
   });
 
   it("requests followed researchers in place of the user's preset", () => {

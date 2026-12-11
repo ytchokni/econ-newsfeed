@@ -66,7 +66,7 @@ function filtersToParams(
 ): URLSearchParams {
   const params = new URLSearchParams();
   params.set("tab", tab);
-  if (view === "following") params.set(FEED_VIEW_PARAM, "following");
+  if (view !== "for_you") params.set(FEED_VIEW_PARAM, view);
   if (page > 1) params.set("page", String(page));
   for (const key of FILTER_PARAM_KEYS) {
     const val = (filters as Record<string, string | undefined>)[key];
@@ -133,6 +133,7 @@ function datePresetToSince(key: DatePresetKey): string {
 const FEED_VIEW_DEFS: { key: FeedView; label: string }[] = [
   { key: "for_you", label: "For You" },
   { key: "following", label: "Following" },
+  { key: "all", label: "All" },
 ];
 
 const TAB_DEFS: { key: TabValue; label: string }[] = [
@@ -177,13 +178,15 @@ export default function NewsfeedContent() {
   });
   const [filters, setFilters] = useState<FeedFilters>(() => filtersFromParams(searchParams));
   const [feedView, setFeedView] = useState<FeedView>(() => parseFeedView(searchParams));
-  // Signed-out visitors have no Following feed: a Following link falls back
-  // to For You, also in the URL. While the session loads we can't tell yet.
-  if (feedView === "following" && !isAuthenticated && !authLoading) {
+  // Signed-out visitors have only For You: a Following or All link falls back
+  // to it, also in the URL. While the session loads we can't tell yet.
+  if (feedView !== "for_you" && !isAuthenticated && !authLoading) {
     setFeedView("for_you");
   }
   const view: FeedView = isAuthenticated ? feedView : "for_you";
   const following = view === "following";
+  // Presets belong to For You; Following and All set them aside (kept in the URL).
+  const presetsApply = view === "for_you";
   const feedTabRefs = useRef<Partial<Record<FeedView, HTMLButtonElement | null>>>({});
   const [datePreset, setDatePreset] = useState<DatePresetKey | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -212,8 +215,8 @@ export default function NewsfeedContent() {
     FEED_PAGE_SIZE,
     mergedFilters,
     accessToken,
-    // A Following link waits for the session instead of loading For You first.
-    !(feedView === "following" && authLoading),
+    // A Following or All link waits for the session instead of loading For You first.
+    !(feedView !== "for_you" && authLoading),
   );
   const { data: followingData } = useFollowing(following ? accessToken : null);
   const followsNobody = following && followingData?.researcher_ids.length === 0;
@@ -237,6 +240,8 @@ export default function NewsfeedContent() {
   // select them); only the selected tab is in the Tab order.
   const handleFeedTabKeyDown = useCallback(
     (e: KeyboardEvent<HTMLDivElement>) => {
+      // Leave shortcuts alone, e.g. Alt+Left/Right for the browser's back/forward.
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
       const keys = FEED_VIEW_DEFS.map((v) => v.key);
       const i = keys.indexOf(feedView);
       const target =
@@ -368,15 +373,15 @@ export default function NewsfeedContent() {
     handleFilterChange({ ...filters, since: undefined, until: undefined });
   }, [filters, handleFilterChange]);
 
-  // Following ignores presets, so its "clear" keeps the For You preset for later.
+  // Following and All ignore presets, so their "clear" keeps the For You preset for later.
   const clearAll = useCallback(() => {
     setDatePreset(null);
-    handleFilterChange(following && filters.preset ? { preset: filters.preset } : {});
-  }, [following, filters.preset, handleFilterChange]);
+    handleFilterChange(!presetsApply && filters.preset ? { preset: filters.preset } : {});
+  }, [presetsApply, filters.preset, handleFilterChange]);
 
   const drawerPresets = useMemo(
-    () => (following ? [] : drawerPresetsForTab(activeTab)),
-    [following, activeTab]
+    () => (presetsApply ? drawerPresetsForTab(activeTab) : []),
+    [presetsApply, activeTab]
   );
 
   /* ---------- build chips ---------- */
@@ -384,7 +389,7 @@ export default function NewsfeedContent() {
   const chips = useMemo<FilterChip[]>(() => {
     const result: FilterChip[] = [];
 
-    if (filters.preset && !following) {
+    if (filters.preset && presetsApply) {
       result.push({
         key: `preset:${filters.preset}`,
         label: PRESET_LABELS[filters.preset] ?? filters.preset,
@@ -470,11 +475,11 @@ export default function NewsfeedContent() {
     }
 
     return result;
-  }, [filters, following, selectedInstitutions, selectedJelCodes, jelLabelMap, selectedResearchers, researcherLabelMap, datePreset, handleFilterChange]);
+  }, [filters, presetsApply, selectedInstitutions, selectedJelCodes, jelLabelMap, selectedResearchers, researcherLabelMap, datePreset, handleFilterChange]);
 
   return (
     <div className="max-w-[800px] mx-auto px-6">
-      {/* For You / Following, for signed-in users */}
+      {/* For You / Following / All, for signed-in users */}
       {isAuthenticated && (
         <div
           role="tablist"
@@ -509,7 +514,7 @@ export default function NewsfeedContent() {
         </div>
       )}
 
-      {/* The feed, the panel of the For You / Following tabs when signed in */}
+      {/* The feed, the panel of the For You / Following / All tabs when signed in */}
       <div
         id="feed-panel"
         {...(isAuthenticated ? { role: "tabpanel", "aria-labelledby": `feed-tab-${feedView}` } : {})}

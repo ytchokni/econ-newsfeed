@@ -144,16 +144,44 @@ describe("For You / Following tabs", () => {
     expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", followingTab.id);
     await screen.findByText("Followed Paper");
 
+    const allTab = screen.getByRole("tab", { name: "All" });
+    await user.keyboard("{ArrowRight}");
+    expect(allTab).toHaveFocus();
+    expect(allTab).toHaveAttribute("aria-selected", "true");
     await user.keyboard("{ArrowRight}");
     expect(forYou).toHaveFocus();
     expect(forYou).toHaveAttribute("aria-selected", "true");
     await user.keyboard("{ArrowLeft}");
-    expect(followingTab).toHaveFocus();
+    expect(allTab).toHaveFocus();
     await user.keyboard("{Home}");
     expect(forYou).toHaveFocus();
     await user.keyboard("{End}");
-    expect(followingTab).toHaveFocus();
-    expect(followingTab).toHaveAttribute("aria-selected", "true");
+    expect(allTab).toHaveFocus();
+    expect(allTab).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("leave arrow keys with Alt, Ctrl or Meta to the browser", async () => {
+    signedIn();
+    mockFetch();
+    renderFeed();
+    await screen.findByText("For You Paper");
+
+    const forYou = screen.getByRole("tab", { name: "For You" });
+    forYou.focus();
+    for (const modifier of ["altKey", "ctrlKey", "metaKey"] as const) {
+      for (const key of ["ArrowRight", "ArrowLeft", "Home", "End"]) {
+        const event = new KeyboardEvent("keydown", { key, [modifier]: true, bubbles: true, cancelable: true });
+        forYou.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(false);
+      }
+    }
+    expect(forYou).toHaveFocus();
+    expect(forYou).toHaveAttribute("aria-selected", "true");
+
+    // Without a modifier the same key still moves.
+    const user = userEvent.setup();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: "Following" })).toHaveFocus();
   });
 
   it("have no tab panel for signed-out visitors", async () => {
@@ -202,6 +230,64 @@ describe("For You / Following tabs", () => {
     const back = new URLSearchParams((mockReplace.mock.calls.at(-1)![0] as string).split("?")[1]);
     expect(back.has("feed")).toBe(false);
     expect(screen.getByRole("button", { name: "Remove Top-5 & Top Field Journals" })).toBeInTheDocument();
+  });
+
+  it("show every update without a preset on All, and keep the preset for For You", async () => {
+    signedIn();
+    mockFetch();
+    renderFeed();
+    await screen.findByText("For You Paper");
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["For You", "Following", "All"]);
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "All" }));
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "All" })).toHaveAttribute("aria-selected", "true");
+      const last = publicationCalls().at(-1)!;
+      expect(last.url).toBe(
+        "/api/publications?page=1&per_page=20&status=revise_and_resubmit%2Caccepted%2Cpublished&event_type=status_change",
+      );
+    });
+    expect(publicationCalls().at(-1)!.auth).toBeUndefined();
+    expect(screen.queryByRole("button", { name: "Remove Top-5 & Top Field Journals" })).not.toBeInTheDocument();
+    const url = new URLSearchParams((mockReplace.mock.calls.at(-1)![0] as string).split("?")[1]);
+    expect(url.get("feed")).toBe("all");
+    expect(url.get("preset")).toBe("top5_and_field");
+
+    await user.click(screen.getByRole("tab", { name: "For You" }));
+    expect(await screen.findByRole("button", { name: "Remove Top-5 & Top Field Journals" })).toBeInTheDocument();
+    const back = new URLSearchParams((mockReplace.mock.calls.at(-1)![0] as string).split("?")[1]);
+    expect(back.has("feed")).toBe(false);
+  });
+
+  it("restore All from the URL after a refresh", async () => {
+    signedIn();
+    window.history.replaceState({}, "", "/?tab=all&feed=all&preset=top20");
+    mockFetch();
+    renderFeed();
+
+    await screen.findByText("For You Paper");
+    expect(screen.getByRole("tab", { name: "All" })).toHaveAttribute("aria-selected", "true");
+    expect(publicationCalls().map((c) => c.url)).toEqual(["/api/publications?page=1&per_page=20"]);
+  });
+
+  it("fall back to For You on an All link for signed-out visitors", async () => {
+    signedOut();
+    window.history.replaceState({}, "", "/?tab=publications&feed=all");
+    mockFetch();
+    renderFeed();
+
+    await screen.findByText("For You Paper");
+    expect(publicationCalls().map((c) => c.url)).toEqual([
+      "/api/publications?page=1&per_page=20&status=revise_and_resubmit%2Caccepted%2Cpublished&event_type=status_change",
+    ]);
+    expect(screen.queryByRole("tab", { name: "All" })).not.toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "All" }));
+    await waitFor(() => expect(mockReplace).toHaveBeenCalled());
+    for (const [next] of mockReplace.mock.calls as [string][]) {
+      expect(next).not.toContain("feed=");
+    }
   });
 
   it("restore Following from the URL after a refresh", async () => {
