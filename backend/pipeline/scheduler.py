@@ -281,7 +281,7 @@ class _ExtractionClaims:
     `long_reread_slots` long-page re-reads run at once.
 
     A long re-read turned away because the slots are full blocks its
-    researcher's other pages, in every loop, until it is claimed (or
+    researcher's never-extracted pages, in every loop, until it is claimed (or
     `_EXTRACTION_REQUEUE_SECONDS` pass without a loop meeting it again, e.g.
     it left the queue). The queue puts a researcher's never-extracted pages
     after its pending changed pages so the changed page's read emits the
@@ -317,15 +317,21 @@ class _ExtractionClaims:
                 if researcher_id is not None:
                     self._waiting[researcher_id] = (url_id, now + _EXTRACTION_REQUEUE_SECONDS)
                 return False
-            if waiting is not None and waiting[0] != url_id:
+            if waiting is not None and row.get('never_extracted'):
                 return False  # this researcher's long re-read goes first
             self._urls.add(url_id)
             if researcher_id is not None:
                 self._researchers.add(researcher_id)
-                self._waiting.pop(researcher_id, None)
+                if waiting is not None and waiting[0] == url_id:
+                    del self._waiting[researcher_id]
             if row.get('long_reread'):
                 self._long.add(url_id)
             return True
+
+    def finished(self, row: dict) -> bool:
+        """True if a loop already extracted this version of the page."""
+        with self._lock:
+            return self._done.get(row['id'], object()) == row.get('content_hash')
 
     def release(self, row: dict, completed: bool) -> None:
         with self._lock:
@@ -1093,7 +1099,9 @@ def _extraction_worker_loop(claims: "_ExtractionClaims | None" = None) -> None:
             if row.get('never_extracted') and researcher_id in held_back:
                 continue
             if not claims.claim(row):
-                if not row.get('never_extracted') and researcher_id is not None:
+                # A page another loop already finished holds nothing back.
+                if (not row.get('never_extracted') and researcher_id is not None
+                        and not claims.finished(row)):
                     held_back.add(researcher_id)
                 continue  # another loop has this page or researcher
             attempted += 1

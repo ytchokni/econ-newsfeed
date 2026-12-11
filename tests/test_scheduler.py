@@ -1231,6 +1231,17 @@ class TestParallelExtractionLoops:
         claims.release(waiting, completed=True)
         assert claims.claim(new_page)
 
+    def test_waiting_reread_blocks_only_new_pages_not_changed_ones(self):
+        """Ordinary changed pages make the feed's diffs and need not wait."""
+        claims = scheduler._ExtractionClaims(long_reread_slots=1)
+        assert claims.claim(self._row(1, 10, long_reread=True))
+        assert not claims.claim(self._row(2, 20, long_reread=True))
+        changed = self._row(3, 20)
+        assert claims.claim(changed)
+        claims.release(changed, completed=True)
+        # Taking the changed page did not lift the block on the new page.
+        assert not claims.claim(self._row(4, 20, never=True))
+
     def test_block_lapses_when_no_loop_meets_the_reread_again(self):
         claims = scheduler._ExtractionClaims(long_reread_slots=1)
         assert claims.claim(self._row(1, 10, long_reread=True))
@@ -1283,6 +1294,15 @@ class TestParallelExtractionLoops:
         done, _ = self._run_one_batch(
             claims, batch, on_extract=lambda row: claims.release(elsewhere, completed=True))
         assert done == [3]
+
+    def test_page_another_loop_finished_holds_nothing_back(self):
+        claims = scheduler._ExtractionClaims(long_reread_slots=1)
+        finished = self._row(1, 10)
+        assert claims.claim(finished)
+        claims.release(finished, completed=True)
+        batch = [finished, self._row(2, 10, never=True), self._row(3, 30, never=True)]
+        done, _ = self._run_one_batch(claims, batch)
+        assert done == [2, 3]
 
     def test_loop_repolls_after_a_long_reread_so_the_slot_takes_the_next(self):
         claims = scheduler._ExtractionClaims(long_reread_slots=1)
