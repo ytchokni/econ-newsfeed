@@ -109,6 +109,59 @@ describe("For You / Following tabs", () => {
 
     await screen.findByText("For You Paper");
     expect(publicationCalls().every((c) => !c.url.includes("preset=following"))).toBe(true);
+    // A later filter change does not write it back into the URL.
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "All" }));
+    await waitFor(() => {
+      const url = new URLSearchParams((mockReplace.mock.calls.at(-1)![0] as string).split("?")[1]);
+      expect(url.get("tab")).toBe("all");
+    });
+    for (const [next] of mockReplace.mock.calls as [string][]) {
+      expect(next).not.toContain("feed=following");
+    }
+  });
+
+  it("support arrow keys, Home and End with one tab stop", async () => {
+    signedIn();
+    mockFetch();
+    renderFeed();
+    await screen.findByText("For You Paper");
+
+    const forYou = screen.getByRole("tab", { name: "For You" });
+    const followingTab = screen.getByRole("tab", { name: "Following" });
+    expect(forYou).toHaveAttribute("tabindex", "0");
+    expect(followingTab).toHaveAttribute("tabindex", "-1");
+    expect(forYou).toHaveAttribute("aria-controls", "feed-panel");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", forYou.id);
+
+    const user = userEvent.setup();
+    forYou.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(followingTab).toHaveFocus();
+    expect(followingTab).toHaveAttribute("aria-selected", "true");
+    expect(followingTab).toHaveAttribute("tabindex", "0");
+    expect(forYou).toHaveAttribute("tabindex", "-1");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", followingTab.id);
+    await screen.findByText("Followed Paper");
+
+    await user.keyboard("{ArrowRight}");
+    expect(forYou).toHaveFocus();
+    expect(forYou).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{ArrowLeft}");
+    expect(followingTab).toHaveFocus();
+    await user.keyboard("{Home}");
+    expect(forYou).toHaveFocus();
+    await user.keyboard("{End}");
+    expect(followingTab).toHaveFocus();
+    expect(followingTab).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("have no tab panel for signed-out visitors", async () => {
+    signedOut();
+    mockFetch();
+    renderFeed();
+    await screen.findByText("For You Paper");
+    expect(screen.queryByRole("tabpanel")).not.toBeInTheDocument();
   });
 
   it("open on For You, the default view, for signed-in users", async () => {
