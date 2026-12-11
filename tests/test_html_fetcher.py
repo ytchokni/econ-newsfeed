@@ -530,3 +530,54 @@ class TestUnchangedPathBackfill:
         sql, _ = mock_execute.call_args[0]
         assert "SET timestamp" in sql
         assert "content = IF(content IS NULL OR content = ''" in sql
+
+
+
+class TestRecentFetchWindow:
+    """Consecutive scheduled passes must each fetch every URL.
+
+    Prod (Nov-Dec 2026): passes started 24h apart, the previous pass reached
+    its URLs 0-3h after it started and the next one reached them sooner, so
+    with a 24h window they were all under 24h old: every other pass skipped
+    nearly every URL and pages were fetched every 48h.
+    """
+
+    @staticmethod
+    def _skipped(age_hours, interval_h):
+        from datetime import datetime, timedelta, timezone
+        fetched_at = datetime.now(timezone.utc) - timedelta(hours=age_hours)
+        with patch.dict("os.environ", {"SCRAPE_INTERVAL_HOURS": str(interval_h)}), \
+             patch.object(HTMLFetcher, "get_fetch_timestamp", return_value=fetched_at):
+            return HTMLFetcher._was_fetched_recently(1)
+
+    @pytest.mark.parametrize("interval_h", [24, 48])
+    def test_next_pass_fetches_urls_the_previous_pass_reached_late(self, interval_h):
+        # Previous pass reached URL i at offset prev[i] hours after it started;
+        # the next pass starts interval_h later and, skipping nothing yet,
+        # reaches them at nxt[i]. Prod passes took ~3h, a serial one ~17h.
+        prev = [0.0, 1.0, 2.5, 3.0, 11.0]
+        nxt = [0.0, 0.1, 0.2, 0.3, 0.5]
+        for p, n in zip(prev, nxt):
+            age = interval_h + n - p
+            assert not self._skipped(age, interval_h), (p, n, age)
+
+    def test_url_fetched_in_the_last_hours_is_still_skipped(self):
+        # A manual /api/scrape right after a scheduled pass fetches nothing twice.
+        assert self._skipped(1, 24)
+        assert self._skipped(11.5, 24)
+        assert not self._skipped(12.5, 24)
+
+    def test_never_fetched_url_is_not_skipped(self):
+        with patch.object(HTMLFetcher, "get_fetch_timestamp", return_value=None):
+            assert not HTMLFetcher._was_fetched_recently(1)
+
+    def test_fetch_and_save_goes_on_to_fetch_a_url_from_the_previous_pass(self):
+        from datetime import datetime, timedelta, timezone
+        fetched_at = datetime.now(timezone.utc) - timedelta(hours=21)
+        with patch.dict("os.environ", {"SCRAPE_INTERVAL_HOURS": "24"}), \
+             patch.object(HTMLFetcher, "get_fetch_timestamp", return_value=fetched_at), \
+             patch.object(HTMLFetcher, "validate_url_with_pin",
+                          return_value=(False, None)) as validate, \
+             patch("backend.pipeline.html_fetcher.record_url_fetch_failure"):
+            HTMLFetcher.fetch_and_save_if_changed(1, "https://example.com/", 1)
+        validate.assert_called_once()
