@@ -65,10 +65,12 @@ describe("contact page (Impressum)", () => {
     expect(screen.getAllByText(/EconNewsfeedBot/).length).toBeGreaterThan(0);
   });
 
-  it("marks the address as missing when CONTACT_EMAIL is not set", () => {
+  it("leaves the email lines out when CONTACT_EMAIL is not set, with no placeholder", () => {
     render(<ContactPage />);
-    expect(screen.getByText(/set CONTACT_EMAIL/)).toBeInTheDocument();
+    const text = document.body.textContent || "";
+    expect(text).not.toMatch(/CONTACT_EMAIL|TO BE COMPLETED|not configured|Email:/);
     expect(screen.queryByRole("link", { name: "Request removal by email" })).toBeNull();
+    expect(screen.getAllByText(/EconNewsfeedBot/).length).toBeGreaterThan(0);
   });
 });
 
@@ -101,6 +103,18 @@ describe("privacy page", () => {
       "href",
       expect.stringMatching(/^mailto:owner@example\.test/),
     );
+  });
+
+  it("without CONTACT_EMAIL, drops the email lines and sends removal requests to /contact", () => {
+    render(<PrivacyPage />);
+    const text = document.body.textContent || "";
+    expect(text).not.toMatch(/CONTACT_EMAIL|TO BE COMPLETED|not configured|Email:|\[|null/);
+    expect(text).toContain("The controller under the GDPR is Yogam Tchokni, Germany. See also the Impressum.");
+    const researchers = document.getElementById("researchers")!;
+    expect(within(researchers).getByRole("link", { name: "Request removal" })).toHaveAttribute(
+      "href", "/contact#researchers",
+    );
+    expect(screen.getByRole("link", { name: "contact page" })).toHaveAttribute("href", "/contact");
   });
 });
 

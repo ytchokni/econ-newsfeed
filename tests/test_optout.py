@@ -7,6 +7,7 @@ from urllib.robotparser import RobotFileParser
 import pytest
 
 import backend.optout as optout
+from backend.discovery.mining_store import source_key
 from backend.database import optouts
 from backend.database.optouts import full_name_hash, name_hash, url_hash, url_key_hash
 
@@ -169,12 +170,14 @@ class FakeCursor:
     def execute(self, sql, params=None):
         q = " ".join(sql.split())
         self.db.calls.append((q, params))
-        if q.startswith("SELECT id, first_name, last_name FROM researchers"):
+        if q.startswith("SELECT id, first_name, last_name, openalex_author_id FROM researchers"):
             self.rows = [self.db.person] if self.db.person else []
         elif q.startswith("SELECT id, url, page_type FROM researcher_urls"):
             self.rows = self.db.urls
         elif q.startswith("SELECT a.publication_id"):
             self.rows = self.db.papers
+        elif q.startswith("SELECT id, researcher_id, name, url, source_url, urls FROM site_mining_candidates"):
+            self.rows = self.db.candidates
         elif "information_schema.tables" in q:
             self.rows = [{"n": 1}]
         elif q.startswith("INSERT INTO researcher_optouts"):
@@ -194,12 +197,29 @@ class FakeCursor:
 class FakeConn:
     def __init__(self, person=True):
         self.calls = []
-        self.person = {"id": 5, "first_name": "Jane", "last_name": "Doe"} if person else None
+        self.person = ({"id": 5, "first_name": "Jane", "last_name": "Doe",
+                        "openalex_author_id": "A123"} if person else None)
         self.urls = [
             {"id": 1, "url": "https://janedoe.example/", "page_type": "HOME"},
             {"id": 2, "url": "https://janedoe.example/papers", "page_type": "PUBLICATIONS"},
         ]
         self.papers = [{"id": 10, "shared": 0}, {"id": 11, "shared": 1}, {"id": 12, "shared": 0}]
+        ideas = "https://ideas.repec.org/e/pdo1.html"
+        self.candidates = [
+            # Her own candidate (with her IDEAS profile as source).
+            {"id": 1, "researcher_id": 5, "name": "Jane Doe", "url": "https://janedoe.example/",
+             "source_url": ideas, "urls": "[]"},
+            # Unknown-person rows: an alias of her page, her name, her page in a bundle.
+            {"id": 2, "researcher_id": None, "name": "J. Doe", "url": "http://www.janedoe.example/papers/",
+             "source_url": "https://bob.example/", "urls": None},
+            {"id": 3, "researcher_id": None, "name": "jane  DOE", "url": "https://other.example/",
+             "source_url": "https://bob.example/", "urls": None},
+            {"id": 4, "researcher_id": None, "name": "Lab", "url": "https://lab.example/",
+             "source_url": "https://bob.example/",
+             "urls": json.dumps([{"url": "https://janedoe.example/", "page_type": "HOME"}])},
+            {"id": 6, "researcher_id": None, "name": "Carol White", "url": "https://carol.example/",
+             "source_url": "https://bob.example/", "urls": None},
+        ]
         self.commits = self.rollbacks = 0
         self.closed = False
 
@@ -233,13 +253,13 @@ def test_dry_run_reports_and_changes_nothing():
         "researcher_id": 5, "name": "Jane Doe",
         "urls": ["https://janedoe.example/", "https://janedoe.example/papers"],
         "papers_deleted": 2, "papers_kept_for_coauthors": 1,
-        "miner_hold": True, "applied": False,
+        "miner_candidates_deleted": 4, "applied": False,
     }
     assert not [q for q in db.sql() if q.startswith(WRITES)]
     assert db.commits == 0 and db.closed
 
 
-def test_apply_tombstones_deletes_and_holds_in_one_commit():
+def test_apply_tombstones_and_deletes_plaintext_in_one_commit():
     db = FakeConn()
     with patch.object(optout, "get_connection", return_value=db):
         result = optout.opt_out_researcher(5, apply=True)
@@ -257,11 +277,22 @@ def test_apply_tombstones_deletes_and_holds_in_one_commit():
     assert any(q.startswith("UPDATE papers SET source_url = NULL") for q in sql)
     assert any(q.startswith("UPDATE feed_events SET event_source_url = NULL") for q in sql)
 
-    hold_sql, hold = next((q, p) for q, p in db.calls if q.startswith("INSERT INTO site_mining_candidates"))
-    assert "'rejected'" in hold_sql
-    assert json.loads(hold[4]) == {"identity_hold": True, "opt_out": True}
-    assert "Jane" not in hold[1]
-    assert [u["url"] for u in json.loads(hold[6])] == ["https://janedoe.example/", "https://janedoe.example/papers"]
+    urls = ["https://janedoe.example/", "https://janedoe.example/papers"]
+    assert ("DELETE FROM paper_urls WHERE paper_id IN (%s) AND url IN (%s,%s)", [11, *urls]) in db.calls
+    assert ("UPDATE paper_snapshots SET source_url = NULL WHERE paper_id IN (%s) AND source_url IN (%s,%s)",
+            [11, *urls]) in db.calls
+    assert ("UPDATE llm_usage SET context_url = NULL WHERE context_url IN (%s,%s)", urls) in db.calls
+
+    # The miner's plaintext rows about her go; nothing new is written there.
+    assert ("DELETE FROM site_mining_candidates WHERE id IN (%s,%s,%s,%s)", [1, 2, 3, 4]) in db.calls
+    assert not any(q.startswith("INSERT INTO site_mining_candidates") for q in sql)
+    keys = next(p for q, p in db.calls if q.startswith("DELETE FROM site_mining_sources"))
+    expected = {source_key(kind, u) for kind in ("cached", "repec_author")
+                for u in [*urls, "https://ideas.repec.org/e/pdo1.html"]}
+    expected.add(source_key("openalex_orcid", "openalex:A123"))
+    assert set(keys) == expected
+    # Pages where she was only mentioned keep their checkpoints.
+    assert source_key("cached", "https://bob.example/") not in keys
     assert sql[-1] == "DELETE FROM researchers WHERE id = %s"
     assert any(q.startswith("CREATE TABLE IF NOT EXISTS site_mining_candidates") for q in sql)
 
@@ -273,13 +304,14 @@ def test_unknown_researcher_raises_and_rolls_back():
     assert db.commits == 0 and db.rollbacks >= 1 and db.closed
 
 
-def test_researcher_without_urls_gets_no_miner_hold_but_is_tombstoned():
+def test_researcher_without_urls_is_tombstoned_by_name():
     db = FakeConn()
     db.urls = []
     with patch.object(optout, "get_connection", return_value=db):
         result = optout.opt_out_researcher(5, apply=True)
-    assert result["miner_hold"] is False
-    assert not any(q.startswith("INSERT INTO site_mining_candidates") for q in db.sql())
+    # Her own and her name's candidates still go; no URL-based deletes run.
+    assert result["miner_candidates_deleted"] == 2
+    assert not any(q.startswith(("UPDATE llm_usage", "DELETE FROM paper_urls")) for q in db.sql())
     assert any(q.startswith("INSERT INTO researcher_optouts") for q in db.sql())
 
 

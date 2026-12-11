@@ -21,7 +21,13 @@ export default function PrivacyPage() {
       <LegalSection title="1. Who is responsible">
         <p>
           The controller under the GDPR is{" "}
-          {[SITE_OWNER.name, ...ownerAddressLines()].join(", ")}. Email: <ContactAddress email={email} />. See
+          {[SITE_OWNER.name, ...ownerAddressLines()].join(", ")}.
+          {email && (
+            <>
+              {" "}Email: <ContactAddress email={email} />.
+            </>
+          )}{" "}
+          See
           also the <Link href="/contact" className="text-[var(--link)] hover:underline">Impressum</Link>.
         </p>
       </LegalSection>
@@ -126,7 +132,17 @@ export default function PrivacyPage() {
         <p>
           You have the right to access (Art. 15 GDPR), rectification (Art. 16), erasure (Art. 17),
           restriction of processing (Art. 18), data portability (Art. 20) and to object
-          (Art. 21). Email <ContactAddress email={email} /> to exercise them. You can also complain
+          (Art. 21).{" "}
+          {email ? (
+            <>Email <ContactAddress email={email} /> to exercise them.</>
+          ) : (
+            <>
+              Use the contact details on the{" "}
+              <Link href="/contact" className="text-[var(--link)] hover:underline">contact page</Link>{" "}
+              to exercise them.
+            </>
+          )}{" "}
+          You can also complain
           to a data protection supervisory authority (Art. 77), in particular in the EU member
           state where you live or work or where you believe the infringement took place.
         </p>

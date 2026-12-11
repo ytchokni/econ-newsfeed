@@ -22,9 +22,11 @@ export default function ContactPage() {
             </span>
           ))}
         </address>
-        <p>
-          Email: <ContactAddress email={email} />
-        </p>
+        {email && (
+          <p>
+            Email: <ContactAddress email={email} />
+          </p>
+        )}
       </LegalSection>
 
       <LegalSection title="Verantwortlich für den Inhalt (§ 18 Abs. 2 MStV)">
@@ -41,11 +43,13 @@ export default function ContactPage() {
           and papers, delete the cached copies of your pages, stop crawling your website, and
           keep you from being added again.
         </p>
-        <p>
-          <RemovalLink href={genericRemovalMailto(email)}>Request removal by email</RemovalLink>.
-          Every researcher page also has a &ldquo;Request removal&rdquo; link that fills in the
-          details for you.
-        </p>
+        {email && (
+          <p>
+            <RemovalLink href={genericRemovalMailto(email)}>Request removal by email</RemovalLink>.
+            Every researcher page also has a &ldquo;Request removal&rdquo; link that fills in the
+            details for you.
+          </p>
+        )}
         <p>
           Site owners can also block our crawler in <code>robots.txt</code> with{" "}
           <code>User-agent: EconNewsfeedBot</code>. It identifies itself as{" "}

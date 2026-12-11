@@ -24,7 +24,7 @@ export function ownerAddressLines(): string[] {
   );
 }
 
-export const PRIVACY_LAST_UPDATED = "2026-11-27";
+export const PRIVACY_LAST_UPDATED = "2026-12-11";
 
 /** Public contact address from CONTACT_EMAIL, or null if not configured. */
 export function getContactEmail(): string | null {

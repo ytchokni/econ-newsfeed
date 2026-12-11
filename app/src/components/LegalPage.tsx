@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { ReactNode } from "react";
 
 export function LegalPage({ title, children }: { title: string; children: ReactNode }) {
@@ -18,18 +19,19 @@ export function LegalSection({ id, title, children }: { id?: string; title: stri
   );
 }
 
-export function ContactAddress({ email }: { email: string | null }) {
-  return email ? (
-    <a href={`mailto:${email}`} className="text-[var(--link)] hover:underline">{email}</a>
-  ) : (
-    <span>[TO BE COMPLETED BY SITE OWNER: set CONTACT_EMAIL]</span>
-  );
+// Without CONTACT_EMAIL the pages leave the email lines out and send removal
+// requests to the contact page; they never show placeholder text.
+
+export function ContactAddress({ email }: { email: string }) {
+  return <a href={`mailto:${email}`} className="text-[var(--link)] hover:underline">{email}</a>;
 }
 
 export function RemovalLink({ href, children }: { href: string | null; children: ReactNode }) {
   return href ? (
     <a href={href} className="font-medium text-[var(--link)] hover:underline">{children}</a>
   ) : (
-    <span className="font-medium">{children} (contact address not configured yet)</span>
+    <Link href="/contact#researchers" className="font-medium text-[var(--link)] hover:underline">
+      Request removal
+    </Link>
   );
 }

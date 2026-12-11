@@ -562,20 +562,6 @@ def test_preflight_holds_bundle_with_url_opted_out_after_enqueue(db):
     assert db.url_inserts == 0
 
 
-def test_opt_out_hold_row_blocks_urls_through_rejected_list(db):
-    hold_urls = [{"url": "https://alice-economist.example/research", "page_type": "RESEARCH"}]
-    db.candidates[99] = dict(
-        id=99, candidate_key="k", researcher_id=None, name="[opted-out researcher]",
-        url="https://alice-economist.example/research", source_url="https://alice-economist.example/research",
-        source_kind="opt_out", evidence=json.dumps({"identity_hold": True, "opt_out": True}),
-        status="rejected", urls=json.dumps(hold_urls), attempts=0,
-        updated_at=module._utcnow(), next_attempt_at=module._utcnow(),
-    )
-    with MiningStore(apply=True) as store:
-        result = approve(store, queued(store))
-        assert result["held"]
-    assert db.url_inserts == 0
-
 
 def _bare_store(tables=()):
     store = MiningStore(apply=False)
