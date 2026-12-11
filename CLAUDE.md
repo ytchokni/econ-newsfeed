@@ -235,8 +235,9 @@ researchers or URLs must check `name_optout_query()` / use `add_researcher_url()
 skip opted-out URLs regardless.
 
 **Legal pages:** `/contact` (Impressum, § 5 DDG; `/impressum` redirects there)
-and `/privacy` read `CONTACT_EMAIL` on the Next.js server; owner name and address
-are placeholders in `app/src/lib/site-info.ts`. Crawlers send
+and `/privacy` read `CONTACT_EMAIL` on the Next.js server; the owner's name and
+postal address live in `app/src/lib/site-info.ts` (address lines that are `null`
+are left out, never shown as placeholders). Crawlers send
 `EconNewsfeedBot/1.0 (+<FRONTEND_URL>/contact)` and honor robots.txt groups for
 `EconNewsfeedBot`.
 

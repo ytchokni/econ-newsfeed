@@ -47,12 +47,14 @@ describe("removal mailto links", () => {
 });
 
 describe("contact page (Impressum)", () => {
-  it("shows the owner, remaining placeholders and the configured address", () => {
+  it("shows the owner and the configured address, with no placeholder text", () => {
     process.env.CONTACT_EMAIL = "owner@example.test";
     render(<ContactPage />);
     expect(screen.getByRole("heading", { name: /Impressum \(Angaben gemäß § 5 DDG\)/ })).toBeInTheDocument();
     expect(screen.getAllByText(/Yogam Tchokni/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/TO BE COMPLETED BY SITE OWNER: street/).length).toBeGreaterThan(0);
+    expect(screen.getByText("Germany")).toBeInTheDocument();
+    // Unset address lines are left out, not shown as placeholders.
+    expect(document.body.textContent).not.toMatch(/TO BE COMPLETED|address as above|null/);
     expect(screen.getByRole("link", { name: "owner@example.test" })).toHaveAttribute(
       "href",
       "mailto:owner@example.test",
@@ -89,10 +91,11 @@ describe("privacy page", () => {
       "Email sign-in",
       "one-way hash",
       "How long we keep data",
-      "TO BE COMPLETED BY SITE OWNER",
+      "The controller under the GDPR is Yogam Tchokni, Germany.",
     ]) {
       expect(text).toContain(expected);
     }
+    expect(text).not.toMatch(/TO BE COMPLETED|\[|null/);
     const researchers = document.getElementById("researchers")!;
     expect(within(researchers).getByRole("link", { name: "Request removal by email" })).toHaveAttribute(
       "href",

@@ -2,17 +2,27 @@
 // Server-only: reads env vars at request/build time.
 
 /**
- * Fields only the site owner can fill in. They render as clearly marked
- * placeholders until replaced here. Do not guess them.
+ * Site owner details. The postal address is left out until the owner adds it
+ * (§ 5 DDG expects one); unset lines are omitted, never shown as placeholders.
  */
-export const SITE_OWNER = {
+export const SITE_OWNER: {
+  name: string;
+  street: string | null;
+  city: string | null;
+  country: string;
+} = {
   name: "Yogam Tchokni",
-  street: "[TO BE COMPLETED BY SITE OWNER: street and number]",
-  city: "[TO BE COMPLETED BY SITE OWNER: postcode and city]",
+  street: null,
+  city: null,
   country: "Germany",
-  supervisoryAuthority:
-    "[TO BE COMPLETED BY SITE OWNER: data protection authority of your federal state]",
-} as const;
+};
+
+/** The owner's postal address lines that are set (street, city, country). */
+export function ownerAddressLines(): string[] {
+  return [SITE_OWNER.street, SITE_OWNER.city, SITE_OWNER.country].filter(
+    (line): line is string => Boolean(line),
+  );
+}
 
 export const PRIVACY_LAST_UPDATED = "2026-11-27";
 

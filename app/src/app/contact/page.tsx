@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { ContactAddress, LegalPage, LegalSection, RemovalLink } from "@/components/LegalPage";
 import { genericRemovalMailto } from "@/lib/removal";
-import { getContactEmail, SITE_OWNER } from "@/lib/site-info";
+import { getContactEmail, ownerAddressLines, SITE_OWNER } from "@/lib/site-info";
 
 export const metadata: Metadata = {
   title: "Contact & Impressum — Econ Newsfeed",
@@ -15,13 +15,12 @@ export default function ContactPage() {
     <LegalPage title="Contact & Impressum">
       <LegalSection title="Impressum (Angaben gemäß § 5 DDG)">
         <address className="not-italic">
-          {SITE_OWNER.name}
-          <br />
-          {SITE_OWNER.street}
-          <br />
-          {SITE_OWNER.city}
-          <br />
-          {SITE_OWNER.country}
+          {[SITE_OWNER.name, ...ownerAddressLines()].map((line, i) => (
+            <span key={line}>
+              {i > 0 && <br />}
+              {line}
+            </span>
+          ))}
         </address>
         <p>
           Email: <ContactAddress email={email} />
@@ -30,7 +29,8 @@ export default function ContactPage() {
 
       <LegalSection title="Verantwortlich für den Inhalt (§ 18 Abs. 2 MStV)">
         <p>
-          {SITE_OWNER.name}, address as above.
+          {SITE_OWNER.name}
+          {SITE_OWNER.street ? ", address as above." : ""}
         </p>
       </LegalSection>
 

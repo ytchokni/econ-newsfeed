@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { ContactAddress, LegalPage, LegalSection, RemovalLink } from "@/components/LegalPage";
 import { genericRemovalMailto } from "@/lib/removal";
-import { getContactEmail, PRIVACY_LAST_UPDATED, SITE_OWNER } from "@/lib/site-info";
+import { getContactEmail, ownerAddressLines, PRIVACY_LAST_UPDATED, SITE_OWNER } from "@/lib/site-info";
 
 export const metadata: Metadata = {
   title: "Privacy — Econ Newsfeed",
@@ -20,8 +20,8 @@ export default function PrivacyPage() {
 
       <LegalSection title="1. Who is responsible">
         <p>
-          The controller under the GDPR is {SITE_OWNER.name}, {SITE_OWNER.street},{" "}
-          {SITE_OWNER.city}, {SITE_OWNER.country}. Email: <ContactAddress email={email} />. See
+          The controller under the GDPR is{" "}
+          {[SITE_OWNER.name, ...ownerAddressLines()].join(", ")}. Email: <ContactAddress email={email} />. See
           also the <Link href="/contact" className="text-[var(--link)] hover:underline">Impressum</Link>.
         </p>
       </LegalSection>
@@ -92,7 +92,7 @@ export default function PrivacyPage() {
         <p>
           When you visit the site, our hosting providers process your IP address, browser
           information and the requested page to deliver the site and keep it secure (Art. 6(1)(f)
-          GDPR). Logs are kept for [TO BE COMPLETED BY SITE OWNER: log retention period].
+          GDPR).
         </p>
       </LegalSection>
 
@@ -108,8 +108,7 @@ export default function PrivacyPage() {
         </ul>
         <p>
           Transfers to the USA rely on the EU-U.S. Data Privacy Framework or the EU Standard
-          Contractual Clauses. [TO BE COMPLETED BY SITE OWNER: confirm the mechanism and
-          data processing agreement for each provider.]
+          Contractual Clauses.
         </p>
       </LegalSection>
 
@@ -128,8 +127,8 @@ export default function PrivacyPage() {
           You have the right to access (Art. 15 GDPR), rectification (Art. 16), erasure (Art. 17),
           restriction of processing (Art. 18), data portability (Art. 20) and to object
           (Art. 21). Email <ContactAddress email={email} /> to exercise them. You can also complain
-          to a data protection supervisory authority (Art. 77), for example{" "}
-          {SITE_OWNER.supervisoryAuthority}.
+          to a data protection supervisory authority (Art. 77), in particular in the EU member
+          state where you live or work or where you believe the infringement took place.
         </p>
         <p>
           We do not make automated decisions with legal or similarly significant effects about
