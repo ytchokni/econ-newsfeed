@@ -14,7 +14,11 @@ jest.mock("next/navigation", () => ({
   usePathname: () => "/",
 }));
 
-jest.mock("@/lib/auth", () => ({ useAuth: jest.fn() }));
+const mockOpenLoginModal = jest.fn();
+jest.mock("@/lib/auth", () => ({
+  useAuth: jest.fn(),
+  useLoginModal: () => ({ openLoginModal: mockOpenLoginModal }),
+}));
 
 const TOKEN = "test-token";
 
@@ -74,13 +78,17 @@ function publicationCalls(): { url: string; auth?: string }[] {
     }));
 }
 
+const feedTree = () => (
+  <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>
+    <NewsfeedContent />
+  </SWRConfig>
+);
+
 function renderFeed() {
-  return render(
-    <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>
-      <NewsfeedContent />
-    </SWRConfig>,
-  );
+  return render(feedTree());
 }
+
+const lastUrl = () => new URLSearchParams((mockReplace.mock.calls.at(-1)![0] as string).split("?")[1]);
 
 beforeEach(() => {
   jest.resetAllMocks();
@@ -98,27 +106,78 @@ describe("For You / Following tabs", () => {
     expect(screen.queryByRole("tablist", { name: "Feed" })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Following" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /my feed/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/sign in to see updates/i)).not.toBeInTheDocument();
     expect(publicationCalls().map((c) => c.url)).toEqual([defaultFeedUrl()]);
   });
 
-  it("ignore a Following link for signed-out visitors", async () => {
+  it("ask signed-out visitors on a Following link to sign in, keeping the link", async () => {
     signedOut();
     window.history.replaceState({}, "", "/?tab=publications&feed=following");
     mockFetch();
     renderFeed();
 
+    // They see For You under the prompt; nothing asks for the following preset.
     await screen.findByText("For You Paper");
+    expect(screen.getByText("Sign in to see updates from researchers you follow.")).toBeInTheDocument();
     expect(publicationCalls().every((c) => !c.url.includes("preset=following"))).toBe(true);
-    // A later filter change does not write it back into the URL.
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+
     const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(mockOpenLoginModal).toHaveBeenCalledTimes(1);
+
+    // feed=following stays in the URL so Google's redirect comes back to it.
     await user.click(screen.getByRole("button", { name: "All" }));
-    await waitFor(() => {
-      const url = new URLSearchParams((mockReplace.mock.calls.at(-1)![0] as string).split("?")[1]);
-      expect(url.get("tab")).toBe("all");
+    await waitFor(() => expect(lastUrl().get("tab")).toBe("all"));
+    expect(lastUrl().get("feed")).toBe("following");
+  });
+
+  it("land on Following once the visitor signs in from the prompt", async () => {
+    signedOut();
+    window.history.replaceState({}, "", "/?feed=following");
+    mockFetch();
+    const { rerender } = renderFeed();
+    await screen.findByText("Sign in to see updates from researchers you follow.");
+
+    // An email-code sign-in updates the session in place.
+    signedIn();
+    rerender(feedTree());
+
+    await screen.findByText("Followed Paper");
+    expect(screen.getByRole("tab", { name: "Following" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByText(/sign in to see updates/i)).not.toBeInTheDocument();
+    const followingCall = publicationCalls().find((c) => c.url.includes("preset=following"));
+    expect(followingCall?.auth).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it("drop the Following link when the visitor chooses Not now", async () => {
+    signedOut();
+    window.history.replaceState({}, "", "/?tab=publications&feed=following");
+    mockFetch();
+    renderFeed();
+    await screen.findByText("Sign in to see updates from researchers you follow.");
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Not now" }));
+    expect(screen.queryByText(/sign in to see updates/i)).not.toBeInTheDocument();
+    await waitFor(() => expect(mockReplace).toHaveBeenCalled());
+    expect(lastUrl().has("feed")).toBe(false);
+    await user.click(screen.getByRole("button", { name: "All" }));
+    await waitFor(() => expect(lastUrl().get("tab")).toBe("all"));
+    expect(lastUrl().has("feed")).toBe(false);
+  });
+
+  it("show no prompt while the session is still loading", async () => {
+    (useAuth as jest.Mock).mockReturnValue({
+      user: null, isAuthenticated: false, isLoading: true, accessToken: null,
     });
-    for (const [next] of mockReplace.mock.calls as [string][]) {
-      expect(next).not.toContain("feed=following");
-    }
+    window.history.replaceState({}, "", "/?feed=following");
+    mockFetch();
+    renderFeed();
+    await waitFor(() => {
+      expect((global.fetch as jest.Mock).mock.calls.some(([u]: [string]) => u.includes("/api/jel-codes"))).toBe(true);
+    });
+    expect(screen.queryByText(/sign in to see updates/i)).not.toBeInTheDocument();
   });
 
   it("support arrow keys, Home and End with one tab stop", async () => {

@@ -5,7 +5,7 @@ import type { KeyboardEvent } from "react";
 import Link from "next/link";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { usePublications, useJelCodes, useFilterOptions, useResearcherOptions, useFollowing } from "@/lib/api";
-import { useAuth } from "@/lib/auth";
+import { useAuth, useLoginModal } from "@/lib/auth";
 import { formatDate, formatDayUTC } from "@/lib/publication-utils";
 import type { FeedFilters, Publication } from "@/lib/types";
 import {
@@ -165,6 +165,7 @@ function drawerPresetsForTab(tab: TabValue): { value: string; label: string }[] 
 
 export default function NewsfeedContent() {
   const { isAuthenticated, isLoading: authLoading, accessToken } = useAuth();
+  const { openLoginModal } = useLoginModal();
   const searchParams = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
@@ -178,11 +179,16 @@ export default function NewsfeedContent() {
   });
   const [filters, setFilters] = useState<FeedFilters>(() => filtersFromParams(searchParams));
   const [feedView, setFeedView] = useState<FeedView>(() => parseFeedView(searchParams));
-  // Signed-out visitors have only For You: a Following or All link falls back
-  // to it, also in the URL. While the session loads we can't tell yet.
-  if (feedView !== "for_you" && !isAuthenticated && !authLoading) {
+  // Signed-out visitors have only For You. While the session loads we can't
+  // tell yet. An All link falls back to For You, also in the URL. A Following
+  // link (e.g. from the digest email) shows For You with a prompt to sign in
+  // and keeps feed=following in the URL, so signing in (an in-place email
+  // code, or Google's redirect back to this URL) lands on Following.
+  const signedOut = !isAuthenticated && !authLoading;
+  if (feedView === "all" && signedOut) {
     setFeedView("for_you");
   }
+  const askToSignIn = feedView === "following" && signedOut;
   const view: FeedView = isAuthenticated ? feedView : "for_you";
   const following = view === "following";
   // Presets belong to For You; Following and All set them aside (kept in the URL).
@@ -511,6 +517,30 @@ export default function NewsfeedContent() {
               </button>
             );
           })}
+        </div>
+      )}
+
+      {askToSignIn && (
+        <div
+          role="region"
+          aria-label="Sign in to see your Following feed"
+          className="mt-[22px] flex items-center gap-3 flex-wrap px-4 py-3 rounded-sm border border-[var(--line2)] bg-[var(--bg-card,#fff)]"
+        >
+          <p className="m-0 flex-1 min-w-[220px] text-sm text-[var(--ink)]">
+            Sign in to see updates from researchers you follow.
+          </p>
+          <button
+            onClick={openLoginModal}
+            className="text-xs font-medium px-[13px] py-[7px] rounded-sm cursor-pointer border bg-[var(--accent)] text-white border-[var(--accent)]"
+          >
+            Sign in
+          </button>
+          <button
+            onClick={() => handleFeedViewChange("for_you")}
+            className="text-xs font-medium text-[var(--muted)] bg-transparent border-none cursor-pointer hover:text-[var(--ink)]"
+          >
+            Not now
+          </button>
         </div>
       )}
 

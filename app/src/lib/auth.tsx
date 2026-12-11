@@ -54,7 +54,8 @@ function LoginModal({ onClose }: { onClose: () => void }) {
           {capabilities?.weekly_digest_available && " You can also receive a weekly email digest of their new work."}
         </p>
         <button
-          onClick={() => signIn("google")}
+          // Back to this exact page, e.g. ?feed=following from the digest email.
+          onClick={() => signIn("google", { callbackUrl: window.location.href })}
           className="w-full flex items-center justify-center gap-3 bg-white text-gray-700 font-semibold text-sm rounded-lg px-4 py-3 border border-gray-200 hover:bg-gray-50 transition-colors"
         >
           <svg className="w-5 h-5" viewBox="0 0 24 24">
