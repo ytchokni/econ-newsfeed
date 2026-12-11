@@ -1,8 +1,10 @@
 import {
   buildPublicationsUrl,
   defaultFeedUrl,
+  feedRequestFilters,
   filtersFromParams,
   mergeTabFilters,
+  parseFeedView,
   parseTab,
 } from "@/lib/feed-params";
 
@@ -48,5 +50,32 @@ it("matches the homepage view the production monitor watches", () => {
     page: "1",
     preset: "top5_and_field",
     status: "revise_and_resubmit,accepted,published",
+  });
+});
+
+describe("For You / Following view", () => {
+  it("defaults to For You and reads feed=following", () => {
+    expect(parseFeedView(new URLSearchParams())).toBe("for_you");
+    expect(parseFeedView(new URLSearchParams("tab=all&feed=following"))).toBe("following");
+    expect(parseFeedView(new URLSearchParams("feed=nonsense"))).toBe("for_you");
+  });
+
+  it("maps old My Feed links (preset=following) to Following without keeping the preset", () => {
+    const params = new URLSearchParams("tab=publications&preset=following");
+    expect(parseFeedView(params)).toBe("following");
+    expect(filtersFromParams(params)).toEqual({});
+  });
+
+  it("keeps For You requests identical to the default feed", () => {
+    const params = new URLSearchParams();
+    const url = buildPublicationsUrl(1, 20, feedRequestFilters(filtersFromParams(params), parseTab(null), "for_you"));
+    expect(url).toBe(defaultFeedUrl());
+  });
+
+  it("requests followed researchers in place of the user's preset", () => {
+    expect(feedRequestFilters({ preset: "top5_and_field", search: "trade" }, "all", "following")).toEqual({
+      preset: "following",
+      search: "trade",
+    });
   });
 });

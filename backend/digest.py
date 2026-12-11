@@ -34,13 +34,26 @@ def digest_window_start(created_at: datetime, last_digest_sent: datetime | None,
     return max(created_at, (last_digest_sent or now) - DIGEST_LOOKBACK)
 
 
-def _cap_events(events: list[dict]) -> tuple[list[dict], int]:
-    """Keep the newest DIGEST_MAX_EVENTS events in their original order."""
-    if len(events) <= DIGEST_MAX_EVENTS:
-        return events, 0
-    newest = sorted(events, key=lambda ev: ev["created_at"], reverse=True)[:DIGEST_MAX_EVENTS]
-    keep = {id(ev) for ev in newest}
-    return [ev for ev in events if id(ev) in keep], len(events) - DIGEST_MAX_EVENTS
+def _cap_events(rows: list[dict]) -> tuple[list[dict], int]:
+    """Keep the rows of the newest DIGEST_MAX_EVENTS distinct events, in order.
+
+    The query returns one row per followed author of an event, so a
+    co-authored event keeps (or loses) all its rows together, and the count of
+    the rest is in events, not rows.
+    """
+    if len({row["event_id"] for row in rows}) <= DIGEST_MAX_EVENTS:
+        return rows, 0
+    created = {}
+    for row in rows:
+        created.setdefault(row["event_id"], row["created_at"])
+    newest = sorted(created, key=lambda eid: created[eid], reverse=True)[:DIGEST_MAX_EVENTS]
+    keep = set(newest)
+    return [row for row in rows if row["event_id"] in keep], len(created) - DIGEST_MAX_EVENTS
+
+
+def _my_feed_url() -> str:
+    """The feed filtered to the researchers the user follows ("My Feed")."""
+    return f"{FRONTEND_URL}/?preset=following"
 
 
 def _more_text(more: int) -> str:
@@ -159,7 +172,7 @@ def _render_digest_html(events: list[dict], user_name: str | None,
     body_html = "".join(sections) if sections else "<p>No new activity this week.</p>"
     if more:
         body_html += (
-            f'<p style="margin-top:16px;"><a href="{escape(FRONTEND_URL, quote=True)}" '
+            f'<p style="margin-top:16px;"><a href="{escape(_my_feed_url(), quote=True)}" '
             f'style="color:#2563eb;">{escape(_more_text(more))}</a></p>'
         )
     unsub_href = escape(unsubscribe_url, quote=True)
@@ -242,7 +255,7 @@ def _render_digest_text(events: list[dict], user_name: str | None,
             lines.append(f"- {ev['title']} ({_event_label(paper_events)})")
             lines.append(f"  {_paper_url(ev)}")
     if more:
-        lines += ["", f"{_more_text(more)} {FRONTEND_URL}"]
+        lines += ["", f"{_more_text(more)} {_my_feed_url()}"]
     lines += [
         "",
         "--",

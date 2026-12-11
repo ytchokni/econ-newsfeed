@@ -50,7 +50,7 @@ function LoginModal({ onClose }: { onClose: () => void }) {
           Stay in the loop
         </h2>
         <p className="text-sm text-[var(--text-muted)] mb-6 leading-relaxed">
-          Log in to follow researchers you care about and see their updates in My Feed.
+          Log in to follow researchers you care about and see their updates in your Following feed.
           {capabilities?.weekly_digest_available && " You can also receive a weekly email digest of their new work."}
         </p>
         <button

@@ -51,9 +51,10 @@ export function usePublications(
   perPage = 20,
   filters?: FeedFilters,
   token?: string | null,
+  enabled = true,
 ) {
   const url = buildPublicationsUrl(page, perPage, filters);
-  const key = filters?.preset === "following" && token ? [url, token] as const : url;
+  const key = !enabled ? null : filters?.preset === "following" && token ? [url, token] as const : url;
   return useSWR<PaginatedResponse<Publication>>(
     key,
     (arg: string | readonly [string, string]) =>
