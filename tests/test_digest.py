@@ -1,14 +1,21 @@
 """Tests for digest.py — email rendering and digest job."""
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from backend.database.users import get_feed_events_for_researchers
-from backend.digest import _event_label, _render_digest_html, run_weekly_digest
+from backend import digest
+from backend.digest import (
+    _event_label,
+    _render_digest_html,
+    _render_digest_text,
+    digest_window_start,
+    run_weekly_digest,
+)
 
 SNAPSHOT = Path(__file__).parent / "snapshots" / "digest_events.html"
 
@@ -103,10 +110,12 @@ def test_run_weekly_digest_sends_email():
     call_args = mock_send.call_args
     assert call_args[0][0] == "user@example.com"
     assert "Weekly Digest" in call_args[0][1]
-    record_delivery.assert_called_once_with(1, [10, 11], record_delivery.call_args.args[2])
+    sent_at = record_delivery.call_args.args[2]
+    record_delivery.assert_called_once_with(1, [10, 11], sent_at)
+    # First digest of an old account: the last week only, not everything since signup.
+    window_start = sent_at - timedelta(days=7)
     mock_db.get_feed_events_for_researchers.assert_called_once_with(
-        [1, 2], recipient["created_at"], user_id=1,
-        legacy_since=recipient["created_at"],
+        [1, 2], window_start, user_id=1, legacy_since=window_start,
     )
 
 
@@ -269,3 +278,79 @@ def test_digest_and_feed_share_one_visibility_rule():
     sql, params = papers.feed_visible_event_sql("fe")
     assert params == papers._FEED_VISIBLE_EVENT_TYPES
     assert "title_change" not in params
+
+
+# ---------------------------------------------------------------------------
+# Window and per-email cap: a first digest must not hold every event since signup
+
+NOW = datetime(2026, 12, 7, 8, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("created_at,last_sent,expected", [
+    # First digest of an old account: the last week.
+    (datetime(2026, 1, 1, tzinfo=timezone.utc), None, NOW - timedelta(days=7)),
+    # First digest of a new account: since signup.
+    (NOW - timedelta(days=2), None, NOW - timedelta(days=2)),
+    # Weekly cadence: a week before the last send, so late-ingested events are caught.
+    (datetime(2026, 1, 1, tzinfo=timezone.utc), NOW - timedelta(days=7), NOW - timedelta(days=14)),
+    # Re-enabled after months: the week before the old send, not everything since.
+    (datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 3, 2, tzinfo=timezone.utc),
+     datetime(2026, 2, 23, tzinfo=timezone.utc)),
+])
+def test_digest_window_start(created_at, last_sent, expected):
+    assert digest_window_start(created_at, last_sent, NOW) == expected
+
+
+def test_later_digest_queries_from_a_week_before_the_last_send():
+    last_sent = datetime.now(timezone.utc) - timedelta(days=7)
+    recipient = {"id": 1, "email": "user@example.com", "name": None, "last_digest_sent": last_sent,
+                 "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc), "researcher_ids": [1]}
+    with patch("backend.digest.Database") as mock_db, \
+         patch("backend.digest._send_email", return_value=True), \
+         patch("backend.digest.record_digest_delivery"):
+        mock_db.get_digest_recipients.return_value = [recipient]
+        mock_db.get_feed_events_for_researchers.return_value = _sample_events()
+        mock_db.generate_unsubscribe_token.return_value = "1.abc"
+        run_weekly_digest()
+    mock_db.get_feed_events_for_researchers.assert_called_once_with(
+        [1], last_sent - timedelta(days=7), user_id=1, legacy_since=last_sent,
+    )
+
+
+def _many_events(n):
+    base = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    return [{
+        **_sample_events()[0],
+        "event_id": 1000 + i,
+        "paper_id": 5000 + i,
+        "title": f"Paper {i}",
+        "created_at": base + timedelta(minutes=i),
+    } for i in range(n)]
+
+
+def test_email_holds_the_newest_events_and_counts_the_rest():
+    events = _many_events(digest.DIGEST_MAX_EVENTS + 10)
+    recipient = {"id": 1, "email": "user@example.com", "name": None, "last_digest_sent": None,
+                 "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc), "researcher_ids": [1]}
+    with patch("backend.digest.Database") as mock_db, \
+         patch("backend.digest._send_email", return_value=True) as send, \
+         patch("backend.digest.record_digest_delivery") as record_delivery:
+        mock_db.get_digest_recipients.return_value = [recipient]
+        mock_db.get_feed_events_for_researchers.return_value = events
+        mock_db.generate_unsubscribe_token.return_value = "1.abc"
+        assert run_weekly_digest() == 1
+    html, text = send.call_args.args[2], send.call_args.args[3]
+    newest, oldest = f"Paper {len(events) - 1}<", "Paper 9<"
+    assert newest in html and oldest not in html and "Paper 10<" in html
+    assert "…and 10 more updates on Econ Newsfeed." in html
+    assert "…and 10 more updates on Econ Newsfeed." in text
+    assert text.count("\n- Paper ") == digest.DIGEST_MAX_EVENTS
+    # Every fetched event counts as delivered, so the overflow does not come back next week.
+    assert sorted(record_delivery.call_args.args[1]) == [ev["event_id"] for ev in events]
+
+
+def test_no_more_line_under_the_cap():
+    since, until = datetime(2026, 12, 1, tzinfo=timezone.utc), NOW
+    html = _render_digest_html(_sample_events(), None, "https://x.example/u", since, until)
+    text = _render_digest_text(_sample_events(), None, "https://x.example/u", since, until)
+    assert "more update" not in html and "more update" not in text
