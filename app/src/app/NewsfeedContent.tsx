@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { KeyboardEvent } from "react";
 import Link from "next/link";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { usePublications, useJelCodes, useFilterOptions, useResearcherOptions, useFollowing } from "@/lib/api";
@@ -176,9 +177,14 @@ export default function NewsfeedContent() {
   });
   const [filters, setFilters] = useState<FeedFilters>(() => filtersFromParams(searchParams));
   const [feedView, setFeedView] = useState<FeedView>(() => parseFeedView(searchParams));
-  // Signed-out visitors have no Following feed: they always see For You.
+  // Signed-out visitors have no Following feed: a Following link falls back
+  // to For You, also in the URL. While the session loads we can't tell yet.
+  if (feedView === "following" && !isAuthenticated && !authLoading) {
+    setFeedView("for_you");
+  }
   const view: FeedView = isAuthenticated ? feedView : "for_you";
   const following = view === "following";
+  const feedTabRefs = useRef<Partial<Record<FeedView, HTMLButtonElement | null>>>({});
   const [datePreset, setDatePreset] = useState<DatePresetKey | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -226,6 +232,26 @@ export default function NewsfeedContent() {
     setFeedView(next);
     setPage(1);
   }, []);
+
+  // WAI-ARIA tabs: arrow keys, Home and End move between the tabs (and
+  // select them); only the selected tab is in the Tab order.
+  const handleFeedTabKeyDown = useCallback(
+    (e: KeyboardEvent<HTMLDivElement>) => {
+      const keys = FEED_VIEW_DEFS.map((v) => v.key);
+      const i = keys.indexOf(feedView);
+      const target =
+        e.key === "ArrowRight" ? keys[(i + 1) % keys.length]
+        : e.key === "ArrowLeft" ? keys[(i - 1 + keys.length) % keys.length]
+        : e.key === "Home" ? keys[0]
+        : e.key === "End" ? keys[keys.length - 1]
+        : null;
+      if (!target) return;
+      e.preventDefault();
+      if (target !== feedView) handleFeedViewChange(target);
+      feedTabRefs.current[target]?.focus();
+    },
+    [feedView, handleFeedViewChange],
+  );
 
   const handleTabChange = useCallback((tab: TabValue) => {
     setActiveTab(tab);
@@ -450,14 +476,25 @@ export default function NewsfeedContent() {
     <div className="max-w-[800px] mx-auto px-6">
       {/* For You / Following, for signed-in users */}
       {isAuthenticated && (
-        <div role="tablist" aria-label="Feed" className="pt-[22px] flex border-b border-[var(--line)]">
+        <div
+          role="tablist"
+          aria-label="Feed"
+          onKeyDown={handleFeedTabKeyDown}
+          className="pt-[22px] flex border-b border-[var(--line)]"
+        >
           {FEED_VIEW_DEFS.map((v) => {
             const active = v.key === feedView;
             return (
               <button
                 key={v.key}
+                ref={(el) => {
+                  feedTabRefs.current[v.key] = el;
+                }}
+                id={`feed-tab-${v.key}`}
                 role="tab"
                 aria-selected={active}
+                aria-controls="feed-panel"
+                tabIndex={active ? 0 : -1}
                 onClick={() => handleFeedViewChange(v.key)}
                 className={`flex-1 text-[15px] py-3 -mb-px border-b-2 cursor-pointer transition-colors ${
                   active
@@ -472,6 +509,11 @@ export default function NewsfeedContent() {
         </div>
       )}
 
+      {/* The feed, the panel of the For You / Following tabs when signed in */}
+      <div
+        id="feed-panel"
+        {...(isAuthenticated ? { role: "tabpanel", "aria-labelledby": `feed-tab-${feedView}` } : {})}
+      >
       {/* Tabs */}
       <div className="pt-[22px]">
         <div className="flex gap-[30px] border-b border-[var(--line)]">
@@ -644,6 +686,7 @@ export default function NewsfeedContent() {
               )}
             </div>
         )}
+      </div>
       </div>
 
       {/* Filter Drawer */}
