@@ -100,23 +100,31 @@ def _seed(conn) -> tuple[int, int]:
     cur.execute("INSERT INTO llm_usage (called_at, call_type, model, context_url)"
                 " VALUES (UTC_TIMESTAMP(), 'publication_extraction', 'm', %s)", (JANE_URLS[0],))
 
-    def candidate(key, rid, name, url, source_url, urls, status="review"):
+    def candidate(key, rid, name, url, source_url, urls, status="review", evidence=None):
         cur.execute(
             "INSERT INTO site_mining_candidates (candidate_key, researcher_id, name, url, source_url,"
-            " source_kind, evidence, status, urls) VALUES (%s, %s, %s, %s, %s, 'cached', '{}', %s, %s)",
-            (key, rid, name, url, source_url, status, json.dumps(urls)),
+            " source_kind, evidence, status, urls) VALUES (%s, %s, %s, %s, %s, 'cached', %s, %s, %s)",
+            (key, rid, name, url, source_url, json.dumps(evidence or {}), status, json.dumps(urls)),
         )
 
     candidate("1" * 64, jane, "Jane Doe", JANE_URLS[0], JANE_IDEAS,
               [{"url": JANE_URLS[1], "page_type": "PUBLICATIONS"}], status="approved")
-    # Unknown-person rows: an alias of her page, her name, her page among the bundle.
+    # Unknown-person rows: an alias of her page, her name.
     candidate("2" * 64, None, "J. Doe", "http://www.janedoe.example/papers/", BOB_URL, [])
     candidate("3" * 64, None, "jane  DOE", "https://janedoe-lab.example/", BOB_URL, [])
+    # Bundles for someone else listing her page: kept, without her pages.
     candidate("4" * 64, None, "Lab group", "https://lab.example/", BOB_URL,
-              [{"url": JANE_URLS[0], "page_type": "HOME"}])
+              [{"url": JANE_URLS[0], "page_type": "HOME"}],
+              evidence={"checks": [{"url": "https://lab.example/", "identity": True},
+                                   {"url": JANE_URLS[0], "identity": False}]})
     # Other people found on her pages: kept, without her page as source_url.
     candidate("5" * 64, None, "Carol White", "https://carolwhite.example/", JANE_URLS[1], [])
     candidate("6" * 64, bob, "Bob Smith", "https://bobsmith.example/cv", "http://www.janedoe.example/", [])
+    candidate("7" * 64, bob, "Bob Smith", "https://bobsmith.example/", "https://econ.example/people",
+              [{"url": "https://bobsmith.example/", "page_type": "HOME"},
+               {"url": "http://janedoe.example/papers/", "page_type": "PUBLICATIONS"}])
+    # Another researcher's candidate proposing her page as its url: deleted.
+    candidate("8" * 64, bob, "Bob Smith", "https://www.janedoe.example/", "https://econ.example/people", [])
 
     def checkpoint(kind, url):
         cur.execute(
@@ -164,7 +172,7 @@ def test_opt_out_leaves_no_plaintext_name_or_page_address(db):
     with patch.object(optout, "get_connection", side_effect=lambda: _connect(schema)):
         summary = optout.opt_out_researcher(jane, apply=True)
     assert summary["applied"] and summary["miner_candidates_deleted"] == 4
-    assert summary["miner_source_urls_cleared"] == 2
+    assert summary["miner_bundles_trimmed"] == 2 and summary["miner_source_urls_cleared"] == 2
     assert summary["urls_also_tracked_by_others"] == []
 
     conn.rollback()  # end the fixture connection's snapshot before reading
@@ -180,8 +188,15 @@ def test_opt_out_leaves_no_plaintext_name_or_page_address(db):
     assert [r[0] for r in cur.fetchall()] == ["Joint paper"]
     cur.execute("SELECT url FROM paper_urls")
     assert [r[0] for r in cur.fetchall()] == [BOB_URL]
-    cur.execute("SELECT name, source_url FROM site_mining_candidates ORDER BY id")
-    assert cur.fetchall() == [("Carol White", ""), ("Bob Smith", "")]
+    cur.execute("SELECT name, source_url, urls, evidence FROM site_mining_candidates ORDER BY id")
+    kept = [(name, src, json.loads(urls), json.loads(ev)) for name, src, urls, ev in cur.fetchall()]
+    assert kept == [
+        ("Lab group", BOB_URL, [], {"checks": [{"url": "https://lab.example/", "identity": True}]}),
+        ("Carol White", "", [], {}),
+        ("Bob Smith", "", [], {}),
+        ("Bob Smith", "https://econ.example/people",
+         [{"url": "https://bobsmith.example/", "page_type": "HOME"}], {}),
+    ]
     cur.execute("SELECT url FROM site_mining_sources ORDER BY url")
     assert [r[0] for r in cur.fetchall()] == [BOB_URL, "https://econ.example/people", "https://lab.example/"]
 
