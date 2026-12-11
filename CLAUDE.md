@@ -214,7 +214,10 @@ minutes, so new researchers appear in search within that time. The feed's free-t
 search still uses the SQL helpers in `search_helpers.py`. Weekly
 digest controls follow `/api/capabilities`; an unavailable delivery provider
 cannot be enabled through settings. Digest events use ingestion timestamps and
-a per-user delivery ledger so delayed extraction is not skipped.
+a per-user delivery ledger so delayed extraction is not skipped. A digest looks
+back at most 7 days before the last send (from now for a first digest, never
+before signup) and lists the newest 50 events, with an "…and N more" line; all
+fetched events count as delivered (`backend/digest.py`).
 Each digest carries `List-Unsubscribe` + `List-Unsubscribe-Post` (RFC 8058)
 headers and a footer button. `GET /api/users/unsubscribe` only redirects to the
 `/unsubscribe` confirmation page (link scanners prefetch GETs); `POST` unsubscribes
