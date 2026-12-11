@@ -351,9 +351,9 @@ def test_email_holds_the_newest_events_and_counts_the_rest():
     assert "…and 10 more updates on Econ Newsfeed." in html
     assert "…and 10 more updates on Econ Newsfeed." in text
     assert text.count("\n- Paper ") == digest.DIGEST_MAX_EVENTS
-    # The overflow line opens "My Feed" (followed researchers), not the default view.
-    my_feed = f"{digest.FRONTEND_URL}/?preset=following"
-    assert f'href="{my_feed}"' in html and f"Econ Newsfeed. {my_feed}" in text
+    # The overflow line opens the Following tab (followed researchers), not the default view.
+    following = f"{digest.FRONTEND_URL}/?feed=following"
+    assert f'href="{following}"' in html and f"Econ Newsfeed. {following}" in text
     # Every fetched event counts as delivered, so the overflow does not come back next week.
     assert sorted(record_delivery.call_args.args[1]) == [ev["event_id"] for ev in events]
 

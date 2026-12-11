@@ -51,9 +51,9 @@ def _cap_events(rows: list[dict]) -> tuple[list[dict], int]:
     return [row for row in rows if row["event_id"] in keep], len(created) - DIGEST_MAX_EVENTS
 
 
-def _my_feed_url() -> str:
-    """The feed filtered to the researchers the user follows ("My Feed")."""
-    return f"{FRONTEND_URL}/?preset=following"
+def _following_url() -> str:
+    """The feed's Following tab: only researchers the user follows."""
+    return f"{FRONTEND_URL}/?feed=following"
 
 
 def _more_text(more: int) -> str:
@@ -172,7 +172,7 @@ def _render_digest_html(events: list[dict], user_name: str | None,
     body_html = "".join(sections) if sections else "<p>No new activity this week.</p>"
     if more:
         body_html += (
-            f'<p style="margin-top:16px;"><a href="{escape(_my_feed_url(), quote=True)}" '
+            f'<p style="margin-top:16px;"><a href="{escape(_following_url(), quote=True)}" '
             f'style="color:#2563eb;">{escape(_more_text(more))}</a></p>'
         )
     unsub_href = escape(unsubscribe_url, quote=True)
@@ -247,7 +247,7 @@ def _render_digest_text(events: list[dict], user_name: str | None,
             lines.append(f"- {ev['title']} ({_event_label(paper_events)})")
             lines.append(f"  {_paper_url(ev)}")
     if more:
-        lines += ["", f"{_more_text(more)} {_my_feed_url()}"]
+        lines += ["", f"{_more_text(more)} {_following_url()}"]
     lines += [
         "",
         "--",
