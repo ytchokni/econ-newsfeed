@@ -240,6 +240,8 @@ export default function NewsfeedContent() {
   // select them); only the selected tab is in the Tab order.
   const handleFeedTabKeyDown = useCallback(
     (e: KeyboardEvent<HTMLDivElement>) => {
+      // Leave shortcuts alone, e.g. Alt+Left/Right for the browser's back/forward.
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
       const keys = FEED_VIEW_DEFS.map((v) => v.key);
       const i = keys.indexOf(feedView);
       const target =
