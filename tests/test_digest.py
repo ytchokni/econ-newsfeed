@@ -388,6 +388,28 @@ def test_cap_keeps_every_row_under_the_limit():
     ("  Ann  ", "Hi Ann,"),
     ("ann.smith@example.com", "Hi,"),
     ("Ann <ann@example.com>", "Hi,"),
+    # "Surname, Given": not a given name, and the text part would read "Hi Lee,,".
+    ("Lee, Ann", "Hi,"),
+    # Titles and initials.
+    ("Dr. Ann Lee", "Hi,"),
+    ("Dr Ann Lee", "Hi,"),
+    ("PROF Ann Lee", "Hi,"),
+    ("Mrs Ann Lee", "Hi,"),
+    ("Ms Lee", "Hi,"),
+    ("A. Lee", "Hi,"),
+    # Lowercase surname particles; a capitalised one can be a given name.
+    ("de Souza", "Hi,"),
+    ("van der Berg", "Hi,"),
+    ("la Rosa", "Hi,"),
+    ("Da Silva", "Hi Da,"),
+    # No letters in the first word (zero-width space, digits, punctuation).
+    ("\u200b Ann", "Hi,"),
+    ("\u200b", "Hi,"),
+    ("123 Ann", "Hi,"),
+    ("- Ann", "Hi,"),
+    # Ordinary names still work, accents included.
+    ("Émilie Dupont", "Hi Émilie,"),
+    ("Mario Rossi", "Hi Mario,"),
     ("", "Hi,"),
     ("   ", "Hi,"),
     (None, "Hi,"),
