@@ -68,7 +68,7 @@ docker compose --profile scraper up scraper  # Fetch pass in its own process (se
 poetry run python -m backend.pipeline.scrape_worker  # Same, outside Docker
 
 # Production (Hetzner)
-./scripts/deploy.sh       # Pull latest; rebuild API + miner; verify revision and DB readiness
+./scripts/deploy.sh       # Pull latest; rebuild API + miner; migrate in a one-off container (abort, old containers serving, if it fails); verify revision and DB readiness
 ./scripts/backup.sh       # Manual DB backup (also runs daily via cron at 3am UTC)
 ```
 

@@ -4,7 +4,9 @@ set -euo pipefail
 # Deploy econ-newsfeed on Hetzner
 # Usage: ./scripts/deploy.sh
 #
-# Pulls latest code from main, rebuilds and restarts containers.
+# Pulls latest code from main, rebuilds the images, runs the database
+# migrations in a one-off container (aborting with the old containers still
+# serving if they fail), then restarts the containers.
 # Caddy is managed separately (systemd) and does not need restarting.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -21,6 +23,25 @@ revision=$(git rev-parse HEAD)
 # maintenance step. A fresh host still creates and waits for the database.
 "${compose[@]}" up -d --no-recreate --wait --wait-timeout 120 db
 "${compose[@]}" build --build-arg "APP_REVISION=$revision" api site-miner
+
+# Run the new image's migrations in a one-off api container while the old
+# containers keep serving, so a failing migration cannot take the API down
+# (12 Dec 2026: #340's ALTER failed in every startup and the API crash-looped
+# for 11 minutes). `run` uses the api service's image, environment and
+# network but not its ports or restart policy. create_tables() takes the
+# MySQL named lock econ_migrations, so it cannot race the new api's own
+# startup migrations, which then find nothing left to do.
+echo "==> Running database migrations (old containers keep serving)..."
+migrator="econ-newsfeed-migrate-${revision:0:12}"
+docker rm -f "$migrator" > /dev/null 2>&1 || true
+if ! timeout "${MIGRATION_TIMEOUT_SECONDS:-900}" "${compose[@]}" run --rm --no-deps -T --name "$migrator" \
+        api python -c "from backend.database import create_tables; create_tables()"; then
+    docker rm -f "$migrator" > /dev/null 2>&1 || true
+    echo "ERROR: database migrations failed or timed out; nothing was replaced and the" >&2
+    echo "       running api, site-miner and scraper still serve the previous revision." >&2
+    exit 1
+fi
+
 "${compose[@]}" up -d --no-deps api site-miner
 
 # The scraper service (profile "scraper") runs multi-hour fetch passes, so it
@@ -56,7 +77,7 @@ if [ -n "$scraper" ]; then
 fi
 
 echo "==> Waiting for API to be ready..."
-for i in $(seq 1 150); do
+for _ in $(seq 1 150); do
     if curl -sf http://localhost:8000/api/ready > /dev/null 2>&1; then
         for service in api site-miner; do
             container=$("${compose[@]}" ps -q "$service")
