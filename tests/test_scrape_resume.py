@@ -199,9 +199,11 @@ class TestResume:
         at = _now_naive()
         with patch("backend.researcher.fetch_all", return_value=[]) as fetch_all:
             Researcher.get_all_researcher_urls(checked_before=at)
-        sql, params = fetch_all.call_args.args
-        assert "(scrape_checked_at IS NULL OR scrape_checked_at < %s)" in sql
+        (sql, params), (recheck_sql, recheck_params) = (c.args for c in fetch_all.call_args_list)
+        assert "(ru.scrape_checked_at IS NULL OR ru.scrape_checked_at < %s)" in sql
         assert params[-1] == at
+        assert "(ru.scrape_checked_at IS NULL OR ru.scrape_checked_at < %s)" in recheck_sql
+        assert recheck_params[-2] == at
 
 
 class TestScrapeDue:
