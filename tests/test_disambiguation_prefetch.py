@@ -129,3 +129,51 @@ def test_prefetch_and_transaction_send_the_same_candidates():
             assert researchers.get_researcher_id("J.", "Smith") == 2
     ask.assert_called_once()
     assert [c["id"] for c in ask.call_args[0][2]] == [1, 2]
+
+
+def _ids(first, last, candidates):
+    return [c["id"] for c in researchers._llm_candidates(first, last, candidates)]
+
+
+def test_people_who_go_by_a_middle_name_reach_the_model():
+    """Middle-name-first records ("H. Peyton Young") start with another
+    letter than the bare form; both directions must still be asked about."""
+    young = [{"id": 1, "first_name": "H. Peyton", "last_name": "Young"},
+             {"id": 2, "first_name": "Alwyn", "last_name": "Young"}]
+    assert _ids("Peyton", "Young", young) == [1]
+    assert _ids("H. Peyton", "Young", [{"id": 3, "first_name": "Peyton", "last_name": "Young"}]) == [3]
+
+    mankiw = [{"id": 4, "first_name": "N. Gregory", "last_name": "Mankiw"},
+              {"id": 5, "first_name": "Mary", "last_name": "Mankiw"}]
+    assert _ids("Greg", "Mankiw", mankiw) == [4]
+    assert _ids("N. Gregory", "Mankiw", [{"id": 6, "first_name": "Greg", "last_name": "Mankiw"}]) == [6]
+
+    cameron = [{"id": 7, "first_name": "A. Colin", "last_name": "Cameron"},
+               {"id": 8, "first_name": "Lisa", "last_name": "Cameron"}]
+    assert _ids("Colin", "Cameron", cameron) == [7]
+    assert _ids("A. Colin", "Cameron", [{"id": 9, "first_name": "Colin", "last_name": "Cameron"}]) == [9]
+
+
+def test_middle_name_first_byline_is_asked_about_not_created():
+    fetch_one, fetch_all = _lookup([{"id": 1, "first_name": "H. Peyton", "last_name": "Young"},
+                                    {"id": 2, "first_name": "Alwyn", "last_name": "Young"}])
+    with patch.object(researchers, "fetch_one", side_effect=fetch_one), \
+         patch.object(researchers, "fetch_all", side_effect=fetch_all), \
+         patch.object(researchers, "execute_query") as insert, \
+         patch.object(researchers, "_ask_disambiguation", return_value=1) as ask:
+        assert researchers.get_researcher_id("Peyton", "Young") == 1
+    insert.assert_not_called()
+    assert [c["id"] for c in ask.call_args[0][2]] == [1]
+
+
+def test_hundreds_of_unrelated_wangs_stay_out_of_the_prompt():
+    given = ["Wei", "Yi", "Xiaoyu", "Hao", "Lei", "Ming", "Qian", "Tao", "Yan", "Zhen",
+             "Fang", "Bo", "Chen", "Dan", "Gang", "Kai", "Na", "Rui", "Song", "Ping",
+             "Xin Yu", "Yu Ting", "Zhi Hao", "Li Na", "Hai Feng"]
+    wangs = [{"id": i, "first_name": f"{given[i % len(given)]}", "last_name": "Wang"}
+             for i in range(750)]
+    kept = researchers._llm_candidates("Jun", "Wang", wangs)
+    assert kept == []
+    kept = researchers._llm_candidates("Wei", "Wang", wangs)
+    assert {c["first_name"] for c in kept} == {"Wei"}
+    assert len(kept) <= 750 // len(given) + 1

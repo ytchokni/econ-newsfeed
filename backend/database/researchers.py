@@ -12,7 +12,9 @@ from contextlib import contextmanager
 
 from backend.database.connection import execute_query, fetch_one, fetch_all, get_connection
 from backend.database.garbled_names import repair_text
-from backend.database.identity import merge_researcher_into, same_person, strip_repeated_surname
+from backend.database.identity import (
+    given_tokens_match, merge_researcher_into, same_person, split_name, strip_repeated_surname,
+)
 from backend.database.llm import log_llm_usage
 from backend.database.optouts import name_optout_query, url_not_opted_out_sql, url_optout_query
 from backend.database.extraction_queue import mark_long_rereads, prioritise
@@ -328,27 +330,34 @@ def disambiguation_prefetch():
         _prefetch_local.answers = previous
 
 
-def _first_initial(first_name: str) -> str:
-    tokens = _tokenize_name(first_name or '')
-    return tokens[0][0].casefold() if tokens and tokens[0] else ''
+def _given_names_overlap(first_a: str, last_a: str, first_b: str, last_b: str) -> bool:
+    """Some given-name token on one side equals, shares its initial with, or
+    is a nickname of some given-name token on the other. Order is ignored,
+    so people who go by a middle name ("Peyton" / "H. Peyton" Young,
+    "Colin" / "A. Colin" Cameron) still count."""
+    given_a, _ = split_name(first_a or '', last_a or '')
+    given_b, _ = split_name(first_b or '', last_b or '')
+    if {t[0] for t in given_a} & {t[0] for t in given_b}:
+        return True
+    return any(given_tokens_match(a, b) for a in given_a for b in given_b)
 
 
 def _llm_candidates(first_name: str, last_name: str, candidates: list[dict]) -> list[dict]:
     """The same-last-name candidates worth asking the model about.
 
-    Those whose first given name starts with the same letter (initials,
-    full names, middle names: "J. Smith" / "John A. Smith"), plus any that
-    same_person(strong=True) accepts (nicknames such as "Bill"/"William",
-    typos). The model is told to match only an abbreviated or identical
-    first name, so the rest could only be noise in the prompt: on 11-12 Dec
-    2026 disambiguation took 70% of all input tokens (4.8M of 6.8M a day),
-    a third of them in prompts listing every Wang, Zhang or Lee (600-770
-    each, up to 18.7k tokens a call), all charged to extraction's
-    per-minute budget. No candidate left means a new researcher, no call.
+    Those with a given-name token, in any position, that equals, shares its
+    initial with or is a nickname of one of ours ("J. Smith" / "John A.
+    Smith", "Peyton" / "H. Peyton", "Bill" / "William"), plus any that
+    same_person(strong=True) accepts (typos). The rest could only be noise
+    in the prompt: on 11-12 Dec 2026 disambiguation took 70% of all input
+    tokens (4.8M of 6.8M a day), a third of them in prompts listing every
+    Wang, Zhang or Lee (600-770 each, up to 18.7k tokens a call), all
+    charged to extraction's per-minute budget. No candidate left means a
+    new researcher, no call. Transliterations with different initials
+    ("Iouri" / "Yuri") are dropped on purpose.
     """
-    initial = _first_initial(first_name)
     return [c for c in candidates
-            if (initial and _first_initial(c['first_name']) == initial)
+            if _given_names_overlap(first_name, last_name, c['first_name'], c['last_name'])
             or same_person(first_name, last_name, c['first_name'], c['last_name'], strong=True)]
 
 
