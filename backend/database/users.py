@@ -9,6 +9,18 @@ from backend.database.connection import execute_query, fetch_all, fetch_one, get
 from backend.database.papers import feed_visible_event_sql
 
 
+def clean_user_name(name: str | None) -> str | None:
+    """The display name to store, or None.
+
+    Some Google accounts report their email address as the profile name; an
+    address is never stored as a name (it would greet people by their email).
+    """
+    name = (name or "").strip()
+    if not name or "@" in name:
+        return None
+    return name
+
+
 def get_or_create_user(google_id: str, email: str, name: str | None = None,
                        picture_url: str | None = None, email_verified: bool = False) -> dict:
     """Find user by google_id or create one. Returns the user row as a dict.
@@ -16,6 +28,7 @@ def get_or_create_user(google_id: str, email: str, name: str | None = None,
     With ``email_verified``, a first Google login adopts an existing
     email-code account for the same address instead of creating a duplicate.
     """
+    name = clean_user_name(name)
     row = fetch_one("SELECT * FROM users WHERE google_id = %s", (google_id,))
     if row:
         execute_query(

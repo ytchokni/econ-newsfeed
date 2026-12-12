@@ -811,6 +811,10 @@ class _UsersTable:
                               "name": name, "picture_url": picture})
             return new_id
         if query.startswith("UPDATE users SET email"):
+            email, name, picture, _, user_id = params
+            for r in self.rows:
+                if r["id"] == user_id:
+                    r.update(email=email, name=name, picture_url=picture)
             return 0
         raise AssertionError(query)
 
@@ -841,6 +845,30 @@ def test_google_login_without_verified_email_does_not_adopt(users_table):
     user = users.get_or_create_user("g-fay", "fay@example.com", "Fay", None, email_verified=False)
     assert user["id"] != 3
     assert table.rows[0]["google_id"] is None
+
+
+@pytest.mark.parametrize("name", ["gus@example.com", " Gus@Example.com ", "", "   ", None])
+def test_google_login_never_stores_an_email_as_the_name(users_table, name):
+    """Some Google accounts report their address as the profile name."""
+    users, table = users_table
+    users.get_or_create_user("g-gus", "gus@example.com", name)
+    assert table.rows[-1]["name"] is None
+    # A later login (the update path) does not store it either.
+    users.get_or_create_user("g-gus", "gus@example.com", name)
+    assert table.rows[-1]["name"] is None
+
+
+def test_google_login_keeps_a_real_name_and_trims_it(users_table):
+    users, table = users_table
+    assert users.get_or_create_user("g-hal", "hal@example.com", "  Hal Jordan ")["name"] == "Hal Jordan"
+    assert users.get_or_create_user("g-hal", "hal@example.com", "hal@example.com")["name"] is None
+    assert table.rows[-1]["name"] is None
+
+
+def test_adopting_an_email_account_does_not_take_an_email_as_the_name(users_table):
+    users, table = users_table
+    users.get_or_create_user("g-fay", "fay@example.com", "fay@example.com", email_verified=True)
+    assert table.rows[0]["google_id"] == "g-fay" and table.rows[0]["name"] is None
 
 
 # ---------------------------------------------------------------------------
