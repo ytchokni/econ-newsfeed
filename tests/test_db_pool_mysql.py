@@ -460,3 +460,21 @@ def test_disambiguation_needed_inside_a_save_asks_without_a_connection(pools):
     assert titles == {"Wages and Labor Market Frictions in Rural Areas",
                       "Trade Policy and Regional Employment Effects"}
     assert _all_returned(pools)
+
+
+def test_hidden_column_migration_works_on_a_table_with_a_fulltext_index(pools):
+    """12 Dec 2026: researchers has a FULLTEXT index (ft_name), so InnoDB
+    refused ALTER ... ADD COLUMN hidden ..., ALGORITHM=INSTANT (1846) and the
+    API could not start. Re-run the migration on a schema without the column."""
+    from backend.database.schema import create_tables
+    cur = pools.admin.cursor()
+    cur.execute(f"USE {pools.db}")
+    cur.execute("SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'researchers' AND INDEX_TYPE = 'FULLTEXT'")
+    assert cur.fetchone()[0] >= 1  # as in production
+    cur.execute("ALTER TABLE researchers DROP COLUMN hidden")
+    create_tables()
+    cur.execute("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'researchers' AND COLUMN_NAME = 'hidden'")
+    assert cur.fetchone()[0] == 1
+    assert _all_returned(pools)

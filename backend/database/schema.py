@@ -1166,8 +1166,13 @@ def create_tables() -> None:
                             # behind a long transaction holding the table.
                             cursor.execute("SET SESSION lock_wait_timeout = 30")
                             try:
+                                # No ALGORITHM=INSTANT: researchers has a FULLTEXT
+                                # index (ft_name), which InnoDB refuses for an
+                                # instant ADD COLUMN (error 1846; it took the API
+                                # down on 12 Dec 2026). MySQL picks an in-place
+                                # rebuild: seconds for this table.
                                 cursor.execute("ALTER TABLE researchers ADD COLUMN hidden BOOLEAN "
-                                               "NOT NULL DEFAULT FALSE, ALGORITHM=INSTANT")
+                                               "NOT NULL DEFAULT FALSE")
                             finally:
                                 cursor.execute("SET SESSION lock_wait_timeout = %s", (previous_wait,))
                             conn.commit()
