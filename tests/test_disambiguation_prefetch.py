@@ -83,7 +83,15 @@ def test_model_sees_only_candidates_with_the_same_initial_or_a_strong_match():
                   {"id": 3, "first_name": "Mary", "last_name": "Wang"},
                   {"id": 4, "first_name": "Yi", "last_name": "Wang"}]
     assert [c["id"] for c in researchers._llm_candidates("J.", "Wang", candidates)] == [1, 2]
-    assert [c["id"] for c in researchers._llm_candidates("Jö", "Wang", candidates)] == [1, 2]
+    # Two full names that only share a letter are different people.
+    jays = [{"id": 7, "first_name": "Jian", "last_name": "Wang"},
+            {"id": 8, "first_name": "J.", "last_name": "Wang"},
+            {"id": 9, "first_name": "Jun", "last_name": "Wang"},
+            {"id": 10, "first_name": "Jun Hao", "last_name": "Wang"}]
+    assert [c["id"] for c in researchers._llm_candidates("Jun", "Wang", jays)] == [8, 9, 10]
+    # A short form is left to the model: "Sam" may be Samir, "Jun" may be Junjie.
+    assert _ids("Sam", "Steinhardt", [{"id": 1, "first_name": "Samir", "last_name": "Steinhardt"},
+                                      {"id": 2, "first_name": "Sandra", "last_name": "Steinhardt"}]) == [1]
     nick = [{"id": 5, "first_name": "William", "last_name": "Baumol"},
             {"id": 6, "first_name": "Mary", "last_name": "Baumol"}]
     assert [c["id"] for c in researchers._llm_candidates("Bill", "Baumol", nick)] == [5]
@@ -177,3 +185,12 @@ def test_hundreds_of_unrelated_wangs_stay_out_of_the_prompt():
     kept = researchers._llm_candidates("Wei", "Wang", wangs)
     assert {c["first_name"] for c in kept} == {"Wei"}
     assert len(kept) <= 750 // len(given) + 1
+
+
+def test_titles_are_not_given_names():
+    profs = [{"id": 1, "first_name": "Dr. Maria", "last_name": "Lopez"},
+             {"id": 2, "first_name": "Dr. Daniel", "last_name": "Lopez"}]
+    assert _ids("Dr. Dolores", "Lopez", profs) == []
+    assert _ids("M.", "Lopez", profs) == [1]
+    assert _ids("Prof. Daniel", "Lopez", profs) == [2]
+    assert not researchers._given_names_overlap("Prof.", "Lopez", "Prof. Daniel", "Lopez")

@@ -422,7 +422,8 @@ def test_page_budget_stops_a_long_page_early(pools, monkeypatch):
 def test_disambiguation_needed_inside_a_save_asks_without_a_connection(pools):
     """The second paper's "A. Smith" meets a candidate list the first paper
     changed (it adds Anna Smith), so the prefetched answer misses. The save
-    rolls back, returns its connection, asks, and resumes."""
+    rolls back, returns its connection, asks, and resumes. "Anna Smith"
+    itself needs no call: neither Alice nor Adam can be Anna."""
     from backend.database.connection import connections_held_by_current_thread, fetch_all
     from backend.llm.client import StructuredResponse
     from backend.pipeline import extraction
@@ -452,7 +453,8 @@ def test_disambiguation_needed_inside_a_save_asks_without_a_connection(pools):
         outcome = _in_worker_thread(lambda: extraction.extract_one_url(row))
 
     assert outcome.status == "extracted" and outcome.pubs_count == 2
-    assert {name for name, _ in asked} >= {"Anna Smith", "A. Smith"}
+    # Once before the save (Alice, Adam), once inside it after Anna appeared.
+    assert [name for name, _ in asked] == ["A. Smith", "A. Smith"]
     assert all(held == [] for _, held in asked), asked
     titles = {r["title"] for r in fetch_all("SELECT title FROM papers")}
     assert titles == {"Wages and Labor Market Frictions in Rural Areas",

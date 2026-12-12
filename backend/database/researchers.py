@@ -330,23 +330,33 @@ def disambiguation_prefetch():
         _prefetch_local.answers = previous
 
 
+_NAME_TITLES = frozenset({"dr", "prof", "mr", "mrs", "ms"})
+
+
 def _given_names_overlap(first_a: str, last_a: str, first_b: str, last_b: str) -> bool:
-    """Some given-name token on one side equals, shares its initial with, or
-    is a nickname of some given-name token on the other. Order is ignored,
-    so people who go by a middle name ("Peyton" / "H. Peyton" Young,
-    "Colin" / "A. Colin" Cameron) still count."""
-    given_a, _ = split_name(first_a or '', last_a or '')
-    given_b, _ = split_name(first_b or '', last_b or '')
-    if {t[0] for t in given_a} & {t[0] for t in given_b}:
-        return True
-    return any(given_tokens_match(a, b) for a in given_a for b in given_b)
+    """Some given-name token on one side names the same person as some
+    given-name token on the other (given_tokens_match: equal, a bare initial
+    of it, or a nickname). Order is ignored, so people who go by a middle
+    name ("Peyton" / "H. Peyton" Young, "Colin" / "A. Colin" Cameron) still
+    count, while two full names that merely share a letter ("Jun" / "Jian")
+    do not. A short form of at least three letters ("Sam" / "Samir") is left
+    to the model too. Titles ("Dr.", "Prof.") are not names."""
+    given_a = [t for t in split_name(first_a or '', last_a or '')[0] if t not in _NAME_TITLES]
+    given_b = [t for t in split_name(first_b or '', last_b or '')[0] if t not in _NAME_TITLES]
+    return any(given_tokens_match(a, b) or _is_short_form(a, b)
+               for a in given_a for b in given_b)
+
+
+def _is_short_form(a: str, b: str) -> bool:
+    short, long_ = sorted((a, b), key=len)
+    return len(short) >= 3 and long_.startswith(short)
 
 
 def _llm_candidates(first_name: str, last_name: str, candidates: list[dict]) -> list[dict]:
     """The same-last-name candidates worth asking the model about.
 
-    Those with a given-name token, in any position, that equals, shares its
-    initial with or is a nickname of one of ours ("J. Smith" / "John A.
+    Those with a given-name token, in any position, that equals, is a bare
+    initial of, or is a nickname of one of ours ("J. Smith" / "John A.
     Smith", "Peyton" / "H. Peyton", "Bill" / "William"), plus any that
     same_person(strong=True) accepts (typos). The rest could only be noise
     in the prompt: on 11-12 Dec 2026 disambiguation took 70% of all input
