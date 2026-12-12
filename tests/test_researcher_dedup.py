@@ -404,6 +404,64 @@ class TestIsBadResearcherName:
         assert is_bad_researcher_name("J.", "Smith") is False
 
 
+    def test_placeholder_parts(self):
+        """The model writes "null" for a missing name part (1,298 "<name> Null" rows)."""
+        from backend.database.researchers import is_bad_researcher_name
+        for first, last in (("A. Kovacs", "Null"), ("Jane", "null"), ("Null", "Maltby"),
+                            ("None", "None"), ("Jane", " NONE "), ("Jane", '"null"'),
+                            ("Jane", "undefined"), ("Jane", "N/A")):
+            assert is_bad_researcher_name(first, last) is True, (first, last)
+
+    def test_nan_is_a_real_name(self):
+        from backend.database.researchers import is_bad_researcher_name
+        assert is_bad_researcher_name("Nan", "Chen") is False
+        assert is_bad_researcher_name("Li", "Nan") is False
+
+
+class TestSplitFullName:
+    def test_splits_given_names_from_surname(self):
+        from backend.database.researchers import split_full_name
+        assert split_full_name("A. Kovacs") == ("A.", "Kovacs")
+        assert split_full_name("Mary Jane Smith") == ("Mary Jane", "Smith")
+        assert split_full_name("Ludwig van Beethoven") == ("Ludwig", "van Beethoven")
+        assert split_full_name("Maria de la Cruz") == ("Maria", "de la Cruz")
+
+    def test_needs_two_words(self):
+        from backend.database.researchers import split_full_name
+        assert split_full_name("Liina") is None
+        assert split_full_name("  ") is None
+
+    def test_surname_with_a_particle_is_not_split(self):
+        from backend.database.researchers import split_full_name
+        for surname in ("de Frahan", "Di Maro", "El Kadi", "van der List", "von Zedtwitz"):
+            assert split_full_name(surname) is None, surname
+        assert split_full_name("Cuong Le Van") == ("Cuong", "Le Van")
+
+
+class TestSplitAuthor:
+    """paper_saver._split_author drops placeholder parts instead of storing them."""
+
+    def test_null_surname_splits_the_full_name(self):
+        from backend.pipeline.paper_saver import _split_author
+        assert _split_author(["A. Kovacs", "null"]) == ("A.", "Kovacs")
+        assert _split_author(["Peter van der Berg", "None"]) == ("Peter", "van der Berg")
+
+    def test_null_given_name_leaves_a_surname_only(self):
+        from backend.pipeline.paper_saver import _split_author
+        assert _split_author(["null", "Maltby"]) == ("", "Maltby")
+        assert _split_author(["Liina", "null"]) == ("", "Liina")
+        assert _split_author(["null", "null"]) == ("", "")
+        assert _split_author(["de Frahan", "null"]) == ("", "de Frahan")
+
+    def test_ordinary_authors_unchanged(self):
+        from backend.pipeline.paper_saver import _split_author
+        assert _split_author(["Peter Hull", "Hull"]) == ("Peter", "Hull")
+        assert _split_author(["Jane", "Smith"]) == ("Jane", "Smith")
+        assert _split_author(["Smith"]) == ("", "Smith")
+        assert _split_author(["Mary", "Jane", "Smith"]) == ("Mary Jane", "Smith")
+        assert _split_author(["Nan", "Chen"]) == ("Nan", "Chen")
+
+
 class TestGetResearcherIdNameGuard:
     """get_researcher_id returns None for bad names instead of inserting."""
 

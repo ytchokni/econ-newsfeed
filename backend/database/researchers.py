@@ -261,14 +261,48 @@ def matches_author_name(first_name: str, last_name: str, display_name: str) -> b
     return is_compatible_name(first_name, ' '.join(display[:-len(surname)]))
 
 
+# Placeholder words a model writes for a missing name part. The extraction
+# schema asks for strings, so a missing surname comes back as the string
+# "null": 1,298 researchers were stored as "<full name> Null" (Dec 2026).
+# "Nan" is a real given name and surname, so it is not listed.
+_NULL_NAMES = frozenset({"null", "none", "undefined", "n/a", "nil"})
+
+
+def is_null_name(value) -> bool:
+    """True for None or a placeholder string such as "null" or "None"."""
+    if value is None:
+        return True
+    return str(value).strip().strip("\"'").casefold() in _NULL_NAMES
+
+
+def split_full_name(full_name: str) -> tuple[str, str] | None:
+    """("A. Kovacs") -> ("A.", "Kovacs"); ("Ludwig van Beethoven") -> ("Ludwig",
+    "van Beethoven"). None unless there is a given name and a surname: a
+    surname with a particle ("de Frahan", "Di Maro", "El Kadi") is not split.
+    Double surnames without a particle ("Mendez Acosta") cannot be told from
+    a given name and surname; callers decide how far to trust the split."""
+    tokens = (full_name or "").split()
+    if len(tokens) < 2:
+        return None
+    i = len(tokens) - 1
+    while i > 1 and tokens[i - 1].lower() in _LOWERCASE_PARTICLES:
+        i -= 1
+    if all(t.lower() in _LOWERCASE_PARTICLES for t in tokens[:i]):
+        return None
+    return " ".join(tokens[:i]), " ".join(tokens[i:])
+
+
 def is_bad_researcher_name(first_name: str, last_name: str) -> bool:
     """Return True if the name is too malformed to create a researcher record.
 
-    Rejects: empty/whitespace first or last names, single-letter/initial-only last names.
+    Rejects: empty/whitespace first or last names, placeholder parts ("null",
+    "None"), single-letter/initial-only last names.
     """
     if not first_name or not first_name.strip():
         return True
     if not last_name or not last_name.strip():
+        return True
+    if is_null_name(first_name) or is_null_name(last_name):
         return True
     # Single letter with optional period: "A", "A.", "K", "K."
     stripped_last = last_name.strip()
