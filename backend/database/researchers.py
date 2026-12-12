@@ -328,6 +328,30 @@ def disambiguation_prefetch():
         _prefetch_local.answers = previous
 
 
+def _first_initial(first_name: str) -> str:
+    tokens = _tokenize_name(first_name or '')
+    return tokens[0][0].casefold() if tokens and tokens[0] else ''
+
+
+def _llm_candidates(first_name: str, last_name: str, candidates: list[dict]) -> list[dict]:
+    """The same-last-name candidates worth asking the model about.
+
+    Those whose first given name starts with the same letter (initials,
+    full names, middle names: "J. Smith" / "John A. Smith"), plus any that
+    same_person(strong=True) accepts (nicknames such as "Bill"/"William",
+    typos). The model is told to match only an abbreviated or identical
+    first name, so the rest could only be noise in the prompt: on 11-12 Dec
+    2026 disambiguation took 70% of all input tokens (4.8M of 6.8M a day),
+    a third of them in prompts listing every Wang, Zhang or Lee (600-770
+    each, up to 18.7k tokens a call), all charged to extraction's
+    per-minute budget. No candidate left means a new researcher, no call.
+    """
+    initial = _first_initial(first_name)
+    return [c for c in candidates
+            if (initial and _first_initial(c['first_name']) == initial)
+            or same_person(first_name, last_name, c['first_name'], c['last_name'], strong=True)]
+
+
 def prefetch_disambiguation(first_name: str, last_name: str) -> None:
     """Run get_researcher_id's read-only steps and, where it would ask the
     model (tier 3), ask now and cache the answer. Writes nothing."""
@@ -344,11 +368,16 @@ def prefetch_disambiguation(first_name: str, last_name: str) -> None:
                            (last_name,))
     if not candidates:
         return
+    # The same test as get_researcher_id's tier 2.5, so nothing is asked
+    # that the transaction would resolve without the model.
     initial_matches = [c for c in candidates
-                       if is_compatible_name(first_name, c['first_name'])
+                       if same_person(first_name, last_name, c['first_name'], c['last_name'])
                        and first_name.lower() != c['first_name'].lower()]
     if len(initial_matches) == 1:
         return
+    candidates = _llm_candidates(first_name, last_name, candidates)
+    if not candidates:
+        return  # tier 3 asks nothing either: a new researcher
     key = _disambiguation_key(first_name, last_name, candidates)
     if key not in answers:
         answers[key] = _ask_disambiguation(first_name, last_name, candidates)
@@ -601,8 +630,9 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
             return match['id']
 
     # 3. Same-last-name candidates — let LLM decide if any is the same person
-    if candidates:
-        match_id = _disambiguate_researcher(first_name, last_name, candidates,
+    llm_candidates = _llm_candidates(first_name, last_name, candidates) if candidates else []
+    if llm_candidates:
+        match_id = _disambiguate_researcher(first_name, last_name, llm_candidates,
                                             in_transaction=conn is not None)
         if match_id is not None:
             logging.info(

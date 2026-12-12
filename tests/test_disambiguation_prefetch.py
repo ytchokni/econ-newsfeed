@@ -71,3 +71,61 @@ def test_save_publications_prefetches_before_opening_its_transaction():
         except RuntimeError:
             pass
     assert order == ["prefetch Jo Smith", "prefetch Ann Lee", "transaction"]
+
+
+def _lookup(candidates):
+    return (lambda sql, params=None: None), (lambda sql, params=None: candidates)
+
+
+def test_model_sees_only_candidates_with_the_same_initial_or_a_strong_match():
+    candidates = [{"id": 1, "first_name": "John", "last_name": "Wang"},
+                  {"id": 2, "first_name": "Jane", "last_name": "Wang"},
+                  {"id": 3, "first_name": "Mary", "last_name": "Wang"},
+                  {"id": 4, "first_name": "Yi", "last_name": "Wang"}]
+    assert [c["id"] for c in researchers._llm_candidates("J.", "Wang", candidates)] == [1, 2]
+    assert [c["id"] for c in researchers._llm_candidates("Jö", "Wang", candidates)] == [1, 2]
+    nick = [{"id": 5, "first_name": "William", "last_name": "Baumol"},
+            {"id": 6, "first_name": "Mary", "last_name": "Baumol"}]
+    assert [c["id"] for c in researchers._llm_candidates("Bill", "Baumol", nick)] == [5]
+
+
+def test_no_plausible_candidate_means_no_model_call_and_a_new_researcher():
+    fetch_one, fetch_all = _lookup(CANDIDATES)
+    with patch.object(researchers, "fetch_one", side_effect=fetch_one), \
+         patch.object(researchers, "fetch_all", side_effect=fetch_all), \
+         patch.object(researchers, "execute_query", return_value=77) as insert, \
+         patch.object(researchers, "_ask_disambiguation") as ask:
+        with researchers.disambiguation_prefetch():
+            researchers.prefetch_disambiguation("Mary", "Smith")
+        assert researchers.get_researcher_id("Mary", "Smith") == 77
+    ask.assert_not_called()
+    assert "INSERT INTO researchers" in insert.call_args[0][0]
+
+
+def test_prefetch_asks_nothing_that_the_nickname_tier_resolves():
+    """Tier 2.5 matches "Andy" to Andrew with same_person; the prefetch used
+    a stricter test and paid for a model answer nobody read."""
+    candidates = [{"id": 1, "first_name": "Andrew", "last_name": "Smith"},
+                  {"id": 2, "first_name": "Jane", "last_name": "Smith"}]
+    fetch_one, fetch_all = _lookup(candidates)
+    with patch.object(researchers, "fetch_one", side_effect=fetch_one), \
+         patch.object(researchers, "fetch_all", side_effect=fetch_all), \
+         patch.object(researchers, "_ask_disambiguation") as ask:
+        with researchers.disambiguation_prefetch():
+            researchers.prefetch_disambiguation("Andy", "Smith")
+    ask.assert_not_called()
+
+
+def test_prefetch_and_transaction_send_the_same_candidates():
+    candidates = [{"id": 1, "first_name": "John", "last_name": "Smith"},
+                  {"id": 2, "first_name": "James", "last_name": "Smith"},
+                  {"id": 3, "first_name": "Mary", "last_name": "Smith"}]
+    fetch_one, fetch_all = _lookup(candidates)
+    with patch.object(researchers, "fetch_one", side_effect=fetch_one), \
+         patch.object(researchers, "fetch_all", side_effect=fetch_all), \
+         patch.object(researchers, "_ask_disambiguation", return_value=2) as ask:
+        with researchers.disambiguation_prefetch():
+            researchers.prefetch_disambiguation("J.", "Smith")
+            assert researchers.get_researcher_id("J.", "Smith") == 2
+    ask.assert_called_once()
+    assert [c["id"] for c in ask.call_args[0][2]] == [1, 2]
