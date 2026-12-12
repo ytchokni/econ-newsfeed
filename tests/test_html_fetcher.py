@@ -581,3 +581,71 @@ class TestRecentFetchWindow:
              patch("backend.pipeline.html_fetcher.record_url_fetch_failure"):
             HTMLFetcher.fetch_and_save_if_changed(1, "https://example.com/", 1)
         validate.assert_called_once()
+
+
+class TestForbiddenResponses:
+    """403s: a CDN bot challenge is not retried; the curl fallback logs its outcome."""
+
+    @staticmethod
+    def _fetch_403(headers, curl_path="/usr/bin/curl", curl_stdout=None, curl_returncode=0):
+        import backend.pipeline.html_fetcher as hf
+        resp = MagicMock()
+        resp.status_code = 403
+        resp.headers = headers
+        session = MagicMock()
+        session.get.return_value = resp
+        run = MagicMock(return_value=MagicMock(returncode=curl_returncode, stdout=curl_stdout or b"",
+                                               stderr=b"curl: (6) Could not resolve host"))
+        with patch.object(HTMLFetcher, '_rate_limit'), \
+             patch.object(HTMLFetcher, '_get_session', return_value=session), \
+             patch.object(HTMLFetcher, 'validate_url_with_pin', return_value=(True, "93.184.215.14")), \
+             patch.object(hf, '_curl_path', curl_path), \
+             patch('subprocess.run', run):
+            return HTMLFetcher.fetch_html("https://research.example.edu/en/persons/a-b"), run
+
+    def test_cloudflare_challenge_is_not_retried_with_curl(self, caplog):
+        result, run = self._fetch_403({'cf-mitigated': 'challenge', 'Server': 'cloudflare'})
+        assert result is None
+        run.assert_not_called()
+        assert "403 bot challenge (cloudflare) for https://research.example.edu" in caplog.text
+
+    def test_plain_403_without_curl_says_so(self, caplog):
+        result, run = self._fetch_403({'Server': 'nginx'}, curl_path=None)
+        assert result is None
+        run.assert_not_called()
+        assert "curl fallback unavailable (curl not installed)" in caplog.text
+
+    def test_curl_fallback_success_logs_status(self, caplog):
+        import logging
+        caplog.set_level(logging.INFO)
+        stdout = b"<html><body>Papers</body></html>\n__econ_newsfeed_http_status__=200"
+        result, run = self._fetch_403({'Server': 'nginx'}, curl_stdout=stdout)
+        assert result == "<html><body>Papers</body></html>"
+        assert "--write-out" in run.call_args[0][0]
+        assert "curl fallback fetched https://research.example.edu/en/persons/a-b: HTTP 200" in caplog.text
+
+    def test_curl_error_page_is_not_returned(self, caplog):
+        """curl exits 0 on an HTTP error; its 403 page must not become the page."""
+        stdout = b"<html>Forbidden</html>\n__econ_newsfeed_http_status__=403"
+        result, _ = self._fetch_403({'Server': 'nginx'}, curl_stdout=stdout)
+        assert result is None
+        assert "curl fallback failed for https://research.example.edu/en/persons/a-b: HTTP 403" in caplog.text
+
+    def test_curl_exit_code_is_logged(self, caplog):
+        result, _ = self._fetch_403({'Server': 'nginx'}, curl_returncode=6)
+        assert result is None
+        assert "curl fallback failed for https://research.example.edu/en/persons/a-b (exit 6)" in caplog.text
+
+    def test_split_curl_status(self):
+        from backend.pipeline.html_fetcher import _split_curl_status
+        assert _split_curl_status(b"a\nb\n__econ_newsfeed_http_status__=404") == (b"a\nb", 404)
+        assert _split_curl_status(b"no marker") == (b"no marker", None)
+        assert _split_curl_status(b"x\n__econ_newsfeed_http_status__=000") == (b"x", 0)
+
+    def test_curl_lookup_is_cached(self):
+        import backend.pipeline.html_fetcher as hf
+        with patch.object(hf, '_curl_path', False), \
+             patch('shutil.which', return_value=None) as which:
+            assert hf.curl_available() is False
+            assert hf.curl_available() is False
+        which.assert_called_once_with("curl")

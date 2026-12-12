@@ -176,7 +176,8 @@ class TestFetchHtmlSizes:
 
     def test_curl_body_is_compacted(self):
         html = _page("<style>" + "x" * 1_100_000 + "</style><p>Body</p>")
-        completed = SimpleNamespace(returncode=0, stdout=html.encode(), stderr=b"")
+        completed = SimpleNamespace(
+            returncode=0, stdout=html.encode() + b"\n__econ_newsfeed_http_status__=200", stderr=b"")
         with patch("backend.pipeline.html_fetcher.subprocess.run", return_value=completed):
             result = HTMLFetcher._fetch_with_curl("https://example.com")
         assert "<style" not in result and "Body" in result
