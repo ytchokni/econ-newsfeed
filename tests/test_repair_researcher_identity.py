@@ -438,3 +438,143 @@ def test_strip_merge_rolls_back_when_survivor_changed_since_plan(monkeypatch):
     monkeypatch.setattr(repair, "_merge_with_backup", lambda *a: pytest.fail("merged"))
     counts = repair.strip_repeated_surnames()
     assert counts["applied_merges"] == 0 and Conn.rolled_back
+
+
+def _null_routes(monkeypatch, nulls, existing):
+    _fake_fetch(monkeypatch, [
+        ("LOWER(TRIM(r.last_name))", nulls),
+        ("WHERE last_name IN", lambda sql, params: [c for c in existing if c["last_name"] in params]),
+        ("HAVING SUM(r.hidden = FALSE", [{"publication_id": 777}]),
+    ])
+
+
+def test_null_name_fix_splits_full_names_and_rejects_non_names():
+    fix = repair._null_name_fix
+    assert fix("A. Kovacs", "Null") == ("A.", "Kovacs")
+    assert fix("Peter van der Berg", "None") == ("Peter", "van der Berg")
+    assert fix("F.Gutekunst", "Null") == ("F.", "Gutekunst")
+    assert fix("William A. Darity, Jr.", "Null") == ("William A.", "Darity")
+    assert fix("Monitoring of Essential Health Services Team", "Null") is None
+    assert fix("ISW Consult GbR", "Null") is None
+    assert repair._has_initial("J.M.") and repair._has_initial("E-M.") and not repair._has_initial("S Nelson")
+    assert not repair._has_initial("Dr.") and not repair._has_initial("Mendez")
+    assert not repair._has_initial("McKinsey &") and not repair._has_initial("U")
+    assert fix("McKinsey & Company", "Null") is None
+    assert not repair._has_initial("Instituto de Estudios de la r Universidad")
+    for first, last in (("Liina", "Null"), ("29 Others", "Null"), ("//", "Null"),
+                        ("104482", "Null"), ("1401-1430", "Null"), ("Smith Et Al.", "Null"),
+                        ("Null", "Maltby"), ("Null", "Null"), ("Jane", "Smith")):
+        assert fix(first, last) is None, (first, last)
+
+
+def test_repair_null_surnames_plans_merge_rename_hold_and_hide(monkeypatch):
+    nulls = [_rec(1, "A. Kovacs", "Null", None),
+             _rec(2, "J. Doe", "Null", None),
+             _rec(3, "J. Lee", "Null", None),
+             _rec(4, "29 Others", "Null", None, pubs=3),
+             _rec(5, "Null", "Maltby", None),
+             _rec(6, "Liina", "Null", "A9"),
+             _rec(7, "J. Doe", "Null", None),
+             _rec(8, "Mendez Acosta", "Null", None),
+             _rec(9, "de Frahan", "Null", None)]
+    existing = [{"id": 50, "first_name": "Andras", "last_name": "Kovacs"},
+                {"id": 60, "first_name": "Jane", "last_name": "Lee"},
+                {"id": 61, "first_name": "John", "last_name": "Lee"}]
+    _null_routes(monkeypatch, nulls, existing)
+    counts = repair.repair_null_surnames()
+    assert counts["records"] == 9
+    assert counts["merge_into_existing"] == 1      # A. Kovacs -> Andras Kovacs
+    assert counts["rename"] == 1                   # J. Doe (first of two)
+    assert counts["merge_into_renamed_twin"] == 1  # the second J. Doe
+    assert counts["held_several_matching_records"] == 1  # J. Lee: Jane or John
+    assert counts["held_no_existing_record_not_an_initial"] == 1  # Mendez Acosta
+    assert counts["hide_not_a_name"] == 3          # 29 Others, Null Maltby, de Frahan
+    assert counts["held_not_a_name_but_tracked"] == 1  # Liina has an OpenAlex ID
+    assert counts["authorships_of_hidden"] == 5
+    assert counts["papers_left_without_visible_authors"] == 1
+    report = repair.REPORT["repair_null_surnames"]
+    assert {"merge": 1, "name": "A. Kovacs Null", "into": 50, "into_name": "Andras Kovacs"} in report
+    assert {"rename": 2, "from": "J. Doe Null", "to": "J. Doe"} in report
+    assert {"merge": 7, "name": "J. Doe Null", "into": 2, "into_name": "J. Doe"} in report
+    assert {"review": 8, "name": "Mendez Acosta Null", "if_full_name": "Mendez Acosta"} in report
+    assert {"hide": 4, "name": "29 Others Null", "authorships": 3} in report
+    assert {"papers_left_without_visible_authors": [777]} in report
+
+
+def test_repair_null_surnames_prefers_an_exact_name(monkeypatch):
+    nulls = [_rec(1, "Jane Lee", "Null", None)]
+    existing = [{"id": 60, "first_name": "Jane", "last_name": "Lee"},
+                {"id": 61, "first_name": "J.", "last_name": "Lee"}]
+    _null_routes(monkeypatch, nulls, existing)
+    counts = repair.repair_null_surnames()
+    assert counts["merge_into_existing"] == 1
+    assert repair.REPORT["repair_null_surnames"][0]["into"] == 60
+
+
+def test_repair_null_surnames_apply_renames_before_merging(monkeypatch):
+    nulls = [_rec(1, "Jane Kovacs", "Null", None), _rec(2, "M. Smith", "Null", None),
+             _rec(3, "29 Others", "Null", None)]
+    existing = [{"id": 50, "first_name": "J.", "last_name": "Kovacs"}]
+    _null_routes(monkeypatch, nulls, existing)
+    names = {1: ("Jane Kovacs", "Null"), 2: ("M. Smith", "Null"), 3: ("29 Others", "Null"),
+             50: ("J.", "Kovacs")}
+    events = []
+    hidden = set()
+
+    class Cursor:
+        def execute(self, sql, params=()):
+            self.last = None
+            if sql.startswith("SELECT first_name, last_name"):
+                n = names.get(params[0])
+                self.last = {"first_name": n[0], "last_name": n[1], "hidden": 3 in hidden} if n else None
+            elif sql.startswith("UPDATE researchers SET first_name"):
+                names[params[2]] = (params[0], params[1])
+                events.append(("rename", params[2], params[0], params[1]))
+            elif sql.startswith("UPDATE researchers SET hidden"):
+                hidden.add(params[0])
+                events.append(("hide", params[0]))
+
+        def fetchone(self):
+            return self.last
+
+        def close(self):
+            pass
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def cursor(self, **kw):
+            return Cursor()
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+    monkeypatch.setattr(repair, "APPLY", True)
+    monkeypatch.setattr(repair, "BACKUP", None)
+    monkeypatch.setattr(repair, "get_connection", lambda: Conn())
+    monkeypatch.setattr(repair, "refresh_has_top5_for", lambda ids: None)
+    monkeypatch.setattr(repair, "_GROUPS", [])
+    monkeypatch.setattr(repair, "_merge_with_backup",
+                        lambda cur, keep, dup: events.append(("merge", keep, dup, names[dup])))
+    counts = repair.repair_null_surnames()
+    assert (counts["applied_merged"], counts["applied_renamed"], counts["applied_hidden"]) == (1, 1, 1)
+    assert events == [("rename", 1, "Jane", "Kovacs"), ("merge", 50, 1, ("Jane", "Kovacs")),
+                      ("rename", 2, "M.", "Smith"), ("hide", 3)]
+    # Hidden, not deleted: --undo restores the flag from the backup.
+    assert ["set", "researchers", "hidden", [[3, 0, 1]]] in [op for g in repair._GROUPS for op in g]
+
+
+def test_undo_unhides_a_hidden_record():
+    from unittest.mock import MagicMock
+    cur = MagicMock()
+    cur.fetchone.side_effect = [{"v": 1}]
+    repair._undo_op(cur, ["set", "researchers", "hidden", [[3, 0, 1]]])
+    updates = [c.args for c in cur.execute.call_args_list if c.args[0].startswith("UPDATE")]
+    assert updates == [("UPDATE `researchers` SET `hidden` = %s WHERE id = %s", (0, 3))]

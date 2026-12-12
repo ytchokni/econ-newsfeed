@@ -642,6 +642,7 @@ INDEX_SQL = """
     FROM researchers r
     LEFT JOIN (SELECT researcher_id, COUNT(*) AS cnt FROM authorship GROUP BY researcher_id) pc
       ON pc.researcher_id = r.id
+    WHERE r.hidden = FALSE
 """
 
 _index: ResearcherIndex | None = None

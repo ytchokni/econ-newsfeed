@@ -328,7 +328,7 @@ def _backfill_researcher_openalex_ids(paper_id, coauthors):
         """SELECT r.id, r.first_name, r.last_name, r.openalex_author_id
            FROM researchers r
            JOIN authorship a ON a.researcher_id = r.id
-           WHERE a.publication_id = %s AND r.openalex_author_id IS NULL""",
+           WHERE a.publication_id = %s AND r.openalex_author_id IS NULL AND r.hidden = FALSE""",
         (paper_id,),
     )
     for r in rows:

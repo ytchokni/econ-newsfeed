@@ -134,7 +134,7 @@ def get_site_stats(now: datetime | None = None) -> dict:
     """Numbers for the About page. Cheap enough to run every few minutes."""
     counts = fetch_one(
         """SELECT
-               (SELECT COUNT(*) FROM researchers) AS researchers_total,
+               (SELECT COUNT(*) FROM researchers WHERE hidden = FALSE) AS researchers_total,
                (SELECT COUNT(DISTINCT researcher_id) FROM researcher_urls
                  WHERE is_active = TRUE) AS researchers_tracked,
                (SELECT COUNT(*) FROM researcher_urls WHERE is_active = TRUE) AS pages_tracked,

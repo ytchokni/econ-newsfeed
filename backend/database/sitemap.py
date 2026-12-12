@@ -29,7 +29,7 @@ SITEMAP_RESEARCHER_EXCLUSION_SQL = "TRUE"
 _EPOCH = "'1970-01-01'"
 
 _RESEARCHER_WHERE = (
-    "EXISTS (SELECT 1 FROM researcher_urls ru WHERE ru.researcher_id = r.id) "
+    "r.hidden = FALSE AND EXISTS (SELECT 1 FROM researcher_urls ru WHERE ru.researcher_id = r.id) "
     f"AND ({SITEMAP_RESEARCHER_EXCLUSION_SQL})"
 )
 

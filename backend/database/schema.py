@@ -73,7 +73,8 @@ REQUIRED_SCHEMA_QUERY = """SELECT (
            ((TABLE_NAME = 'feed_events' AND COLUMN_NAME = 'recorded_at') OR
             (TABLE_NAME = 'html_content' AND COLUMN_NAME = 'has_stored_content') OR
             (TABLE_NAME = 'html_content' AND COLUMN_NAME = 'extraction_retry_at') OR
-            (TABLE_NAME = 'html_content' AND COLUMN_NAME = 'extracted_untruncated'))) = 4
+            (TABLE_NAME = 'html_content' AND COLUMN_NAME = 'extracted_untruncated') OR
+            (TABLE_NAME = 'researchers' AND COLUMN_NAME = 'hidden'))) = 5
     AND (SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'html_content'
            AND INDEX_NAME IN ('idx_extraction_state', 'idx_extracted_at')) = 2
@@ -164,6 +165,7 @@ _TABLE_DEFINITIONS = {
             affiliation VARCHAR(255),
             description TEXT,
             description_updated_at DATETIME DEFAULT NULL,
+            hidden BOOLEAN NOT NULL DEFAULT FALSE,
             INDEX idx_name (last_name, first_name),
             INDEX idx_affiliation (affiliation)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -1149,6 +1151,34 @@ def create_tables() -> None:
                     except Exception as e:
                         if getattr(e, 'errno', None) != 1061:
                             logging.warning("Migration: researchers.idx_has_top5_pub: %s", e)
+
+                    # Hidden researchers: placeholder or non-person records kept
+                    # for their authorship but shown nowhere (#340). No index:
+                    # nearly every row is FALSE, so one would not be used.
+                    try:
+                        cursor.execute(
+                            "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+                            "AND TABLE_NAME = 'researchers' AND COLUMN_NAME = 'hidden'")
+                        if cursor.fetchone()[0] == 0:
+                            cursor.execute("SELECT @@SESSION.lock_wait_timeout")
+                            previous_wait = cursor.fetchone()[0]
+                            # Give up rather than queue every researchers query
+                            # behind a long transaction holding the table.
+                            cursor.execute("SET SESSION lock_wait_timeout = 30")
+                            try:
+                                cursor.execute("ALTER TABLE researchers ADD COLUMN hidden BOOLEAN "
+                                               "NOT NULL DEFAULT FALSE, ALGORITHM=INSTANT")
+                            finally:
+                                cursor.execute("SET SESSION lock_wait_timeout = %s", (previous_wait,))
+                            conn.commit()
+                            logging.info("Migration: added researchers.hidden column")
+                    except Exception as e:
+                        if getattr(e, 'errno', None) != 1060:
+                            # Every hidden = FALSE query fails without the
+                            # column: fail startup (and retry) instead of
+                            # serving errors. A lock-wait timeout is 1205.
+                            logging.error("Migration: researchers.hidden: %s", e)
+                            raise
 
                     # Backfill has_top5_pub from existing data
                     try:

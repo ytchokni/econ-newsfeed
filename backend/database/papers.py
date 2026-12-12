@@ -201,7 +201,8 @@ def feed_visible_event_sql(alias: str = "fe") -> tuple[str, tuple]:
 def get_authors_for_papers(paper_ids: list[int]) -> dict[int, list[dict]]:
     """Batch-fetch authors for multiple papers via authorship+researchers JOIN.
 
-    Returns {paper_id: [{id, first_name, last_name}, ...]}.
+    Returns {paper_id: [{id, first_name, last_name}, ...]}. Hidden
+    researchers (placeholder or non-person records) are left out.
     Empty input returns {}.
     """
     if not paper_ids:
@@ -211,7 +212,7 @@ def get_authors_for_papers(paper_ids: list[int]) -> dict[int, list[dict]]:
         f"""
         SELECT a.publication_id, r.id AS researcher_id, r.first_name, r.last_name, r.affiliation
         FROM authorship a
-        JOIN researchers r ON r.id = a.researcher_id
+        JOIN researchers r ON r.id = a.researcher_id AND r.hidden = FALSE
         WHERE a.publication_id IN ({placeholders})
         ORDER BY a.publication_id, a.author_order
         """,
@@ -456,7 +457,7 @@ def search_feed_events(
         )
         author_exists = (
             "EXISTS (SELECT 1 FROM authorship a_s "
-            "JOIN researchers r_s ON r_s.id = a_s.researcher_id "
+            "JOIN researchers r_s ON r_s.id = a_s.researcher_id AND r_s.hidden = FALSE "
             f"WHERE a_s.publication_id = p.id AND {author_clause})"
         )
         # Feed-sized LIKE scans also find short words and MySQL fulltext stopwords.
@@ -477,7 +478,7 @@ def search_feed_events(
         if rank_sql:
             order_sql = (
                 f"(SELECT COALESCE(MAX({rank_sql}), 0) FROM authorship a_o "
-                "JOIN researchers r_o ON r_o.id = a_o.researcher_id "
+                "JOIN researchers r_o ON r_o.id = a_o.researcher_id AND r_o.hidden = FALSE "
                 f"WHERE a_o.publication_id = p.id) DESC, {order_sql}"
             )
             order_params = rank_params

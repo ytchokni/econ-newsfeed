@@ -263,18 +263,74 @@ def matches_author_name(first_name: str, last_name: str, display_name: str) -> b
     return is_compatible_name(first_name, ' '.join(display[:-len(surname)]))
 
 
+# Placeholder words a model writes for a missing name part. The extraction
+# schema asks for strings, so a missing surname comes back as the string
+# "null": 1,298 researchers were stored as "<full name> Null" (Dec 2026).
+# "Nan" is a real given name and surname, so it is not listed.
+_NULL_NAMES = frozenset({"null", "none", "undefined", "n/a"})
+
+
+def is_null_name(value) -> bool:
+    """True for None or a placeholder string such as "null" or "None"."""
+    if value is None:
+        return True
+    return str(value).strip().strip("\"'").casefold() in _NULL_NAMES
+
+
+def split_full_name(full_name: str) -> tuple[str, str] | None:
+    """("A. Kovacs") -> ("A.", "Kovacs"); ("Ludwig van Beethoven") -> ("Ludwig",
+    "van Beethoven"). None unless there is a given name and a surname: a
+    surname with a particle ("de Frahan", "Di Maro", "El Kadi") is not split.
+    Double surnames without a particle ("Mendez Acosta") cannot be told from
+    a given name and surname; callers decide how far to trust the split."""
+    tokens = (full_name or "").split()
+    if len(tokens) < 2:
+        return None
+    i = len(tokens) - 1
+    while i > 1 and tokens[i - 1].lower() in _LOWERCASE_PARTICLES:
+        i -= 1
+    if all(t.lower() in _LOWERCASE_PARTICLES for t in tokens[:i]):
+        return None
+    return " ".join(tokens[:i]), " ".join(tokens[i:])
+
+
+# Bylines that are not a person: digits and stray symbols ("29 Others",
+# "//"), "et al.", institutions and teams. `&` is left out (garbled real
+# names such as "Battal Do&an"), and so are `( )` and `*`, which real
+# bylines carry ("Yuan (Michael) Zhang", "Jane Smith*"). "Bank" and "Center" alone
+# are surnames; only bank and centre names are refused.
+NOT_A_PERSON_RE = re.compile(
+    r"[\d/@#=+_<>\[\]{}|\\]|\bet\.?\s*al\b|\bothers\b"
+    r"|universi|institut|\bteam\b|\bgroup\b|consult|\bgbr\b|\binc\b|\bltd\b|council|committee"
+    r"|ministry|department|\bcent(?:er|re)\s+(?:for|of)\b|\bresearch\s+cent(?:er|re)\b"
+    r"|associa|asociaci|federa(?:tion|ci)|foundation|consortium|collaborative|commission"
+    r"|\b(?:company|corporation|agency|organi[sz]ation)\b"
+    r"|\b(?:world|central|national|development|reserve)\s+bank\b|\bbank\s+(?:group|of)\b",
+    re.IGNORECASE)
+
+
 def is_bad_researcher_name(first_name: str, last_name: str) -> bool:
     """Return True if the name is too malformed to create a researcher record.
 
-    Rejects: empty/whitespace first or last names, single-letter/initial-only last names.
+    Rejects: empty/whitespace first or last names, placeholder parts ("null",
+    "None"), last names that are one Latin letter ("K.") or have no letters
+    ("-"), and bylines
+    that are not a person (NOT_A_PERSON_RE: "29 Others", "Smith Et Al.",
+    "Harvard University", "World Bank Group", "ISW Consult GbR").
     """
     if not first_name or not first_name.strip():
         return True
     if not last_name or not last_name.strip():
         return True
-    # Single letter with optional period: "A", "A.", "K", "K."
+    if is_null_name(first_name) or is_null_name(last_name):
+        return True
+    # A single Latin letter with optional period ("A", "A.", "K"), or no
+    # letters at all ("-"). One CJK or Hangul character is a whole surname
+    # ("王", "김").
     stripped_last = last_name.strip()
-    if re.match(r'^[A-Za-z]\.?$', stripped_last):
+    if re.fullmatch(r'[A-Za-z]\.?', stripped_last) or not any(ch.isalpha() for ch in stripped_last):
+        return True
+    if NOT_A_PERSON_RE.search(f"{first_name} {last_name}"):
         return True
     return False
 
@@ -375,16 +431,18 @@ def prefetch_disambiguation(first_name: str, last_name: str) -> None:
     """Run get_researcher_id's read-only steps and, where it would ask the
     model (tier 3), ask now and cache the answer. Writes nothing."""
     answers = getattr(_prefetch_local, "answers", None)
-    if answers is None or is_bad_researcher_name(first_name, last_name):
+    if answers is None:
         return
     first_name = repair_text(fix_encoding(first_name)[0])
     last_name = repair_text(fix_encoding(last_name)[0])
+    if is_bad_researcher_name(first_name, last_name):  # after repair, as in get_researcher_id
+        return
     first_name = normalize_name_case(first_name)
     last_name = normalize_name_case(last_name)
     if exact_name_match(fetch_one(_EXACT_NAME_SQL, (first_name, last_name)), first_name, last_name):
         return  # tier 1 resolves it
-    candidates = fetch_all("SELECT id, first_name, last_name FROM researchers WHERE last_name = %s",
-                           (last_name,))
+    candidates = fetch_all("SELECT id, first_name, last_name FROM researchers "
+                           "WHERE last_name = %s AND hidden = FALSE", (last_name,))
     if not candidates:
         return
     # The same test as get_researcher_id's tier 2.5, so nothing is asked
@@ -405,7 +463,7 @@ def prefetch_disambiguation(first_name: str, last_name: str) -> None:
 # One row however many records share the name, so nothing is ever left
 # unread on the connection; HAVING drops the all-NULL row when none match.
 _EXACT_NAME_SQL = """SELECT MIN(id) AS id, COUNT(*) AS n, GROUP_CONCAT(id ORDER BY id) AS ids
-                     FROM researchers WHERE first_name = %s AND last_name = %s
+                     FROM researchers WHERE first_name = %s AND last_name = %s AND hidden = FALSE
                      HAVING COUNT(*) > 0"""
 _duplicate_names_logged: set[tuple[str, str]] = set()
 
@@ -546,6 +604,13 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
     3. LLM disambiguation for same-last-name candidates
     4. Insert new researcher
     """
+    # Fix any mojibake in name/affiliation fields; also HTML entities the
+    # model copied ("J&aacutecome", "Jos&#233;") and UTF-8 read as Latin-1
+    # ("Ã…smund") that ftfy leaves alone in short strings. Done before the
+    # name guard, which would otherwise refuse "&#233;" for its digits.
+    first_name = repair_text(fix_encoding(first_name)[0])
+    last_name = repair_text(fix_encoding(last_name)[0])
+
     # Name validation guard — reject bad names before any DB interaction
     if is_bad_researcher_name(first_name, last_name):
         logging.warning(
@@ -553,11 +618,6 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
         )
         return None
 
-    # Fix any mojibake in name/affiliation fields; also HTML entities the
-    # model copied ("J&aacutecome") and UTF-8 read as Latin-1 ("Ã…smund")
-    # that ftfy leaves alone in short strings.
-    first_name = repair_text(fix_encoding(first_name)[0])
-    last_name = repair_text(fix_encoding(last_name)[0])
     if position:
         position, _ = fix_encoding(position)
     if affiliation:
@@ -604,7 +664,8 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
     # treat an ID as stronger evidence than a conflicting person's name.
     if openalex_author_id:
         id_candidates = _fetch_all(
-            "SELECT id, first_name, last_name FROM researchers WHERE openalex_author_id = %s",
+            "SELECT id, first_name, last_name FROM researchers "
+            "WHERE openalex_author_id = %s AND hidden = FALSE",
             (openalex_author_id,),
         )
         compatible = [c for c in id_candidates if same_person(
@@ -622,7 +683,7 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
 
     # Fetch same-last-name candidates (shared by Tier 2.5 and Tier 3)
     candidates = _fetch_all(
-        "SELECT id, first_name, last_name FROM researchers WHERE last_name = %s",
+        "SELECT id, first_name, last_name FROM researchers WHERE last_name = %s AND hidden = FALSE",
         (last_name,),
     )
 
@@ -1159,11 +1220,11 @@ def get_researcher_detail(researcher_id: int) -> dict | None:
     """Fetch a single researcher by ID.
 
     Returns dict with columns: id, first_name, last_name, position, affiliation,
-    description, openalex_author_id. Returns None if not found.
+    description, openalex_author_id. Returns None if not found or hidden.
     """
     return fetch_one(
         "SELECT id, first_name, last_name, position, affiliation, description, "
-        "openalex_author_id FROM researchers WHERE id = %s",
+        "openalex_author_id FROM researchers WHERE id = %s AND hidden = FALSE",
         (researcher_id,),
     )
 
@@ -1246,7 +1307,7 @@ def search_researchers(
     return rows, total
 
 
-_BASE_CONDITION_COUNT = 3
+_BASE_CONDITION_COUNT = 4
 _ID_CHUNK = 2000
 
 
@@ -1261,7 +1322,8 @@ def _directory_conditions(
     conditions: list[str] = []
     params: list = []
 
-    # Base conditions: only validated researchers with at least one publication
+    # Base conditions: not hidden, validated, with at least one publication
+    conditions.append("r.hidden = FALSE")
     conditions.append(
         "(r.openalex_author_id IS NOT NULL OR EXISTS "
         "(SELECT 1 FROM researcher_urls ru WHERE ru.researcher_id = r.id))"
@@ -1433,7 +1495,8 @@ def search_researcher_options(*, search: str = "", researcher_ids: list[int] | N
         placeholders = ",".join(["%s"] * len(researcher_ids))
         return fetch_all(
             f"SELECT id, CONCAT_WS(' ', first_name, last_name) AS name, affiliation "
-            f"FROM researchers WHERE id IN ({placeholders}) ORDER BY last_name, first_name LIMIT 50",
+            f"FROM researchers WHERE id IN ({placeholders}) AND hidden = FALSE "
+            f"ORDER BY last_name, first_name LIMIT 50",
             tuple(researcher_ids),
         )
     words = _researcher_index.query_words(search)
@@ -1445,7 +1508,7 @@ def search_researcher_options(*, search: str = "", researcher_ids: list[int] | N
     placeholders = ",".join(["%s"] * len(ids))
     rows = fetch_all(
         f"SELECT id, CONCAT_WS(' ', first_name, last_name) AS name, affiliation "
-        f"FROM researchers WHERE id IN ({placeholders})",
+        f"FROM researchers WHERE id IN ({placeholders}) AND hidden = FALSE",
         tuple(ids),
     )
     by_id = {row["id"]: row for row in rows}

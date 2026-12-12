@@ -27,9 +27,10 @@ def search_rows(monkeypatch):
             created_at TEXT, event_metadata_captured INTEGER, event_venue TEXT,
             event_source_url TEXT
         );
-        CREATE TABLE researchers (id INTEGER PRIMARY KEY, first_name TEXT, last_name TEXT);
+        CREATE TABLE researchers (id INTEGER PRIMARY KEY, first_name TEXT, last_name TEXT,
+                                  hidden INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE authorship (publication_id INTEGER, researcher_id INTEGER);
-        INSERT INTO researchers VALUES (1, 'Jane', 'Smith');
+        INSERT INTO researchers (id, first_name, last_name) VALUES (1, 'Jane', 'Smith');
     """)
     fixtures = [
         (1, 'Healthcare workers and life satisfaction during the pandemic', None),

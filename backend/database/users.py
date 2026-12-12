@@ -178,6 +178,7 @@ def get_feed_events_for_researchers(
             JOIN authorship a ON a.publication_id = p.id
             JOIN researchers r ON r.id = a.researcher_id
             WHERE a.researcher_id IN ({placeholders})
+              AND r.hidden = FALSE
               AND COALESCE(fe.recorded_at, fe.created_at) >= %s
               AND ({visible_sql})
               {legacy_filter}
@@ -215,8 +216,8 @@ def update_last_digest_sent(user_id: int, sent_at: datetime) -> None:
 
 
 def researcher_exists(researcher_id: int) -> bool:
-    """Check if a researcher exists."""
-    row = fetch_one("SELECT 1 FROM researchers WHERE id = %s", (researcher_id,))
+    """Check if a researcher exists and is not hidden."""
+    row = fetch_one("SELECT 1 FROM researchers WHERE id = %s AND hidden = FALSE", (researcher_id,))
     return row is not None
 
 

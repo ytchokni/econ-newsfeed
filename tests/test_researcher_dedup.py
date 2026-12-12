@@ -404,6 +404,127 @@ class TestIsBadResearcherName:
         assert is_bad_researcher_name("J.", "Smith") is False
 
 
+    def test_placeholder_parts(self):
+        """The model writes "null" for a missing name part (1,298 "<name> Null" rows)."""
+        from backend.database.researchers import is_bad_researcher_name
+        for first, last in (("A. Kovacs", "Null"), ("Jane", "null"), ("Null", "Maltby"),
+                            ("None", "None"), ("Jane", " NONE "), ("Jane", '"null"'),
+                            ("Jane", "undefined"), ("Jane", "N/A")):
+            assert is_bad_researcher_name(first, last) is True, (first, last)
+
+    def test_nan_is_a_real_name(self):
+        from backend.database.researchers import is_bad_researcher_name
+        assert is_bad_researcher_name("Nan", "Chen") is False
+        assert is_bad_researcher_name("Li", "Nan") is False
+
+    def test_nil_is_a_real_name(self):
+        """Nil is a common Turkish given name and an occasional surname."""
+        from backend.database.researchers import is_bad_researcher_name, is_null_name
+        assert is_bad_researcher_name("Nil", "Demir") is False
+        assert is_bad_researcher_name("Ayse", "Nil") is False
+        assert is_null_name("Nil") is False
+
+    def test_bylines_that_are_not_a_person_get_no_researcher(self):
+        """A lone byline is split into given + surname (_split_author); for
+        these the result must still be refused, or the records the repair
+        hides would come back as new, visible ones."""
+        from unittest.mock import patch
+        from backend.database import researchers
+        from backend.pipeline.paper_saver import _split_author
+        bylines = ["ISW Consult GbR", "29 Others", "Smith Et Al.", "World Bank Group",
+                   "Harvard University", "Monitoring of Essential Health Services Team", "//",
+                   "Center for Global Development", "Research Centre Jülich", "McKinsey & Company",
+                   "Anged (asociación Nacional de Grandes Empresas de Distribución)",
+                   "Federación Nacional de Mujeres Trabajadoras (FENAMUTRA)"]
+        with patch.object(researchers, "fetch_one") as fetch_one, \
+             patch.object(researchers, "execute_query") as insert:
+            for byline in bylines:
+                first, last = _split_author([byline, "null"])
+                assert researchers.get_researcher_id(first, last) is None, byline
+                assert researchers.get_researcher_id(*_split_author([byline])) is None, byline
+        fetch_one.assert_not_called()
+        insert.assert_not_called()
+
+    def test_real_names_with_odd_characters_are_kept(self):
+        from backend.database.researchers import is_bad_researcher_name
+        for first, last in (("Battal", "Do&an"), ("Mich&le", "Dupont"), ("Yuan (Michael)", "Zhang"),
+                            ("Jane", "Smith*"), ("Steffen", "Bank"), ("Mary", "Center"),
+                            ("Jane", "Ng"), ("Ali", "Öz")):
+            assert is_bad_researcher_name(first, last) is False, (first, last)
+
+    def test_last_name_is_not_a_single_latin_letter_or_letterless(self):
+        from backend.database.researchers import is_bad_researcher_name
+        assert is_bad_researcher_name("Jane", "-") is True
+        assert is_bad_researcher_name("Jane", "O.") is True
+        assert is_bad_researcher_name("Jane", "..") is True
+
+    def test_single_character_cjk_and_hangul_surnames_are_names(self):
+        from backend.database.researchers import is_bad_researcher_name
+        assert is_bad_researcher_name("Wei", "王") is False
+        assert is_bad_researcher_name("Min-jun", "김") is False
+        assert is_bad_researcher_name("伟", "王") is False
+
+    def test_numeric_html_entities_are_repaired_before_the_guard(self):
+        """The model copies "Jos&#233;"; its digits must not get the name refused."""
+        from unittest.mock import patch
+        from backend.database import researchers
+        for first in ("Jos&#233;", "Jos&#xE9;", "Jos&eacute;"):
+            with patch.object(researchers, "fetch_one",
+                              return_value={"id": 7, "n": 1, "ids": "7"}) as fetch_one:
+                assert researchers.get_researcher_id(first, "Garcia") == 7, first
+            assert fetch_one.call_args[0][1] == ("José", "Garcia")
+        asked = []
+        with patch.object(researchers, "fetch_one", return_value=None), \
+             patch.object(researchers, "fetch_all", side_effect=lambda sql, params=None: asked.append(params) or []):
+            with researchers.disambiguation_prefetch():
+                researchers.prefetch_disambiguation("Jos&#233;", "Garc&#237;a")
+        assert asked == [("García",)]  # reached the candidate lookup, repaired
+
+
+class TestSplitFullName:
+    def test_splits_given_names_from_surname(self):
+        from backend.database.researchers import split_full_name
+        assert split_full_name("A. Kovacs") == ("A.", "Kovacs")
+        assert split_full_name("Mary Jane Smith") == ("Mary Jane", "Smith")
+        assert split_full_name("Ludwig van Beethoven") == ("Ludwig", "van Beethoven")
+        assert split_full_name("Maria de la Cruz") == ("Maria", "de la Cruz")
+
+    def test_needs_two_words(self):
+        from backend.database.researchers import split_full_name
+        assert split_full_name("Liina") is None
+        assert split_full_name("  ") is None
+
+    def test_surname_with_a_particle_is_not_split(self):
+        from backend.database.researchers import split_full_name
+        for surname in ("de Frahan", "Di Maro", "El Kadi", "van der List", "von Zedtwitz"):
+            assert split_full_name(surname) is None, surname
+        assert split_full_name("Cuong Le Van") == ("Cuong", "Le Van")
+
+
+class TestSplitAuthor:
+    """paper_saver._split_author drops placeholder parts instead of storing them."""
+
+    def test_null_surname_splits_the_full_name(self):
+        from backend.pipeline.paper_saver import _split_author
+        assert _split_author(["A. Kovacs", "null"]) == ("A.", "Kovacs")
+        assert _split_author(["Peter van der Berg", "None"]) == ("Peter", "van der Berg")
+
+    def test_null_given_name_leaves_a_surname_only(self):
+        from backend.pipeline.paper_saver import _split_author
+        assert _split_author(["null", "Maltby"]) == ("", "Maltby")
+        assert _split_author(["Liina", "null"]) == ("", "Liina")
+        assert _split_author(["null", "null"]) == ("", "")
+        assert _split_author(["de Frahan", "null"]) == ("", "de Frahan")
+
+    def test_ordinary_authors_unchanged(self):
+        from backend.pipeline.paper_saver import _split_author
+        assert _split_author(["Peter Hull", "Hull"]) == ("Peter", "Hull")
+        assert _split_author(["Jane", "Smith"]) == ("Jane", "Smith")
+        assert _split_author(["Smith"]) == ("", "Smith")
+        assert _split_author(["Mary", "Jane", "Smith"]) == ("Mary Jane", "Smith")
+        assert _split_author(["Nan", "Chen"]) == ("Nan", "Chen")
+
+
 class TestGetResearcherIdNameGuard:
     """get_researcher_id returns None for bad names instead of inserting."""
 
