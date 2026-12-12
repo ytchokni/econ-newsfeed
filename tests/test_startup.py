@@ -281,12 +281,13 @@ class TestHiddenColumnMigration:
         assert any("RELEASE_LOCK" in s for s in sqls)
         assert not any("schema_ready" in s for s in sqls)  # stopped at the migration
 
-    def test_adds_the_column_online_under_a_lock_timeout(self):
+    def test_adds_the_column_under_a_lock_timeout(self):
         executed = []
         self._run(None, executed)
         sqls = [s for s, _ in executed]
         i = next(n for n, s in enumerate(sqls) if "ADD COLUMN hidden" in s)
-        assert "ALGORITHM=INSTANT" in sqls[i]
+        # FULLTEXT on researchers rules out INSTANT (error 1846)
+        assert "ALGORITHM" not in sqls[i]
         assert sqls[i - 1] == "SET SESSION lock_wait_timeout = 30"
         assert executed[i + 1] == ("SET SESSION lock_wait_timeout = %s", (31536000,))
 
