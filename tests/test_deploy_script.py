@@ -21,6 +21,7 @@ echo "docker $*" >> "$CALLS"
 case "$*" in
   *" run "*) exit "${{MIGRATE_EXIT:-0}}" ;;
   *" ps -q scraper"*) exit 0 ;;
+  "ps -aq --filter name=econ-newsfeed-migrate-") echo old-migrator-1; echo old-migrator-2 ;;
   *" ps -q "*) echo container-id ;;
   "inspect --format {{{{.State.Running}}}}"*) echo true ;;
   inspect*) echo {REVISION} ;;
@@ -36,9 +37,15 @@ exit 0
 exit 0
 """,
     "timeout": """#!/usr/bin/env bash
-echo "timeout $1" >> "$CALLS"
+args=()
+while [ "${1#-}" != "$1" ]; do args+=("$1" "$2"); shift 2; done
+echo "timeout ${args[*]} $1" >> "$CALLS"
 shift
 exec "$@"
+""",
+    "xargs": """#!/usr/bin/env bash
+echo "xargs $* <- $(tr '\\n' ' ')" >> "$CALLS"
+exit 0
 """,
     "sleep": "#!/usr/bin/env bash\nexit 0\n",
 }
@@ -82,7 +89,10 @@ def test_migrations_run_after_the_build_and_before_the_swap(deploy):
     assert build < migrate < swap
     assert "create_tables()" in calls[migrate] and " api python -c " in calls[migrate]
     assert f"--name econ-newsfeed-migrate-{REVISION[:12]}" in calls[migrate]
-    assert calls[migrate - 1] == "timeout 900"
+    assert calls[migrate - 1] == "timeout -k 30 900"
+    # leftover migrators of any revision are removed before the run
+    cleanup = _index(calls, "xargs -r docker rm -f <- old-migrator-1 old-migrator-2")
+    assert _index(calls, "ps -aq --filter name=econ-newsfeed-migrate-") < cleanup < migrate
 
 
 def test_failed_migration_leaves_the_old_containers_serving(deploy):

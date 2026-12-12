@@ -33,8 +33,10 @@ revision=$(git rev-parse HEAD)
 # startup migrations, which then find nothing left to do.
 echo "==> Running database migrations (old containers keep serving)..."
 migrator="econ-newsfeed-migrate-${revision:0:12}"
-docker rm -f "$migrator" > /dev/null 2>&1 || true
-if ! timeout "${MIGRATION_TIMEOUT_SECONDS:-900}" "${compose[@]}" run --rm --no-deps -T --name "$migrator" \
+# Leftover migrators of any revision (an interrupted earlier deploy).
+docker ps -aq --filter name=econ-newsfeed-migrate- | xargs -r docker rm -f > /dev/null 2>&1 || true
+# -k: a compose client that ignores SIGTERM is killed 30 s later.
+if ! timeout -k 30 "${MIGRATION_TIMEOUT_SECONDS:-900}" "${compose[@]}" run --rm --no-deps -T --name "$migrator" \
         api python -c "from backend.database import create_tables; create_tables()"; then
     docker rm -f "$migrator" > /dev/null 2>&1 || true
     echo "ERROR: database migrations failed or timed out; nothing was replaced and the" >&2
