@@ -143,16 +143,27 @@ def _event_label(paper_events: list[dict]) -> str:
     return _with_venue(change, status, venue)
 
 
+_GREETING_TITLES = {"dr", "prof", "mr", "mrs", "ms"}
+_GREETING_PARTICLES = {"de", "van", "von", "di", "da", "le", "la"}
+
+
 def _greeting(user_name: str | None) -> str:
-    """"Hi <given name>", or a bare "Hi" without a usable name.
+    """"Hi <given name>", or a bare "Hi" when the first word may not be one.
 
     users.name can hold an email address (some Google accounts report it as
-    their name), which must not be printed as a greeting.
+    their name), a "Surname, Given" form, a title, an initial or a surname
+    particle; none of those is printed as a greeting.
     """
     name = (user_name or "").strip()
-    if not name or "@" in name:
+    if not name or "@" in name or "," in name:
         return "Hi"
-    return f"Hi {name.split()[0]}"
+    first = name.split()[0]
+    if (first.endswith(".")
+            or first.lower() in _GREETING_TITLES
+            or (first.islower() and first in _GREETING_PARTICLES)
+            or not any(ch.isalpha() for ch in first)):
+        return "Hi"
+    return f"Hi {first}"
 
 
 def _render_digest_html(events: list[dict], user_name: str | None,
