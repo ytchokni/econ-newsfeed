@@ -2,6 +2,7 @@ import concurrent.futures
 import ipaddress
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -130,6 +131,46 @@ _CURL_FILESIZE_EXCEEDED = 63  # curl exit code for --max-filesize
 SCRAPER_USER_AGENT = with_bot_token(os.environ.get('SCRAPER_USER_AGENT') or (
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36'
 ))
+# curl prints the response's status code after the body (--write-out).
+_CURL_STATUS_MARK = b"\n__econ_newsfeed_http_status__="
+_CURL_STATUS_SUFFIX = _CURL_STATUS_MARK.decode() + "%{http_code}"
+
+
+def _split_curl_status(stdout: bytes) -> tuple[bytes, int | None]:
+    """Body and HTTP status from curl output ending in _CURL_STATUS_SUFFIX."""
+    body, mark, status = stdout.rpartition(_CURL_STATUS_MARK)
+    if not mark:
+        return stdout, None
+    try:
+        return body, int(status.strip())
+    except ValueError:
+        return body, None
+
+
+def is_bot_challenge(headers) -> bool:
+    """True for a CDN's bot challenge rather than an ordinary 403.
+
+    Cloudflare marks challenge responses with ``cf-mitigated: challenge``
+    (Dec 2026: every Elsevier Pure portal, robots.txt included). Passing one
+    takes a browser running the challenge script, which we don't do, so
+    neither a retry nor the curl fallback can help.
+    """
+    return (headers.get('cf-mitigated') or '').strip().lower() == 'challenge'
+
+
+_curl_path: str | None | bool = False  # False: not looked up yet
+
+
+def curl_available() -> bool:
+    """Whether the curl binary exists (the API/scraper image has none)."""
+    global _curl_path
+    if _curl_path is False:
+        _curl_path = shutil.which("curl")
+        if _curl_path is None:
+            logging.warning("curl is not installed: the 403 fallback is unavailable")
+    return _curl_path is not None
+
+
 # robots.txt groups that apply to us: our bot name, plus the legacy token.
 ROBOTS_AGENTS = (BOT_NAME, 'HTMLFetcher/1.0')
 _ROBOTS_CACHE_MAX = 500
@@ -496,6 +537,17 @@ class HTMLFetcher:
                                 time.sleep(backoff)
                                 continue
                             if response.status_code == 403:
+                                if is_bot_challenge(response.headers):
+                                    # A JavaScript challenge only a browser can
+                                    # pass; we don't solve them, and curl gets
+                                    # the same page.
+                                    logging.warning("403 bot challenge (%s) for %s, not retried",
+                                                    response.headers.get('Server', 'unknown'), current_url)
+                                    return None
+                                if not curl_available():
+                                    logging.warning("403 from requests for %s; curl fallback unavailable "
+                                                    "(curl not installed)", current_url)
+                                    return None
                                 logging.info("403 from requests for %s, falling back to curl", current_url)
                                 # Re-validate to get a fresh resolved IP for curl
                                 safe, curl_ip = HTMLFetcher.validate_url_with_pin(current_url)
@@ -587,14 +639,20 @@ class HTMLFetcher:
 
     @staticmethod
     def _fetch_with_curl(url: str, timeout: int = 10, resolved_ip: str | None = None) -> str | None:
-        """Fallback fetcher using curl subprocess to bypass TLS fingerprint blocking."""
+        """Fallback fetcher for a 403 from requests, using a curl subprocess.
+
+        Logs the outcome with curl's HTTP status. Only a 2xx body is returned:
+        without that check an error page curl received (403, 404, a redirect)
+        would be stored as the researcher's page.
+        """
         if not url.startswith(("http://", "https://")):
             logging.warning("curl fallback rejected non-HTTP URL: %s", url)
             return None
         try:
             cmd = ["curl", "-sS", "--max-time", str(timeout),
                    "--max-filesize", str(FETCH_MAX_BYTES),
-                   "--user-agent", SCRAPER_USER_AGENT]
+                   "--user-agent", SCRAPER_USER_AGENT,
+                   "--write-out", _CURL_STATUS_SUFFIX]
             # Pin DNS in curl to prevent rebinding between validation and fetch
             if resolved_ip:
                 parsed = urlparse(url)
@@ -614,10 +672,14 @@ class HTMLFetcher:
                 raise ResponseTooLarge(f"> {FETCH_MAX_BYTES} bytes")
             if result.returncode != 0:
                 stderr = result.stderr.decode("utf-8", errors="replace").strip()
-                logging.error("curl failed for %s (exit %d): %s", url, result.returncode, stderr)
+                logging.error("curl fallback failed for %s (exit %d): %s", url, result.returncode, stderr)
                 return None
-            logging.info("Successfully fetched %s via curl fallback", url)
-            return HTMLFetcher._fit_html(HTMLFetcher._decode_bytes(result.stdout), url)
+            body, status = _split_curl_status(result.stdout)
+            if status is None or not 200 <= status < 300:
+                logging.warning("curl fallback failed for %s: HTTP %s", url, status or "unknown")
+                return None
+            logging.info("curl fallback fetched %s: HTTP %d", url, status)
+            return HTMLFetcher._fit_html(HTMLFetcher._decode_bytes(body), url)
         except (subprocess.TimeoutExpired, OSError) as e:
             logging.error("curl fallback error for %s: %s", url, e)
             return None

@@ -600,7 +600,8 @@ class TestCurlBinaryDecoding:
         # production crash (a PDF body served to the curl fallback).
         raw = b"%PDF-1.4 \xe2\xa9 caf\xe9 r\xe9sum\xe9"
         with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout=raw, stderr=b"")
+            mock_run.return_value = MagicMock(
+                returncode=0, stdout=raw + b"\n__econ_newsfeed_http_status__=200", stderr=b"")
             result = HTMLFetcher._fetch_with_curl("https://example.com/file.pdf")
 
         assert isinstance(result, str), f"expected decoded str, got {type(result)}"
