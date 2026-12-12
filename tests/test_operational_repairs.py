@@ -35,10 +35,10 @@ def test_digest_escapes_external_text_and_url_attributes():
     event = {"paper_id": 1, "title": '</a><a href="https://evil.invalid">fake</a>',
              "first_name": "<b>First</b>", "last_name": "Last", "status": "accepted"}
     now = datetime.now(timezone.utc)
-    html = _render_digest_html([event], '<img src=x>', 'https://app.invalid/?a=" onclick="bad', now, now)
+    html = _render_digest_html([event], '<img/src=x>', 'https://app.invalid/?a=" onclick="bad', now, now)
     assert '<a href="https://evil.invalid">' not in html
     assert "&lt;/a&gt;&lt;a href=" in html
-    assert "&lt;img src=x&gt;" in html
+    assert "&lt;img/src=x&gt;" in html
     assert "<b>First</b>" not in html
     assert 'a=&quot; onclick=&quot;bad' in html
 

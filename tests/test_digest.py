@@ -381,3 +381,27 @@ def test_cap_counts_distinct_events_not_one_row_per_followed_author():
 def test_cap_keeps_every_row_under_the_limit():
     rows = _sample_events() + [{**_sample_events()[0], "researcher_id": 3}]
     assert digest._cap_events(rows) == (rows, 0)
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("Ann Smith", "Hi Ann,"),
+    ("  Ann  ", "Hi Ann,"),
+    ("ann.smith@example.com", "Hi,"),
+    ("Ann <ann@example.com>", "Hi,"),
+    ("", "Hi,"),
+    ("   ", "Hi,"),
+    (None, "Hi,"),
+])
+def test_greeting_uses_the_given_name_and_never_an_email(name, expected):
+    since, until = datetime(2026, 12, 1, tzinfo=timezone.utc), NOW
+    html = _render_digest_html(_sample_events(), name, "https://x.example/u", since, until)
+    text = _render_digest_text(_sample_events(), name, "https://x.example/u", since, until)
+    assert f"<p>{expected}</p>" in html
+    assert text.startswith(expected + "\n") or f"\n{expected}\n" in text
+    assert "@" not in html.split("<p>", 1)[1].split("</p>", 1)[0]
+
+
+def test_greeting_escapes_html_in_the_name():
+    since, until = datetime(2026, 12, 1, tzinfo=timezone.utc), NOW
+    html = _render_digest_html(_sample_events(), "<b>Ann</b> Smith", "https://x.example/u", since, until)
+    assert "<p>Hi &lt;b&gt;Ann&lt;/b&gt;,</p>" in html

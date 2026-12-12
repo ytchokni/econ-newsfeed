@@ -143,13 +143,25 @@ def _event_label(paper_events: list[dict]) -> str:
     return _with_venue(change, status, venue)
 
 
+def _greeting(user_name: str | None) -> str:
+    """"Hi <given name>", or a bare "Hi" without a usable name.
+
+    users.name can hold an email address (some Google accounts report it as
+    their name), which must not be printed as a greeting.
+    """
+    name = (user_name or "").strip()
+    if not name or "@" in name:
+        return "Hi"
+    return f"Hi {name.split()[0]}"
+
+
 def _render_digest_html(events: list[dict], user_name: str | None,
                         unsubscribe_url: str, since: datetime, until: datetime,
                         more: int = 0) -> str:
     """Render digest events as an HTML email body grouped by researcher."""
     since_str = since.strftime("%B %d")
     until_str = until.strftime("%B %d, %Y")
-    greeting = f"Hi {escape(user_name)}" if user_name else "Hi"
+    greeting = escape(_greeting(user_name))
 
     sections = []
     for researcher_name, researcher_events in _group_events(events):
@@ -241,7 +253,7 @@ def _render_digest_text(events: list[dict], user_name: str | None,
         "Econ Newsfeed — Weekly Digest",
         f"{since.strftime('%B %d')} – {until.strftime('%B %d, %Y')}",
         "",
-        f"Hi {user_name}," if user_name else "Hi,",
+        f"{_greeting(user_name)},",
         "",
         "Here's what's new from the researchers you follow:",
     ]
