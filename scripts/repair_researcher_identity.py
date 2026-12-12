@@ -22,6 +22,11 @@ Pass --apply to write. Steps run in this order (later steps see earlier merges):
                                   attachments that came only from them are removed
   flag_unowned_pages              #262 review list of pages that never name their owner;
                                   deletes nothing, sets researcher_urls.ownership_flag
+  repair_null_surnames            "A. Kovacs" + "Null": the model wrote "null" for the
+                                  surname. Merged into the one existing "A. Kovacs" it
+                                  can only be, else renamed; names that are not a
+                                  person ("29 Others", "Liina", "Null Maltby") are
+                                  deleted with their authorship (feed events stay)
 
 Run one step at a time, each with its own backup file. In production the api
 container has no volume, so mount /backups into a one-off container:
@@ -58,6 +63,7 @@ import decimal
 import json
 import logging
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -74,7 +80,9 @@ from backend.database.identity import (  # noqa: E402
     match_score, matches_display_name, merge_researcher_into, page_ownership_problem,
     same_person, split_name,
 )
-from backend.database.researchers import refresh_has_top5_for  # noqa: E402
+from backend.database.researchers import (  # noqa: E402
+    is_bad_researcher_name, is_null_name, refresh_has_top5_for, split_full_name,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 log = logging.getLogger("repair_identity")
@@ -1309,6 +1317,212 @@ def deactivate_shared_pages() -> dict:
             "papers_deleted": len(doomed), "feed_events_deleted": events, "applied_urls": applied}
 
 
+# ---------------------------------------------------------------- "Null" surnames
+
+_NOT_A_PERSON_RE = re.compile(
+    r"[\d/@#&*=+_<>()\[\]{}|\\]|\bet\.?\s*al\b|\bothers\b"
+    r"|universi|institut|\bteam\b|\bgroup\b|consult|\bgbr\b|\binc\b|\bltd\b|council|committee"
+    r"|ministry|department|\bcent(?:er|re)\b|association|foundation|\bbank\b",
+    re.IGNORECASE)
+_NAME_SUFFIX_RE = re.compile(r",?\s+(?:Jr|Sr|II|III|IV)\.?$")
+
+
+def _null_name_fix(first_name: str, last_name: str) -> tuple[str, str] | None:
+    """The real (given, surname) of a record stored with a placeholder part,
+    or None when what is left is not a person's name."""
+    if not is_null_name(last_name) or is_null_name(first_name):
+        return None  # "Null Maltby", "Null Null": no given name to keep
+    first_name = re.sub(r"\.(?=[^\W\d_]{2})", ". ", first_name or "")  # "F.Gutekunst"
+    first_name = _NAME_SUFFIX_RE.sub("", first_name)  # "William A. Darity, Jr."
+    split = split_full_name(first_name)
+    if not split or _NOT_A_PERSON_RE.search(first_name):
+        return None
+    given, surname = split
+    if is_bad_researcher_name(given, surname) or sum(ch.isalpha() for ch in surname) < 2:
+        return None
+    return given, surname
+
+
+def _rename_null_record(cur, r: dict, given: str, surname: str) -> None:
+    """Give a placeholder record its real name (undone by --undo)."""
+    cur.execute("SELECT first_name, last_name FROM researchers WHERE id = %s", (r["id"],))
+    now = cur.fetchone()
+    if not now or (now["first_name"], now["last_name"]) != (r["first_name"], r["last_name"]):
+        raise RuntimeError(f"researcher {r['id']} changed since the plan")
+    ops = _group()
+    ops.append(["set", "researchers", "first_name", [[r["id"], r["first_name"], given]]])
+    ops.append(["set", "researchers", "last_name", [[r["id"], r["last_name"], surname]]])
+    cur.execute("UPDATE researchers SET first_name = %s, last_name = %s WHERE id = %s",
+                (given, surname, r["id"]))
+
+
+_TITLES = {"dr", "prof", "mr", "mrs", "ms", "sir"}
+
+
+def _has_initial(given: str) -> bool:
+    """A given name with an initial ("J.", "J.M.", "E-M."): a full name, not a
+    double surname. Titles ("Dr.") and long strings (institutions) are not."""
+    tokens = given.split()
+    if len(tokens) > 3 or any(t.rstrip(".").casefold() in _TITLES for t in tokens):
+        return False
+    return any(len(t.replace(".", "").replace("-", "")) <= 2 and ("." in t or len(t) == 1)
+               for t in tokens)
+
+
+def repair_null_surnames() -> dict:
+    """Records with a placeholder name part ("A. Kovacs" + "Null", "Null" +
+    "Maltby"). The model returned the string "null" for a surname it could
+    not separate; the pipeline now splits the full name instead
+    (paper_saver._split_author) and refuses placeholders
+    (is_bad_researcher_name). Each record whose first name is a full name is
+    merged into the single existing record that name can only be (exact name,
+    else one same_person match), renamed when there is none, and held for
+    review when several fit. The rest are not a person and are deleted with
+    their authorship; papers and feed events stay. Records with a URL,
+    follower or OpenAlex ID are never deleted, only held."""
+    step = "repair_null_surnames"
+    rows = fetch_all(
+        """SELECT r.id, r.first_name, r.last_name, r.openalex_author_id,
+                  (SELECT COUNT(*) FROM researcher_urls u WHERE u.researcher_id = r.id) AS n_urls,
+                  (SELECT COUNT(*) FROM user_follows f WHERE f.researcher_id = r.id) AS n_follows,
+                  (SELECT COUNT(*) FROM authorship a WHERE a.researcher_id = r.id) AS n_pubs
+           FROM researchers r
+           WHERE LOWER(TRIM(r.last_name)) IN ('null', 'none', 'undefined', 'n/a', 'nil')
+              OR LOWER(TRIM(r.first_name)) IN ('null', 'none', 'undefined', 'n/a', 'nil')
+           ORDER BY r.id""")
+    fixes = {r["id"]: _null_name_fix(r["first_name"], r["last_name"]) for r in rows}
+    surnames = sorted({f[1] for f in fixes.values() if f})
+    by_surname: dict[str, list[dict]] = collections.defaultdict(list)
+    for chunk in _chunks(surnames, 500):
+        ph = ",".join(["%s"] * len(chunk))
+        for c in fetch_all(f"SELECT id, first_name, last_name FROM researchers WHERE last_name IN ({ph})",
+                           tuple(chunk)):
+            by_surname[c["last_name"].casefold()].append(c)
+
+    merges, renames, deletes = [], [], []
+    held: dict[str, list] = collections.defaultdict(list)
+    for r in rows:
+        fix = fixes[r["id"]]
+        if fix is None:
+            if r["n_urls"] or r["n_follows"] or r["openalex_author_id"]:
+                held["not_a_name_but_tracked"].append(r)
+            else:
+                deletes.append(r)
+            continue
+        given, surname = fix
+        candidates = [c for c in by_surname.get(surname.casefold(), []) if c["id"] != r["id"]]
+        exact = sorted((c for c in candidates if c["first_name"] == given), key=lambda c: c["id"])
+        fitting = exact[:1] or [c for c in candidates
+                                if same_person(given, surname, c["first_name"], c["last_name"])]
+        if len(fitting) == 1:
+            merges.append((fitting[0], r, given, surname))
+        elif fitting:
+            held["several_matching_records"].append(r)
+        elif _has_initial(given):
+            renames.append((r, given, surname))
+        else:
+            # "Mendez Acosta", "Paes de Barros", "Roth Tran": a double surname
+            # or a full name; only a person can tell.
+            held["no_existing_record_not_an_initial"].append(r)
+            REPORT[step].append({"review": r["id"], "name": _name(r),
+                                 "if_full_name": f"{given} {surname}"})
+    # Two placeholder records for one name ("A. Kovacs Null" twice): the first
+    # is renamed, the others merge into it afterwards.
+    first_of: dict[tuple[str, str], dict] = {}
+    twins = []
+    for r, given, surname in list(renames):
+        key = (given.casefold(), surname.casefold())
+        if key in first_of:
+            renames.remove((r, given, surname))
+            twins.append((first_of[key], r, given, surname))
+        else:
+            first_of[key] = r
+
+    orphaned = 0
+    doomed = [r["id"] for r in deletes]
+    for chunk in _chunks(doomed, 500):
+        ph = ",".join(["%s"] * len(chunk))
+        orphaned += int(fetch_all(
+            f"""SELECT COUNT(*) AS n FROM (
+                  SELECT a.publication_id FROM authorship a
+                  WHERE a.publication_id IN (SELECT publication_id FROM authorship
+                                             WHERE researcher_id IN ({ph}))
+                  GROUP BY a.publication_id
+                  HAVING SUM(a.researcher_id NOT IN ({ph})) = 0) t""",
+            tuple(chunk) + tuple(chunk))[0]["n"])
+
+    for keep, r, given, surname in merges[:SAMPLES]:
+        log.info("  merge %s %r -> %s %s", r["id"], _name(r), keep["id"], _name(keep))
+    for r, given, surname in renames[:SAMPLES]:
+        log.info("  rename %s %r -> %r", r["id"], _name(r), f"{given} {surname}")
+    for r in deletes[:SAMPLES]:
+        log.info("  delete %s %r (pubs=%s)", r["id"], _name(r), r["n_pubs"])
+    for reason, items in held.items():
+        for r in items[:5]:
+            log.info("  hold (%s) %s %r", reason, r["id"], _name(r))
+
+    applied = collections.Counter()
+    touched: set[int] = set()
+    renamed: set[int] = set()
+    for keep, r, given, surname in merges:
+        REPORT[step].append({"merge": r["id"], "name": _name(r), "into": keep["id"],
+                             "into_name": _name(keep)})
+
+        def writes(cur, keep=keep, r=r, given=given, surname=surname):
+            # Renamed first, so the merge compares real names ("J." + "Jane").
+            _rename_null_record(cur, r, given, surname)
+            _merge_with_backup(cur, keep["id"], r["id"])
+        if _write(f"{step} merge {r['id']}", writes):
+            applied["merged"] += 1
+            touched.add(keep["id"])
+    for r, given, surname in renames:
+        REPORT[step].append({"rename": r["id"], "from": _name(r), "to": f"{given} {surname}"})
+
+        def writes(cur, r=r, given=given, surname=surname):
+            _rename_null_record(cur, r, given, surname)
+        if _write(f"{step} rename {r['id']}", writes):
+            applied["renamed"] += 1
+            renamed.add(r["id"])
+    for keep, r, given, surname in twins:
+        REPORT[step].append({"merge": r["id"], "name": _name(r), "into": keep["id"],
+                             "into_name": f"{given} {surname}"})
+        if APPLY and keep["id"] not in renamed:
+            continue  # its twin kept the placeholder name: leave this one for a re-run
+
+        def writes(cur, keep=keep, r=r, given=given, surname=surname):
+            _rename_null_record(cur, r, given, surname)
+            _merge_with_backup(cur, keep["id"], r["id"])
+        if _write(f"{step} merge {r['id']}", writes):
+            applied["merged"] += 1
+            touched.add(keep["id"])
+    for r in deletes:
+        REPORT[step].append({"delete": r["id"], "name": _name(r), "authorships": r["n_pubs"]})
+
+        def writes(cur, r=r):
+            cur.execute("SELECT first_name, last_name FROM researchers WHERE id = %s", (r["id"],))
+            now = cur.fetchone()
+            if not now or (now["first_name"], now["last_name"]) != (r["first_name"], r["last_name"]):
+                raise RuntimeError(f"researcher {r['id']} changed since the plan")
+            _capture_tree(cur, "researchers", "id", [r["id"]], _group())
+            cur.execute("DELETE FROM researchers WHERE id = %s", (r["id"],))
+        if _write(f"{step} delete {r['id']}", writes):
+            applied["deleted"] += 1
+    if APPLY and touched:
+        refresh_has_top5_for(sorted(touched))
+
+    return {"records": len(rows),
+            "merge_into_existing": len(merges),
+            "rename": len(renames),
+            "merge_into_renamed_twin": len(twins),
+            "delete_not_a_name": len(deletes),
+            "authorships_moved": sum(int(r["n_pubs"] or 0) for _, r, _, _ in merges + twins),
+            "authorships_deleted": sum(int(r["n_pubs"] or 0) for r in deletes),
+            "papers_left_without_authors": orphaned,
+            **{f"held_{k}": len(v) for k, v in held.items()},
+            "applied_merged": applied["merged"], "applied_renamed": applied["renamed"],
+            "applied_deleted": applied["deleted"]}
+
+
 STEP_ORDER = [
     strip_repeated_surnames,
     merge_openalex_twins,
@@ -1318,6 +1532,7 @@ STEP_ORDER = [
     route_page_papers_to_owner,
     deactivate_shared_pages,
     flag_unowned_pages,
+    repair_null_surnames,
 ]
 STEPS = {fn.__name__: fn for fn in STEP_ORDER}
 

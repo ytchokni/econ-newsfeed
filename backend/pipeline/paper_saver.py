@@ -15,8 +15,8 @@ from backend.database import (
 )
 from backend.database.researchers import (
     DisambiguationNeeded, allow_disambiguation_in_transaction, answer_disambiguation,
-    disambiguation_prefetch, is_abbreviation_of, is_compatible_name, merge_researchers,
-    prefetch_disambiguation, refresh_has_top5_for,
+    disambiguation_prefetch, is_abbreviation_of, is_compatible_name, is_null_name, merge_researchers,
+    prefetch_disambiguation, refresh_has_top5_for, split_full_name,
 )
 from backend.database.garbled_names import garbled_match
 from backend.database.identity import (
@@ -327,13 +327,23 @@ def _owner_byline_index(owners: list[dict], authors: list[tuple[str, str]]) -> d
 
 
 def _split_author(author) -> tuple[str, str]:
-    """(given names, surname) of an extracted author; ["Peter Hull", "Hull"] -> Peter / Hull."""
-    if len(author) == 1:
-        return "", author[0]
-    if len(author) == 2:
-        first, last = author[0], author[1]
+    """(given names, surname) of an extracted author; ["Peter Hull", "Hull"] -> Peter / Hull.
+
+    Placeholder parts ("null", "None") are dropped. When that leaves only a
+    full name, it is split: ["A. Kovacs", "null"] -> A. / Kovacs, instead of a
+    researcher called "A. Kovacs Null". A lone word stays a surname with no
+    given name, which get_researcher_id rejects.
+    """
+    parts = [p for p in author if p and p.strip() and not is_null_name(p)]
+    if not parts:
+        return "", ""
+    if len(parts) == 1:
+        split = split_full_name(parts[0]) if len(author) > 1 else None
+        return split if split else ("", parts[0])
+    if len(parts) == 2:
+        first, last = parts[0], parts[1]
     else:
-        first, last = " ".join(author[:-1]), author[-1]
+        first, last = " ".join(parts[:-1]), parts[-1]
     return strip_repeated_surname(first, last), last
 
 
@@ -508,10 +518,8 @@ class PaperSaver:
 
                     byline = []
                     for author in pub['authors']:
-                        if not author:
-                            byline.append(None)
-                        else:
-                            byline.append(_split_author(author))
+                        name = _split_author(author) if author else None
+                        byline.append(name if name and name[1] else None)
                     # A byline name that is the page owner's resolves to the
                     # owner, never to a same-name stub record.
                     owner_at = _owner_byline_index(
