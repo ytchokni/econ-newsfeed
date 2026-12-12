@@ -433,7 +433,9 @@ class TestIsBadResearcherName:
         from backend.pipeline.paper_saver import _split_author
         bylines = ["ISW Consult GbR", "29 Others", "Smith Et Al.", "World Bank Group",
                    "Harvard University", "Monitoring of Essential Health Services Team", "//",
-                   "Center for Global Development", "Research Centre Jülich"]
+                   "Center for Global Development", "Research Centre Jülich", "McKinsey & Company",
+                   "Anged (asociación Nacional de Grandes Empresas de Distribución)",
+                   "Federación Nacional de Mujeres Trabajadoras (FENAMUTRA)"]
         with patch.object(researchers, "fetch_one") as fetch_one, \
              patch.object(researchers, "execute_query") as insert:
             for byline in bylines:

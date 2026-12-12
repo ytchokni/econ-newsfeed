@@ -1362,7 +1362,7 @@ def _has_initial(given: str) -> bool:
     if len(tokens) > 3 or any(t.rstrip(".").casefold() in _TITLES for t in tokens):
         return False
     return any(len(t.replace(".", "").replace("-", "")) <= 2 and ("." in t or len(t) == 1)
-               for t in tokens)
+               and t.replace(".", "").replace("-", "").isalpha() for t in tokens)
 
 
 def repair_null_surnames() -> dict:

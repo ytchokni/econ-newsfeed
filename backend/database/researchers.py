@@ -301,7 +301,8 @@ NOT_A_PERSON_RE = re.compile(
     r"[\d/@#=+_<>\[\]{}|\\]|\bet\.?\s*al\b|\bothers\b"
     r"|universi|institut|\bteam\b|\bgroup\b|consult|\bgbr\b|\binc\b|\bltd\b|council|committee"
     r"|ministry|department|\bcent(?:er|re)\s+(?:for|of)\b|\bresearch\s+cent(?:er|re)\b"
-    r"|association|foundation"
+    r"|associa|asociaci|federa(?:tion|ci)|foundation|consortium|collaborative|commission"
+    r"|\b(?:company|corporation|agency|organi[sz]ation)\b"
     r"|\b(?:world|central|national|development|reserve)\s+bank\b|\bbank\s+(?:group|of)\b",
     re.IGNORECASE)
 
