@@ -452,10 +452,33 @@ class TestIsBadResearcherName:
                             ("Jane", "Ng"), ("Ali", "Öz")):
             assert is_bad_researcher_name(first, last) is False, (first, last)
 
-    def test_last_name_needs_two_letters(self):
+    def test_last_name_is_not_a_single_latin_letter_or_letterless(self):
         from backend.database.researchers import is_bad_researcher_name
         assert is_bad_researcher_name("Jane", "-") is True
         assert is_bad_researcher_name("Jane", "O.") is True
+        assert is_bad_researcher_name("Jane", "..") is True
+
+    def test_single_character_cjk_and_hangul_surnames_are_names(self):
+        from backend.database.researchers import is_bad_researcher_name
+        assert is_bad_researcher_name("Wei", "王") is False
+        assert is_bad_researcher_name("Min-jun", "김") is False
+        assert is_bad_researcher_name("伟", "王") is False
+
+    def test_numeric_html_entities_are_repaired_before_the_guard(self):
+        """The model copies "Jos&#233;"; its digits must not get the name refused."""
+        from unittest.mock import patch
+        from backend.database import researchers
+        for first in ("Jos&#233;", "Jos&#xE9;", "Jos&eacute;"):
+            with patch.object(researchers, "fetch_one",
+                              return_value={"id": 7, "n": 1, "ids": "7"}) as fetch_one:
+                assert researchers.get_researcher_id(first, "Garcia") == 7, first
+            assert fetch_one.call_args[0][1] == ("José", "Garcia")
+        asked = []
+        with patch.object(researchers, "fetch_one", return_value=None), \
+             patch.object(researchers, "fetch_all", side_effect=lambda sql, params=None: asked.append(params) or []):
+            with researchers.disambiguation_prefetch():
+                researchers.prefetch_disambiguation("Jos&#233;", "Garc&#237;a")
+        assert asked == [("García",)]  # reached the candidate lookup, repaired
 
 
 class TestSplitFullName:

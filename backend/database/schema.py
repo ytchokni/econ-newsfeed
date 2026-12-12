@@ -1174,7 +1174,11 @@ def create_tables() -> None:
                             logging.info("Migration: added researchers.hidden column")
                     except Exception as e:
                         if getattr(e, 'errno', None) != 1060:
-                            logging.warning("Migration: researchers.hidden: %s", e)
+                            # Every hidden = FALSE query fails without the
+                            # column: fail startup (and retry) instead of
+                            # serving errors. A lock-wait timeout is 1205.
+                            logging.error("Migration: researchers.hidden: %s", e)
+                            raise
 
                     # Backfill has_top5_pub from existing data
                     try:

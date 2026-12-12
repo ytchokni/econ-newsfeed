@@ -311,7 +311,8 @@ def is_bad_researcher_name(first_name: str, last_name: str) -> bool:
     """Return True if the name is too malformed to create a researcher record.
 
     Rejects: empty/whitespace first or last names, placeholder parts ("null",
-    "None"), last names with fewer than two letters ("K.", "-"), and bylines
+    "None"), last names that are one Latin letter ("K.") or have no letters
+    ("-"), and bylines
     that are not a person (NOT_A_PERSON_RE: "29 Others", "Smith Et Al.",
     "Harvard University", "World Bank Group", "ISW Consult GbR").
     """
@@ -321,8 +322,11 @@ def is_bad_researcher_name(first_name: str, last_name: str) -> bool:
         return True
     if is_null_name(first_name) or is_null_name(last_name):
         return True
-    # Single letter with optional period ("A", "A.", "K") or no letters at all
-    if sum(ch.isalpha() for ch in last_name) < 2:
+    # A single Latin letter with optional period ("A", "A.", "K"), or no
+    # letters at all ("-"). One CJK or Hangul character is a whole surname
+    # ("王", "김").
+    stripped_last = last_name.strip()
+    if re.fullmatch(r'[A-Za-z]\.?', stripped_last) or not any(ch.isalpha() for ch in stripped_last):
         return True
     if NOT_A_PERSON_RE.search(f"{first_name} {last_name}"):
         return True
@@ -384,10 +388,12 @@ def prefetch_disambiguation(first_name: str, last_name: str) -> None:
     """Run get_researcher_id's read-only steps and, where it would ask the
     model (tier 3), ask now and cache the answer. Writes nothing."""
     answers = getattr(_prefetch_local, "answers", None)
-    if answers is None or is_bad_researcher_name(first_name, last_name):
+    if answers is None:
         return
     first_name = repair_text(fix_encoding(first_name)[0])
     last_name = repair_text(fix_encoding(last_name)[0])
+    if is_bad_researcher_name(first_name, last_name):  # after repair, as in get_researcher_id
+        return
     first_name = normalize_name_case(first_name)
     last_name = normalize_name_case(last_name)
     if exact_name_match(fetch_one(_EXACT_NAME_SQL, (first_name, last_name)), first_name, last_name):
@@ -550,6 +556,13 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
     3. LLM disambiguation for same-last-name candidates
     4. Insert new researcher
     """
+    # Fix any mojibake in name/affiliation fields; also HTML entities the
+    # model copied ("J&aacutecome", "Jos&#233;") and UTF-8 read as Latin-1
+    # ("Ã…smund") that ftfy leaves alone in short strings. Done before the
+    # name guard, which would otherwise refuse "&#233;" for its digits.
+    first_name = repair_text(fix_encoding(first_name)[0])
+    last_name = repair_text(fix_encoding(last_name)[0])
+
     # Name validation guard — reject bad names before any DB interaction
     if is_bad_researcher_name(first_name, last_name):
         logging.warning(
@@ -557,11 +570,6 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
         )
         return None
 
-    # Fix any mojibake in name/affiliation fields; also HTML entities the
-    # model copied ("J&aacutecome") and UTF-8 read as Latin-1 ("Ã…smund")
-    # that ftfy leaves alone in short strings.
-    first_name = repair_text(fix_encoding(first_name)[0])
-    last_name = repair_text(fix_encoding(last_name)[0])
     if position:
         position, _ = fix_encoding(position)
     if affiliation:

@@ -238,3 +238,63 @@ class TestForwardFlappingCleanupMigration:
         assert "a.created_at < b.created_at" in flap_deletes[0]
         assert "a.id < b.id" in flap_deletes[0]
         assert "FIELD(a.new_status" in flap_deletes[0]
+
+
+class TestHiddenColumnMigration:
+    """researchers.hidden is required by every user-facing researcher query,
+    so a failure to add it (a lock-wait timeout under the 30 s limit) must
+    stop startup instead of being logged and served around."""
+
+    def _run(self, alter_error, executed):
+        mock_conn, mock_cursor = _make_mock_conn()
+        state = {"last": ""}
+
+        def execute(sql, params=None, *args, **kwargs):
+            sql = str(sql)
+            state["last"] = sql
+            executed.append((sql, params))
+            if alter_error is not None and "ADD COLUMN hidden" in sql:
+                raise alter_error
+
+        def fetchone():
+            if "COLUMN_NAME = 'hidden'" in state["last"] and "schema_ready" not in state["last"]:
+                return (0,)  # column missing
+            if "@@SESSION.lock_wait_timeout" in state["last"]:
+                return (31536000,)
+            return (1,)
+
+        mock_cursor.execute = MagicMock(side_effect=execute)
+        mock_cursor.fetchone = MagicMock(side_effect=fetchone)
+        with patch("backend.database.schema.get_connection", return_value=mock_conn), \
+             patch("backend.database.schema.seed_research_fields"), \
+             patch("backend.database.schema.seed_jel_codes"):
+            create_tables()
+
+    def test_lock_wait_timeout_fails_startup_and_restores_the_session(self):
+        err = Exception("Lock wait timeout exceeded; try restarting transaction")
+        err.errno = 1205
+        executed = []
+        with pytest.raises(Exception, match="Lock wait timeout"):
+            self._run(err, executed)
+        sqls = [s for s, _ in executed]
+        assert ("SET SESSION lock_wait_timeout = %s", (31536000,)) in executed
+        assert any("RELEASE_LOCK" in s for s in sqls)
+        assert not any("schema_ready" in s for s in sqls)  # stopped at the migration
+
+    def test_adds_the_column_online_under_a_lock_timeout(self):
+        executed = []
+        self._run(None, executed)
+        sqls = [s for s, _ in executed]
+        i = next(n for n, s in enumerate(sqls) if "ADD COLUMN hidden" in s)
+        assert "ALGORITHM=INSTANT" in sqls[i]
+        assert sqls[i - 1] == "SET SESSION lock_wait_timeout = 30"
+        assert executed[i + 1] == ("SET SESSION lock_wait_timeout = %s", (31536000,))
+
+    def test_existing_column_is_not_altered(self):
+        mock_conn, mock_cursor = _make_mock_conn()  # fetchone -> (1,): column exists
+        with patch("backend.database.schema.get_connection", return_value=mock_conn), \
+             patch("backend.database.schema.seed_research_fields"), \
+             patch("backend.database.schema.seed_jel_codes"):
+            create_tables()
+        assert not any("ADD COLUMN hidden" in str(c.args[0])
+                       for c in mock_cursor.execute.call_args_list)
