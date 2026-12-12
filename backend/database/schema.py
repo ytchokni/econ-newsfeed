@@ -167,8 +167,7 @@ _TABLE_DEFINITIONS = {
             description_updated_at DATETIME DEFAULT NULL,
             hidden BOOLEAN NOT NULL DEFAULT FALSE,
             INDEX idx_name (last_name, first_name),
-            INDEX idx_affiliation (affiliation),
-            INDEX idx_hidden (hidden)
+            INDEX idx_affiliation (affiliation)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,
     "researcher_urls": """
@@ -1154,24 +1153,28 @@ def create_tables() -> None:
                             logging.warning("Migration: researchers.idx_has_top5_pub: %s", e)
 
                     # Hidden researchers: placeholder or non-person records kept
-                    # for their authorship but shown nowhere (#340)
+                    # for their authorship but shown nowhere (#340). No index:
+                    # nearly every row is FALSE, so one would not be used.
                     try:
-                        cursor.execute("""
-                            ALTER TABLE researchers
-                            ADD COLUMN hidden BOOLEAN NOT NULL DEFAULT FALSE
-                        """)
-                        conn.commit()
-                        logging.info("Migration: added researchers.hidden column")
+                        cursor.execute(
+                            "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+                            "AND TABLE_NAME = 'researchers' AND COLUMN_NAME = 'hidden'")
+                        if cursor.fetchone()[0] == 0:
+                            cursor.execute("SELECT @@SESSION.lock_wait_timeout")
+                            previous_wait = cursor.fetchone()[0]
+                            # Give up rather than queue every researchers query
+                            # behind a long transaction holding the table.
+                            cursor.execute("SET SESSION lock_wait_timeout = 30")
+                            try:
+                                cursor.execute("ALTER TABLE researchers ADD COLUMN hidden BOOLEAN "
+                                               "NOT NULL DEFAULT FALSE, ALGORITHM=INSTANT")
+                            finally:
+                                cursor.execute("SET SESSION lock_wait_timeout = %s", (previous_wait,))
+                            conn.commit()
+                            logging.info("Migration: added researchers.hidden column")
                     except Exception as e:
                         if getattr(e, 'errno', None) != 1060:
                             logging.warning("Migration: researchers.hidden: %s", e)
-
-                    try:
-                        cursor.execute("ALTER TABLE researchers ADD INDEX idx_hidden (hidden)")
-                        conn.commit()
-                    except Exception as e:
-                        if getattr(e, 'errno', None) != 1061:
-                            logging.warning("Migration: researchers.idx_hidden: %s", e)
 
                     # Backfill has_top5_pub from existing data
                     try:

@@ -1319,11 +1319,6 @@ def deactivate_shared_pages() -> dict:
 
 # ---------------------------------------------------------------- "Null" surnames
 
-_NOT_A_PERSON_RE = re.compile(
-    r"[\d/@#&*=+_<>()\[\]{}|\\]|\bet\.?\s*al\b|\bothers\b"
-    r"|universi|institut|\bteam\b|\bgroup\b|consult|\bgbr\b|\binc\b|\bltd\b|council|committee"
-    r"|ministry|department|\bcent(?:er|re)\b|association|foundation|\bbank\b",
-    re.IGNORECASE)
 _NAME_SUFFIX_RE = re.compile(r",?\s+(?:Jr|Sr|II|III|IV)\.?$")
 
 
@@ -1335,10 +1330,11 @@ def _null_name_fix(first_name: str, last_name: str) -> tuple[str, str] | None:
     first_name = re.sub(r"\.(?=[^\W\d_]{2})", ". ", first_name or "")  # "F.Gutekunst"
     first_name = _NAME_SUFFIX_RE.sub("", first_name)  # "William A. Darity, Jr."
     split = split_full_name(first_name)
-    if not split or _NOT_A_PERSON_RE.search(first_name):
+    if not split:
         return None
     given, surname = split
-    if is_bad_researcher_name(given, surname) or sum(ch.isalpha() for ch in surname) < 2:
+    # The same test new bylines get (digits, symbols, institutions, et al.).
+    if is_bad_researcher_name(given, surname):
         return None
     return given, surname
 

@@ -292,11 +292,27 @@ def split_full_name(full_name: str) -> tuple[str, str] | None:
     return " ".join(tokens[:i]), " ".join(tokens[i:])
 
 
+# Bylines that are not a person: digits and stray symbols ("29 Others",
+# "//"), "et al.", institutions and teams. `&` is left out (garbled real
+# names such as "Battal Do&an"), and so are `( )` and `*`, which real
+# bylines carry ("Yuan (Michael) Zhang", "Jane Smith*"). "Bank" and "Center" alone
+# are surnames; only bank and centre names are refused.
+NOT_A_PERSON_RE = re.compile(
+    r"[\d/@#=+_<>\[\]{}|\\]|\bet\.?\s*al\b|\bothers\b"
+    r"|universi|institut|\bteam\b|\bgroup\b|consult|\bgbr\b|\binc\b|\bltd\b|council|committee"
+    r"|ministry|department|\bcent(?:er|re)\s+(?:for|of)\b|\bresearch\s+cent(?:er|re)\b"
+    r"|association|foundation"
+    r"|\b(?:world|central|national|development|reserve)\s+bank\b|\bbank\s+(?:group|of)\b",
+    re.IGNORECASE)
+
+
 def is_bad_researcher_name(first_name: str, last_name: str) -> bool:
     """Return True if the name is too malformed to create a researcher record.
 
     Rejects: empty/whitespace first or last names, placeholder parts ("null",
-    "None"), single-letter/initial-only last names.
+    "None"), last names with fewer than two letters ("K.", "-"), and bylines
+    that are not a person (NOT_A_PERSON_RE: "29 Others", "Smith Et Al.",
+    "Harvard University", "World Bank Group", "ISW Consult GbR").
     """
     if not first_name or not first_name.strip():
         return True
@@ -304,9 +320,10 @@ def is_bad_researcher_name(first_name: str, last_name: str) -> bool:
         return True
     if is_null_name(first_name) or is_null_name(last_name):
         return True
-    # Single letter with optional period: "A", "A.", "K", "K."
-    stripped_last = last_name.strip()
-    if re.match(r'^[A-Za-z]\.?$', stripped_last):
+    # Single letter with optional period ("A", "A.", "K") or no letters at all
+    if sum(ch.isalpha() for ch in last_name) < 2:
+        return True
+    if NOT_A_PERSON_RE.search(f"{first_name} {last_name}"):
         return True
     return False
 

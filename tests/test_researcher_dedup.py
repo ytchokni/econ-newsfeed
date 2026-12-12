@@ -424,6 +424,37 @@ class TestIsBadResearcherName:
         assert is_bad_researcher_name("Ayse", "Nil") is False
         assert is_null_name("Nil") is False
 
+    def test_bylines_that_are_not_a_person_get_no_researcher(self):
+        """A lone byline is split into given + surname (_split_author); for
+        these the result must still be refused, or the records the repair
+        hides would come back as new, visible ones."""
+        from unittest.mock import patch
+        from backend.database import researchers
+        from backend.pipeline.paper_saver import _split_author
+        bylines = ["ISW Consult GbR", "29 Others", "Smith Et Al.", "World Bank Group",
+                   "Harvard University", "Monitoring of Essential Health Services Team", "//",
+                   "Center for Global Development", "Research Centre Jülich"]
+        with patch.object(researchers, "fetch_one") as fetch_one, \
+             patch.object(researchers, "execute_query") as insert:
+            for byline in bylines:
+                first, last = _split_author([byline, "null"])
+                assert researchers.get_researcher_id(first, last) is None, byline
+                assert researchers.get_researcher_id(*_split_author([byline])) is None, byline
+        fetch_one.assert_not_called()
+        insert.assert_not_called()
+
+    def test_real_names_with_odd_characters_are_kept(self):
+        from backend.database.researchers import is_bad_researcher_name
+        for first, last in (("Battal", "Do&an"), ("Mich&le", "Dupont"), ("Yuan (Michael)", "Zhang"),
+                            ("Jane", "Smith*"), ("Steffen", "Bank"), ("Mary", "Center"),
+                            ("Jane", "Ng"), ("Ali", "Öz")):
+            assert is_bad_researcher_name(first, last) is False, (first, last)
+
+    def test_last_name_needs_two_letters(self):
+        from backend.database.researchers import is_bad_researcher_name
+        assert is_bad_researcher_name("Jane", "-") is True
+        assert is_bad_researcher_name("Jane", "O.") is True
+
 
 class TestSplitFullName:
     def test_splits_given_names_from_surname(self):
