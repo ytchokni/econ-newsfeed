@@ -755,6 +755,27 @@ TOO_LARGE_RECHECK_DAYS = 30
 RECHECK_REASONS = ("response_too_large", "login_required")
 # SQL list of RECHECK_REASONS (constants, not user input).
 RECHECK_REASONS_SQL = ", ".join(f"'{r}'" for r in RECHECK_REASONS)
+# A URL deactivated after _URL_DEACTIVATION_THRESHOLD failures is fetched
+# again FAILURE_RECHECK_DAYS later. Before, it was dropped for good: on 10-12
+# Dec 2026 a Cloudflare challenge in front of Elsevier Pure portals cost 266
+# URLs (~120 researchers' profile pages) in three passes. Each failed recheck
+# counts as one more failure and doubles the wait, up to
+# FAILURE_RECHECK_MAX_DAYS, so a dead page costs a few fetches a year. A pass
+# rechecks at most FAILURE_RECHECKS_PER_PASS of them, most recently
+# deactivated first, so the 8,743 URLs deactivated before rechecks existed
+# (Dec 2026) are worked through over a few weeks, not in one pass.
+FAILURE_RECHECK_DAYS = 7
+FAILURE_RECHECK_MAX_DAYS = 90
+FAILURE_RECHECKS_PER_PASS = 500
+FAILURE_REASON = "consecutive_failures"
+# Days a failure-deactivated URL waits before its next recheck (SQL, constants).
+FAILURE_RECHECK_INTERVAL_SQL = (
+    f"LEAST({FAILURE_RECHECK_MAX_DAYS}, {FAILURE_RECHECK_DAYS} * "
+    f"POW(2, GREATEST(ru.consecutive_failures - {_URL_DEACTIVATION_THRESHOLD}, 0)))"
+)
+# Every reason the scrape job rechecks (see Researcher.get_all_researcher_urls).
+RECHECKED_REASONS = RECHECK_REASONS + (FAILURE_REASON,)
+RECHECKED_REASONS_SQL = ", ".join(f"'{r}'" for r in RECHECKED_REASONS)
 
 
 def record_url_fetch_failure(url_id: int, error_type: str) -> None:
@@ -772,11 +793,14 @@ def record_url_fetch_failure(url_id: int, error_type: str) -> None:
 
     # Atomic increment + conditional deactivation (no TOCTOU race).
     #
-    # A URL inactive for a RECHECK_REASONS reason is only fetched as a
-    # recheck (TOO_LARGE_RECHECK_DAYS). Any other failure there restarts its recheck
-    # clock and keeps the reason; counting it as an ordinary failure would
-    # relabel it consecutive_failures (never rechecked again) and, until
-    # then, leave deactivated_at old so every scrape fetched it again.
+    # A URL inactive for a RECHECKED_REASONS reason is only fetched as a
+    # recheck (TOO_LARGE_RECHECK_DAYS, FAILURE_RECHECK_DAYS). Any failure
+    # there restarts its recheck clock and keeps the reason; treating it as
+    # an ordinary failure would relabel a too-large URL consecutive_failures
+    # and leave deactivated_at old, so every scrape would fetch it again. A
+    # failure-deactivated URL's failed recheck is counted (consecutive_failures
+    # sets its next interval, FAILURE_RECHECK_INTERVAL_SQL); a too-large or
+    # login-required URL's is not.
     #
     # MySQL applies SET assignments left to right, each seeing the values
     # already assigned. So consecutive_failures is incremented last (the
@@ -784,7 +808,8 @@ def record_url_fetch_failure(url_id: int, error_type: str) -> None:
     # _URL_DEACTIVATION_THRESHOLD-th failure, not one earlier), and the
     # recheck test stays true or false throughout because the clauses
     # before it change is_active/deactivation_reason only when it is false.
-    recheck = f"(is_active = FALSE AND deactivation_reason IN ({RECHECK_REASONS_SQL}))"
+    recheck = f"(is_active = FALSE AND deactivation_reason IN ({RECHECKED_REASONS_SQL}))"
+    uncounted = f"(is_active = FALSE AND deactivation_reason IN ({RECHECK_REASONS_SQL}))"
     reached = "consecutive_failures + 1 >= %s"
     execute_query(
         f"""UPDATE researcher_urls
@@ -793,9 +818,9 @@ def record_url_fetch_failure(url_id: int, error_type: str) -> None:
                deactivation_reason = IF({recheck}, deactivation_reason,
                    IF({reached}, %s, deactivation_reason)),
                is_active = IF({recheck}, is_active, IF({reached}, FALSE, is_active)),
-               consecutive_failures = IF({recheck}, consecutive_failures, consecutive_failures + 1)
+               consecutive_failures = IF({uncounted}, consecutive_failures, consecutive_failures + 1)
            WHERE id = %s""",
-        (_URL_DEACTIVATION_THRESHOLD, _URL_DEACTIVATION_THRESHOLD, "consecutive_failures",
+        (_URL_DEACTIVATION_THRESHOLD, _URL_DEACTIVATION_THRESHOLD, FAILURE_REASON,
          _URL_DEACTIVATION_THRESHOLD, url_id),
     )
     row = fetch_one(
@@ -808,10 +833,10 @@ def record_url_fetch_failure(url_id: int, error_type: str) -> None:
 def record_url_fetch_success(url_id: int) -> None:
     """Reset failure tracking on a successful fetch (no-op if nothing to reset).
 
-    A URL deactivated for a RECHECK_REASONS reason that now fetches (within
-    the size limit, without a sign-in redirect; see TOO_LARGE_RECHECK_DAYS)
-    is reactivated. URLs deactivated
-    for other reasons are not fetched, so they are never reactivated here.
+    A URL deactivated for a RECHECKED_REASONS reason that now fetches (within
+    the size limit, without a sign-in redirect; see TOO_LARGE_RECHECK_DAYS and
+    FAILURE_RECHECK_DAYS) is reactivated. URLs deactivated for other reasons
+    are not fetched, so they are never reactivated here.
 
     MySQL applies single-table SET assignments left to right, so is_active is
     assigned last: the IF()s must see its value before the update.
@@ -824,7 +849,7 @@ def record_url_fetch_success(url_id: int) -> None:
                is_active = TRUE
            WHERE id = %s
              AND (consecutive_failures > 0
-                  OR (is_active = FALSE AND deactivation_reason IN ({RECHECK_REASONS_SQL})))""",
+                  OR (is_active = FALSE AND deactivation_reason IN ({RECHECKED_REASONS_SQL})))""",
         (url_id,),
     )
 

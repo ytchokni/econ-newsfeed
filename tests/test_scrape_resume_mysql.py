@@ -157,3 +157,65 @@ def test_status_enum_migration_from_old_definition(db):
                   "ENUM('running', 'completed', 'failed', 'interrupted') DEFAULT 'running'")
     db["execute"]("INSERT INTO scrape_log (started_at, status) VALUES (NOW(), 'interrupted')")
     assert db["one"]("SELECT status FROM scrape_log")["status"] == "interrupted"
+
+
+def test_failed_urls_are_rechecked_with_backoff(db):
+    """A URL dropped after repeated failures comes back into the crawl list a
+    week later, waits twice as long after each failed recheck, and is
+    reactivated by a successful fetch. Too-large rechecks keep their count."""
+    import backend.database.researchers as researchers
+
+    _add_urls(db, 3)
+    with patch.object(researchers, "execute_query", side_effect=db["execute"]), \
+         patch.object(researchers, "fetch_one", side_effect=db["one"]):
+        for _ in range(3):
+            researchers.record_url_fetch_failure(1, "fetch_failed")
+        row = db["one"]("SELECT * FROM researcher_urls WHERE id = 1")
+        assert (row["is_active"], row["deactivation_reason"], row["consecutive_failures"]) == (
+            0, "consecutive_failures", 3)
+
+        def ids():
+            return [r["id"] for r in Researcher.get_all_researcher_urls()]
+
+        def age(url_id, days):
+            db["execute"]("UPDATE researcher_urls SET deactivated_at = NOW() - INTERVAL %s DAY "
+                          "WHERE id = %s", (days, url_id))
+
+        assert ids() == [2, 3]
+        age(1, 8)
+        assert ids() == [1, 2, 3]
+
+        researchers.record_url_fetch_failure(1, "fetch_failed")  # failed recheck
+        row = db["one"]("SELECT * FROM researcher_urls WHERE id = 1")
+        assert (row["is_active"], row["deactivation_reason"], row["consecutive_failures"]) == (
+            0, "consecutive_failures", 4)
+        assert ids() == [2, 3]  # the clock restarted
+        age(1, 8)
+        assert ids() == [2, 3]  # 14 days now
+        age(1, 15)
+        assert ids() == [1, 2, 3]
+
+        researchers.record_url_fetch_success(1)
+        row = db["one"]("SELECT * FROM researcher_urls WHERE id = 1")
+        assert (row["is_active"], row["deactivation_reason"], row["consecutive_failures"],
+                row["deactivated_at"]) == (1, None, 0, None)
+
+        # A too-large URL failing its recheck keeps its reason and its count.
+        researchers.record_url_fetch_failure(2, "response_too_large")
+        age(2, 31)
+        researchers.record_url_fetch_failure(2, "fetch_failed")
+        row = db["one"]("SELECT * FROM researcher_urls WHERE id = 2")
+        assert (row["is_active"], row["deactivation_reason"], row["consecutive_failures"]) == (
+            0, "response_too_large", 0)
+
+
+def test_failure_rechecks_are_capped_per_pass_newest_first(db):
+    import backend.database.researchers as researchers
+
+    _add_urls(db, 5)
+    db["execute"]("UPDATE researcher_urls SET is_active = FALSE, consecutive_failures = 3, "
+                  "deactivation_reason = 'consecutive_failures', "
+                  "deactivated_at = NOW() - INTERVAL (10 + id) DAY WHERE id <= 4")
+    with patch.object(researchers, "FAILURE_RECHECKS_PER_PASS", 2), \
+         patch("backend.researcher.FAILURE_RECHECKS_PER_PASS", 2):
+        assert [r["id"] for r in Researcher.get_all_researcher_urls()] == [1, 2, 5]

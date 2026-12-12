@@ -42,16 +42,20 @@ def test_crawl_list_excludes_opted_out_urls_including_too_large_rechecks():
     from backend.researcher import Researcher
     with patch("backend.researcher.fetch_all", return_value=[]) as fetch:
         Researcher.get_all_researcher_urls()
-    sql = " ".join(fetch.call_args.args[0].split())
+    sql, recheck_sql = (" ".join(c.args[0].split()) for c in fetch.call_args_list)
     assert "researcher_optout_urls" in sql and "SHA2(ru.url, 256)" in sql
-    # The opt-out guard applies to both ways a URL becomes eligible: active,
-    # or a response_too_large / login_required URL due for its recheck
-    # (which reactivates it).
+    # The opt-out guard applies to every way a URL becomes eligible: active,
+    # a response_too_large / login_required URL due for its recheck, or a URL
+    # deactivated after repeated failures due for its recheck (a successful
+    # recheck reactivates it).
     where = sql.split(" WHERE ", 1)[1]
     assert where.startswith("(ru.is_active = TRUE OR (ru.deactivation_reason IN (")
     assert "'response_too_large'" in where and "'login_required'" in where
     assert where.index("researcher_optout_urls") > where.index("INTERVAL %s DAY))")
     assert ") AND NOT EXISTS" in where
+    recheck_where = recheck_sql.split(" WHERE ", 1)[1]
+    assert recheck_where.startswith("ru.is_active = FALSE AND ru.deactivation_reason = %s")
+    assert "DAY AND NOT EXISTS (SELECT 1 FROM researcher_optout_urls" in recheck_where
 
 
 def test_extraction_queue_excludes_opted_out_urls():

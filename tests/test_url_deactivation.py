@@ -40,11 +40,26 @@ class TestRecordUrlFetchFailure:
 
         sql = " ".join(mock_exec.call_args[0][0].split())
         recheck = ("(is_active = FALSE AND deactivation_reason IN "
-                   "('response_too_large', 'login_required'))")
+                   "('response_too_large', 'login_required', 'consecutive_failures'))")
+        uncounted = ("(is_active = FALSE AND deactivation_reason IN "
+                     "('response_too_large', 'login_required'))")
         assert f"deactivated_at = IF({recheck}, NOW()," in sql
         assert f"deactivation_reason = IF({recheck}, deactivation_reason," in sql
         assert f"is_active = IF({recheck}, is_active," in sql
-        assert f"consecutive_failures = IF({recheck}, consecutive_failures," in sql
+        assert f"consecutive_failures = IF({uncounted}, consecutive_failures," in sql
+
+    @patch(f"{_MOD}.fetch_one", return_value={"consecutive_failures": 4})
+    @patch(f"{_MOD}.execute_query")
+    def test_failed_failure_recheck_counts_and_restarts_clock(self, mock_exec, _):
+        """A URL deactivated after repeated failures that fails its recheck
+        keeps its reason and restarts its clock, and the failure is counted:
+        the count sets how long the next recheck waits."""
+        record_url_fetch_failure(5, "fetch_failed")
+
+        sql = " ".join(mock_exec.call_args[0][0].split())
+        assert "'consecutive_failures'))" in sql.split("deactivated_at = IF(")[1].split(", NOW()")[0]
+        uncounted = sql.split("consecutive_failures = IF(")[1].split(", consecutive_failures,")[0]
+        assert "consecutive_failures" not in uncounted.replace("consecutive_failures + 1", "")
 
     @patch(f"{_MOD}.fetch_one", return_value={"consecutive_failures": 0})
     @patch(f"{_MOD}.execute_query")
@@ -126,7 +141,7 @@ class TestRecordUrlFetchSuccess:
 
         sql = " ".join(mock_exec.call_args[0][0].split())
         assert ("is_active = FALSE AND deactivation_reason IN "
-                "('response_too_large', 'login_required')") in sql
+                "('response_too_large', 'login_required', 'consecutive_failures')") in sql
         assert "deactivated_at = IF(is_active, deactivated_at, NULL)" in sql
         assert "deactivation_reason = IF(is_active, deactivation_reason, NULL)" in sql
         assert "is_active = TRUE" in sql
@@ -154,7 +169,7 @@ class TestScrapeUrlSelection:
 
         Researcher.get_all_researcher_urls()
 
-        sql, params = mock_fetch_all.call_args[0]
+        sql, params = mock_fetch_all.call_args_list[0][0]
         sql = " ".join(sql.split())
         assert "is_active = TRUE" in sql
         assert "deactivation_reason IN ('response_too_large', 'login_required')" in sql
@@ -162,13 +177,27 @@ class TestScrapeUrlSelection:
         assert params == (TOO_LARGE_RECHECK_DAYS,)
 
     @patch("backend.researcher.fetch_all", return_value=[])
-    def test_does_not_recheck_consecutive_failure_urls(self, mock_fetch_all):
+    def test_rechecks_failed_urls_with_backoff_and_a_cap(self, mock_fetch_all):
+        from backend.database.researchers import FAILURE_RECHECKS_PER_PASS
         from backend.researcher import Researcher
 
         Researcher.get_all_researcher_urls()
 
-        sql = mock_fetch_all.call_args[0][0]
-        assert "consecutive_failures" not in sql
+        sql, params = mock_fetch_all.call_args_list[1][0]
+        sql = " ".join(sql.split())
+        assert "is_active = FALSE AND ru.deactivation_reason = %s" in sql
+        assert ("INTERVAL LEAST(90, 7 * POW(2, GREATEST(ru.consecutive_failures - 3, 0))) DAY"
+                in sql)
+        assert sql.endswith("ORDER BY ru.deactivated_at DESC, ru.id LIMIT %s")
+        assert params == ("consecutive_failures", FAILURE_RECHECKS_PER_PASS)
+
+    def test_merges_rechecks_in_id_order(self):
+        from backend.researcher import Researcher
+
+        active = [{"id": 1}, {"id": 5}]
+        rechecks = [{"id": 9}, {"id": 3}]
+        with patch("backend.researcher.fetch_all", side_effect=[active, rechecks]):
+            assert [r["id"] for r in Researcher.get_all_researcher_urls()] == [1, 3, 5, 9]
 
 
 class TestGetDeactivatedUrls:
