@@ -456,9 +456,9 @@ def test_null_name_fix_splits_full_names_and_rejects_non_names():
     assert fix("William A. Darity, Jr.", "Null") == ("William A.", "Darity")
     assert fix("Monitoring of Essential Health Services Team", "Null") is None
     assert fix("ISW Consult GbR", "Null") is None
-    assert repair._has_initial("J.M.") and repair._has_initial("E-M.") and repair._has_initial("S Nelson")
+    assert repair._has_initial("J.M.") and repair._has_initial("E-M.") and not repair._has_initial("S Nelson")
     assert not repair._has_initial("Dr.") and not repair._has_initial("Mendez")
-    assert not repair._has_initial("McKinsey &")
+    assert not repair._has_initial("McKinsey &") and not repair._has_initial("U")
     assert fix("McKinsey & Company", "Null") is None
     assert not repair._has_initial("Instituto de Estudios de la r Universidad")
     for first, last in (("Liina", "Null"), ("29 Others", "Null"), ("//", "Null"),

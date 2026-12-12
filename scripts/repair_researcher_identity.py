@@ -1361,7 +1361,9 @@ def _has_initial(given: str) -> bool:
     tokens = given.split()
     if len(tokens) > 3 or any(t.rstrip(".").casefold() in _TITLES for t in tokens):
         return False
-    return any(len(t.replace(".", "").replace("-", "")) <= 2 and ("." in t or len(t) == 1)
+    # A dotted initial only: a bare letter is as often an abbreviation
+    # ("U Michigan", "S Nelson Mandela") as an initial, so those go to review.
+    return any(len(t.replace(".", "").replace("-", "")) <= 2 and "." in t
                and t.replace(".", "").replace("-", "").isalpha() for t in tokens)
 
 
