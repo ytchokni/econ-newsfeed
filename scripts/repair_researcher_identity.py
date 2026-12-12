@@ -26,7 +26,7 @@ Pass --apply to write. Steps run in this order (later steps see earlier merges):
                                   surname. Merged into the one existing "A. Kovacs" it
                                   can only be, else renamed; names that are not a
                                   person ("29 Others", "Liina", "Null Maltby") are
-                                  deleted with their authorship (feed events stay)
+                                  hidden (researchers.hidden), authorship kept
 
 Run one step at a time, each with its own backup file. In production the api
 container has no volume, so mount /backups into a one-off container:
@@ -1377,9 +1377,11 @@ def repair_null_surnames() -> dict:
     (is_bad_researcher_name). Each record whose first name is a full name is
     merged into the single existing record that name can only be (exact name,
     else one same_person match), renamed when there is none, and held for
-    review when several fit. The rest are not a person and are deleted with
-    their authorship; papers and feed events stay. Records with a URL,
-    follower or OpenAlex ID are never deleted, only held."""
+    review when several fit. The rest (surname-only bylines, "Null Null",
+    "29 Others", institutions) are hidden (researchers.hidden): they keep
+    their authorship, but no author list, directory, search, follow, digest
+    or name match shows them; papers and feed events stay. Records with a
+    URL, follower or OpenAlex ID are never hidden, only held."""
     step = "repair_null_surnames"
     rows = fetch_all(
         """SELECT r.id, r.first_name, r.last_name, r.openalex_author_id,
@@ -1387,19 +1389,20 @@ def repair_null_surnames() -> dict:
                   (SELECT COUNT(*) FROM user_follows f WHERE f.researcher_id = r.id) AS n_follows,
                   (SELECT COUNT(*) FROM authorship a WHERE a.researcher_id = r.id) AS n_pubs
            FROM researchers r
-           WHERE LOWER(TRIM(r.last_name)) IN ('null', 'none', 'undefined', 'n/a', 'nil')
-              OR LOWER(TRIM(r.first_name)) IN ('null', 'none', 'undefined', 'n/a', 'nil')
+           WHERE r.hidden = FALSE
+             AND (LOWER(TRIM(r.last_name)) IN ('null', 'none', 'undefined', 'n/a')
+                  OR LOWER(TRIM(r.first_name)) IN ('null', 'none', 'undefined', 'n/a'))
            ORDER BY r.id""")
     fixes = {r["id"]: _null_name_fix(r["first_name"], r["last_name"]) for r in rows}
     surnames = sorted({f[1] for f in fixes.values() if f})
     by_surname: dict[str, list[dict]] = collections.defaultdict(list)
     for chunk in _chunks(surnames, 500):
         ph = ",".join(["%s"] * len(chunk))
-        for c in fetch_all(f"SELECT id, first_name, last_name FROM researchers WHERE last_name IN ({ph})",
-                           tuple(chunk)):
+        for c in fetch_all(f"SELECT id, first_name, last_name FROM researchers "
+                           f"WHERE last_name IN ({ph}) AND hidden = FALSE", tuple(chunk)):
             by_surname[c["last_name"].casefold()].append(c)
 
-    merges, renames, deletes = [], [], []
+    merges, renames, hides = [], [], []
     held: dict[str, list] = collections.defaultdict(list)
     for r in rows:
         fix = fixes[r["id"]]
@@ -1407,7 +1410,7 @@ def repair_null_surnames() -> dict:
             if r["n_urls"] or r["n_follows"] or r["openalex_author_id"]:
                 held["not_a_name_but_tracked"].append(r)
             else:
-                deletes.append(r)
+                hides.append(r)
             continue
         given, surname = fix
         candidates = [c for c in by_surname.get(surname.casefold(), []) if c["id"] != r["id"]]
@@ -1438,25 +1441,31 @@ def repair_null_surnames() -> dict:
         else:
             first_of[key] = r
 
-    orphaned = 0
-    doomed = [r["id"] for r in deletes]
-    for chunk in _chunks(doomed, 500):
+    # Papers whose every author is hidden afterwards: listed without authors.
+    no_visible_author: list[int] = []
+    hidden_ids = [r["id"] for r in hides]
+    for chunk in _chunks(hidden_ids, 500):
         ph = ",".join(["%s"] * len(chunk))
-        orphaned += int(fetch_all(
-            f"""SELECT COUNT(*) AS n FROM (
-                  SELECT a.publication_id FROM authorship a
-                  WHERE a.publication_id IN (SELECT publication_id FROM authorship
-                                             WHERE researcher_id IN ({ph}))
-                  GROUP BY a.publication_id
-                  HAVING SUM(a.researcher_id NOT IN ({ph})) = 0) t""",
-            tuple(chunk) + tuple(chunk))[0]["n"])
+        no_visible_author += [int(x["publication_id"]) for x in fetch_all(
+            f"""SELECT a.publication_id FROM authorship a
+                JOIN researchers r ON r.id = a.researcher_id
+                WHERE a.publication_id IN (SELECT publication_id FROM authorship
+                                           WHERE researcher_id IN ({ph}))
+                GROUP BY a.publication_id
+                HAVING SUM(r.hidden = FALSE AND a.researcher_id NOT IN ({ph})) = 0""",
+            tuple(chunk) + tuple(chunk))]
+    no_visible_author = sorted(set(no_visible_author))
+    if no_visible_author:
+        REPORT[step].append({"papers_left_without_visible_authors": no_visible_author})
 
     for keep, r, given, surname in merges[:SAMPLES]:
         log.info("  merge %s %r -> %s %s", r["id"], _name(r), keep["id"], _name(keep))
     for r, given, surname in renames[:SAMPLES]:
         log.info("  rename %s %r -> %r", r["id"], _name(r), f"{given} {surname}")
-    for r in deletes[:SAMPLES]:
-        log.info("  delete %s %r (pubs=%s)", r["id"], _name(r), r["n_pubs"])
+    for r in hides[:SAMPLES]:
+        log.info("  hide %s %r (pubs=%s)", r["id"], _name(r), r["n_pubs"])
+    if no_visible_author:
+        log.info("  papers left with no visible author: %s", no_visible_author[:SAMPLES])
     for reason, items in held.items():
         for r in items[:5]:
             log.info("  hold (%s) %s %r", reason, r["id"], _name(r))
@@ -1495,18 +1504,20 @@ def repair_null_surnames() -> dict:
         if _write(f"{step} merge {r['id']}", writes):
             applied["merged"] += 1
             touched.add(keep["id"])
-    for r in deletes:
-        REPORT[step].append({"delete": r["id"], "name": _name(r), "authorships": r["n_pubs"]})
+    for r in hides:
+        REPORT[step].append({"hide": r["id"], "name": _name(r), "authorships": r["n_pubs"]})
 
         def writes(cur, r=r):
-            cur.execute("SELECT first_name, last_name FROM researchers WHERE id = %s", (r["id"],))
+            cur.execute("SELECT first_name, last_name, hidden FROM researchers WHERE id = %s", (r["id"],))
             now = cur.fetchone()
             if not now or (now["first_name"], now["last_name"]) != (r["first_name"], r["last_name"]):
                 raise RuntimeError(f"researcher {r['id']} changed since the plan")
-            _capture_tree(cur, "researchers", "id", [r["id"]], _group())
-            cur.execute("DELETE FROM researchers WHERE id = %s", (r["id"],))
-        if _write(f"{step} delete {r['id']}", writes):
-            applied["deleted"] += 1
+            if now["hidden"]:
+                return
+            _group().append(["set", "researchers", "hidden", [[r["id"], 0, 1]]])
+            cur.execute("UPDATE researchers SET hidden = TRUE WHERE id = %s", (r["id"],))
+        if _write(f"{step} hide {r['id']}", writes):
+            applied["hidden"] += 1
     if APPLY and touched:
         refresh_has_top5_for(sorted(touched))
 
@@ -1514,13 +1525,13 @@ def repair_null_surnames() -> dict:
             "merge_into_existing": len(merges),
             "rename": len(renames),
             "merge_into_renamed_twin": len(twins),
-            "delete_not_a_name": len(deletes),
+            "hide_not_a_name": len(hides),
             "authorships_moved": sum(int(r["n_pubs"] or 0) for _, r, _, _ in merges + twins),
-            "authorships_deleted": sum(int(r["n_pubs"] or 0) for r in deletes),
-            "papers_left_without_authors": orphaned,
+            "authorships_of_hidden": sum(int(r["n_pubs"] or 0) for r in hides),
+            "papers_left_without_visible_authors": len(no_visible_author),
             **{f"held_{k}": len(v) for k, v in held.items()},
             "applied_merged": applied["merged"], "applied_renamed": applied["renamed"],
-            "applied_deleted": applied["deleted"]}
+            "applied_hidden": applied["hidden"]}
 
 
 STEP_ORDER = [

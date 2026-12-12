@@ -199,10 +199,11 @@ class MiningStore:
 
     def researchers(self) -> list[dict]:
         self._require_lock()
-        return self._all("SELECT id,first_name,last_name,affiliation FROM researchers")
+        return self._all("SELECT id,first_name,last_name,affiliation FROM researchers WHERE hidden = FALSE")
 
     _UNLINKED = """FROM researchers r {join}
-        WHERE NOT EXISTS (SELECT 1 FROM researcher_urls u WHERE u.researcher_id = r.id)
+        WHERE r.hidden = FALSE
+          AND NOT EXISTS (SELECT 1 FROM researcher_urls u WHERE u.researcher_id = r.id)
           AND EXISTS (SELECT 1 FROM authorship a WHERE a.researcher_id = r.id) {where}"""
 
     def unlinked_researchers(self) -> list[dict]:
@@ -604,7 +605,7 @@ class MiningStore:
         if not urls or not any(p.get("page_type") == "HOME" for p in urls):
             return "Bundle has no verified HOME page", [], []
         person = self._one(
-            "SELECT id,first_name,last_name FROM researchers WHERE id=%s" +
+            "SELECT id,first_name,last_name FROM researchers WHERE id=%s AND hidden = FALSE" +
             (" FOR UPDATE" if self.apply else ""), (rid,)
         )
         if not person or (person["first_name"], person["last_name"]) != self._expected_name(expected_name):

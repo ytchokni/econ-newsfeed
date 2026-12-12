@@ -265,7 +265,7 @@ def matches_author_name(first_name: str, last_name: str, display_name: str) -> b
 # schema asks for strings, so a missing surname comes back as the string
 # "null": 1,298 researchers were stored as "<full name> Null" (Dec 2026).
 # "Nan" is a real given name and surname, so it is not listed.
-_NULL_NAMES = frozenset({"null", "none", "undefined", "n/a", "nil"})
+_NULL_NAMES = frozenset({"null", "none", "undefined", "n/a"})
 
 
 def is_null_name(value) -> bool:
@@ -374,8 +374,8 @@ def prefetch_disambiguation(first_name: str, last_name: str) -> None:
     last_name = normalize_name_case(last_name)
     if exact_name_match(fetch_one(_EXACT_NAME_SQL, (first_name, last_name)), first_name, last_name):
         return  # tier 1 resolves it
-    candidates = fetch_all("SELECT id, first_name, last_name FROM researchers WHERE last_name = %s",
-                           (last_name,))
+    candidates = fetch_all("SELECT id, first_name, last_name FROM researchers "
+                           "WHERE last_name = %s AND hidden = FALSE", (last_name,))
     if not candidates:
         return
     initial_matches = [c for c in candidates
@@ -391,7 +391,7 @@ def prefetch_disambiguation(first_name: str, last_name: str) -> None:
 # One row however many records share the name, so nothing is ever left
 # unread on the connection; HAVING drops the all-NULL row when none match.
 _EXACT_NAME_SQL = """SELECT MIN(id) AS id, COUNT(*) AS n, GROUP_CONCAT(id ORDER BY id) AS ids
-                     FROM researchers WHERE first_name = %s AND last_name = %s
+                     FROM researchers WHERE first_name = %s AND last_name = %s AND hidden = FALSE
                      HAVING COUNT(*) > 0"""
 _duplicate_names_logged: set[tuple[str, str]] = set()
 
@@ -590,7 +590,8 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
     # treat an ID as stronger evidence than a conflicting person's name.
     if openalex_author_id:
         id_candidates = _fetch_all(
-            "SELECT id, first_name, last_name FROM researchers WHERE openalex_author_id = %s",
+            "SELECT id, first_name, last_name FROM researchers "
+            "WHERE openalex_author_id = %s AND hidden = FALSE",
             (openalex_author_id,),
         )
         compatible = [c for c in id_candidates if same_person(
@@ -608,7 +609,7 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
 
     # Fetch same-last-name candidates (shared by Tier 2.5 and Tier 3)
     candidates = _fetch_all(
-        "SELECT id, first_name, last_name FROM researchers WHERE last_name = %s",
+        "SELECT id, first_name, last_name FROM researchers WHERE last_name = %s AND hidden = FALSE",
         (last_name,),
     )
 
@@ -1119,11 +1120,11 @@ def get_researcher_detail(researcher_id: int) -> dict | None:
     """Fetch a single researcher by ID.
 
     Returns dict with columns: id, first_name, last_name, position, affiliation,
-    description, openalex_author_id. Returns None if not found.
+    description, openalex_author_id. Returns None if not found or hidden.
     """
     return fetch_one(
         "SELECT id, first_name, last_name, position, affiliation, description, "
-        "openalex_author_id FROM researchers WHERE id = %s",
+        "openalex_author_id FROM researchers WHERE id = %s AND hidden = FALSE",
         (researcher_id,),
     )
 
@@ -1206,7 +1207,7 @@ def search_researchers(
     return rows, total
 
 
-_BASE_CONDITION_COUNT = 3
+_BASE_CONDITION_COUNT = 4
 _ID_CHUNK = 2000
 
 
@@ -1221,7 +1222,8 @@ def _directory_conditions(
     conditions: list[str] = []
     params: list = []
 
-    # Base conditions: only validated researchers with at least one publication
+    # Base conditions: not hidden, validated, with at least one publication
+    conditions.append("r.hidden = FALSE")
     conditions.append(
         "(r.openalex_author_id IS NOT NULL OR EXISTS "
         "(SELECT 1 FROM researcher_urls ru WHERE ru.researcher_id = r.id))"
@@ -1393,7 +1395,8 @@ def search_researcher_options(*, search: str = "", researcher_ids: list[int] | N
         placeholders = ",".join(["%s"] * len(researcher_ids))
         return fetch_all(
             f"SELECT id, CONCAT_WS(' ', first_name, last_name) AS name, affiliation "
-            f"FROM researchers WHERE id IN ({placeholders}) ORDER BY last_name, first_name LIMIT 50",
+            f"FROM researchers WHERE id IN ({placeholders}) AND hidden = FALSE "
+            f"ORDER BY last_name, first_name LIMIT 50",
             tuple(researcher_ids),
         )
     words = _researcher_index.query_words(search)
@@ -1405,7 +1408,7 @@ def search_researcher_options(*, search: str = "", researcher_ids: list[int] | N
     placeholders = ",".join(["%s"] * len(ids))
     rows = fetch_all(
         f"SELECT id, CONCAT_WS(' ', first_name, last_name) AS name, affiliation "
-        f"FROM researchers WHERE id IN ({placeholders})",
+        f"FROM researchers WHERE id IN ({placeholders}) AND hidden = FALSE",
         tuple(ids),
     )
     by_id = {row["id"]: row for row in rows}

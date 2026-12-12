@@ -49,14 +49,14 @@ def test_late_inserted_event_is_delivered_once_despite_old_source_date():
     conn.row_factory = sqlite3.Row
     conn.executescript("""
         CREATE TABLE papers(id INTEGER, title TEXT, status TEXT, year TEXT, venue TEXT);
-        CREATE TABLE researchers(id INTEGER, first_name TEXT, last_name TEXT);
+        CREATE TABLE researchers(id INTEGER, first_name TEXT, last_name TEXT, hidden INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE authorship(publication_id INTEGER, researcher_id INTEGER);
         CREATE TABLE feed_events(id INTEGER, paper_id INTEGER, event_type TEXT,
           old_status TEXT, new_status TEXT, created_at TEXT, recorded_at TEXT,
           event_metadata_captured INTEGER, event_venue TEXT);
         CREATE TABLE digest_deliveries(user_id INTEGER, event_id INTEGER);
         INSERT INTO papers VALUES(1,'Title','accepted','2026','Journal');
-        INSERT INTO researchers VALUES(1,'Given','Surname');
+        INSERT INTO researchers(id, first_name, last_name) VALUES(1,'Given','Surname');
         INSERT INTO authorship VALUES(1,1);
         INSERT INTO feed_events VALUES(1,1,'status_change','working_paper','accepted',
           '2026-10-01','2026-10-07',1,'Journal');

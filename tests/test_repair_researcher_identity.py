@@ -444,7 +444,7 @@ def _null_routes(monkeypatch, nulls, existing):
     _fake_fetch(monkeypatch, [
         ("LOWER(TRIM(r.last_name))", nulls),
         ("WHERE last_name IN", lambda sql, params: [c for c in existing if c["last_name"] in params]),
-        ("SELECT COUNT(*) AS n FROM (", [{"n": 1}]),
+        ("HAVING SUM(r.hidden = FALSE", [{"publication_id": 777}]),
     ])
 
 
@@ -465,7 +465,7 @@ def test_null_name_fix_splits_full_names_and_rejects_non_names():
         assert fix(first, last) is None, (first, last)
 
 
-def test_repair_null_surnames_plans_merge_rename_hold_and_delete(monkeypatch):
+def test_repair_null_surnames_plans_merge_rename_hold_and_hide(monkeypatch):
     nulls = [_rec(1, "A. Kovacs", "Null", None),
              _rec(2, "J. Doe", "Null", None),
              _rec(3, "J. Lee", "Null", None),
@@ -486,16 +486,17 @@ def test_repair_null_surnames_plans_merge_rename_hold_and_delete(monkeypatch):
     assert counts["merge_into_renamed_twin"] == 1  # the second J. Doe
     assert counts["held_several_matching_records"] == 1  # J. Lee: Jane or John
     assert counts["held_no_existing_record_not_an_initial"] == 1  # Mendez Acosta
-    assert counts["delete_not_a_name"] == 3        # 29 Others, Null Maltby, de Frahan
+    assert counts["hide_not_a_name"] == 3          # 29 Others, Null Maltby, de Frahan
     assert counts["held_not_a_name_but_tracked"] == 1  # Liina has an OpenAlex ID
-    assert counts["authorships_deleted"] == 5
-    assert counts["papers_left_without_authors"] == 1
+    assert counts["authorships_of_hidden"] == 5
+    assert counts["papers_left_without_visible_authors"] == 1
     report = repair.REPORT["repair_null_surnames"]
     assert {"merge": 1, "name": "A. Kovacs Null", "into": 50, "into_name": "Andras Kovacs"} in report
     assert {"rename": 2, "from": "J. Doe Null", "to": "J. Doe"} in report
     assert {"merge": 7, "name": "J. Doe Null", "into": 2, "into_name": "J. Doe"} in report
     assert {"review": 8, "name": "Mendez Acosta Null", "if_full_name": "Mendez Acosta"} in report
-    assert {"delete": 4, "name": "29 Others Null", "authorships": 3} in report
+    assert {"hide": 4, "name": "29 Others Null", "authorships": 3} in report
+    assert {"papers_left_without_visible_authors": [777]} in report
 
 
 def test_repair_null_surnames_prefers_an_exact_name(monkeypatch):
@@ -516,19 +517,20 @@ def test_repair_null_surnames_apply_renames_before_merging(monkeypatch):
     names = {1: ("Jane Kovacs", "Null"), 2: ("M. Smith", "Null"), 3: ("29 Others", "Null"),
              50: ("J.", "Kovacs")}
     events = []
+    hidden = set()
 
     class Cursor:
         def execute(self, sql, params=()):
             self.last = None
             if sql.startswith("SELECT first_name, last_name"):
                 n = names.get(params[0])
-                self.last = {"first_name": n[0], "last_name": n[1]} if n else None
+                self.last = {"first_name": n[0], "last_name": n[1], "hidden": 3 in hidden} if n else None
             elif sql.startswith("UPDATE researchers SET first_name"):
                 names[params[2]] = (params[0], params[1])
                 events.append(("rename", params[2], params[0], params[1]))
-            elif sql.startswith("DELETE FROM researchers"):
-                names.pop(params[0])
-                events.append(("delete", params[0]))
+            elif sql.startswith("UPDATE researchers SET hidden"):
+                hidden.add(params[0])
+                events.append(("hide", params[0]))
 
         def fetchone(self):
             return self.last
@@ -555,11 +557,22 @@ def test_repair_null_surnames_apply_renames_before_merging(monkeypatch):
     monkeypatch.setattr(repair, "APPLY", True)
     monkeypatch.setattr(repair, "BACKUP", None)
     monkeypatch.setattr(repair, "get_connection", lambda: Conn())
-    monkeypatch.setattr(repair, "_capture_tree", lambda *a, **k: None)
     monkeypatch.setattr(repair, "refresh_has_top5_for", lambda ids: None)
+    monkeypatch.setattr(repair, "_GROUPS", [])
     monkeypatch.setattr(repair, "_merge_with_backup",
                         lambda cur, keep, dup: events.append(("merge", keep, dup, names[dup])))
     counts = repair.repair_null_surnames()
-    assert (counts["applied_merged"], counts["applied_renamed"], counts["applied_deleted"]) == (1, 1, 1)
+    assert (counts["applied_merged"], counts["applied_renamed"], counts["applied_hidden"]) == (1, 1, 1)
     assert events == [("rename", 1, "Jane", "Kovacs"), ("merge", 50, 1, ("Jane", "Kovacs")),
-                      ("rename", 2, "M.", "Smith"), ("delete", 3)]
+                      ("rename", 2, "M.", "Smith"), ("hide", 3)]
+    # Hidden, not deleted: --undo restores the flag from the backup.
+    assert ["set", "researchers", "hidden", [[3, 0, 1]]] in [op for g in repair._GROUPS for op in g]
+
+
+def test_undo_unhides_a_hidden_record():
+    from unittest.mock import MagicMock
+    cur = MagicMock()
+    cur.fetchone.side_effect = [{"v": 1}]
+    repair._undo_op(cur, ["set", "researchers", "hidden", [[3, 0, 1]]])
+    updates = [c.args for c in cur.execute.call_args_list if c.args[0].startswith("UPDATE")]
+    assert updates == [("UPDATE `researchers` SET `hidden` = %s WHERE id = %s", (0, 3))]

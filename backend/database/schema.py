@@ -73,7 +73,8 @@ REQUIRED_SCHEMA_QUERY = """SELECT (
            ((TABLE_NAME = 'feed_events' AND COLUMN_NAME = 'recorded_at') OR
             (TABLE_NAME = 'html_content' AND COLUMN_NAME = 'has_stored_content') OR
             (TABLE_NAME = 'html_content' AND COLUMN_NAME = 'extraction_retry_at') OR
-            (TABLE_NAME = 'html_content' AND COLUMN_NAME = 'extracted_untruncated'))) = 4
+            (TABLE_NAME = 'html_content' AND COLUMN_NAME = 'extracted_untruncated') OR
+            (TABLE_NAME = 'researchers' AND COLUMN_NAME = 'hidden'))) = 5
     AND (SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'html_content'
            AND INDEX_NAME IN ('idx_extraction_state', 'idx_extracted_at')) = 2
@@ -164,8 +165,10 @@ _TABLE_DEFINITIONS = {
             affiliation VARCHAR(255),
             description TEXT,
             description_updated_at DATETIME DEFAULT NULL,
+            hidden BOOLEAN NOT NULL DEFAULT FALSE,
             INDEX idx_name (last_name, first_name),
-            INDEX idx_affiliation (affiliation)
+            INDEX idx_affiliation (affiliation),
+            INDEX idx_hidden (hidden)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,
     "researcher_urls": """
@@ -1149,6 +1152,26 @@ def create_tables() -> None:
                     except Exception as e:
                         if getattr(e, 'errno', None) != 1061:
                             logging.warning("Migration: researchers.idx_has_top5_pub: %s", e)
+
+                    # Hidden researchers: placeholder or non-person records kept
+                    # for their authorship but shown nowhere (#340)
+                    try:
+                        cursor.execute("""
+                            ALTER TABLE researchers
+                            ADD COLUMN hidden BOOLEAN NOT NULL DEFAULT FALSE
+                        """)
+                        conn.commit()
+                        logging.info("Migration: added researchers.hidden column")
+                    except Exception as e:
+                        if getattr(e, 'errno', None) != 1060:
+                            logging.warning("Migration: researchers.hidden: %s", e)
+
+                    try:
+                        cursor.execute("ALTER TABLE researchers ADD INDEX idx_hidden (hidden)")
+                        conn.commit()
+                    except Exception as e:
+                        if getattr(e, 'errno', None) != 1061:
+                            logging.warning("Migration: researchers.idx_hidden: %s", e)
 
                     # Backfill has_top5_pub from existing data
                     try:

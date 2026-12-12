@@ -417,6 +417,13 @@ class TestIsBadResearcherName:
         assert is_bad_researcher_name("Nan", "Chen") is False
         assert is_bad_researcher_name("Li", "Nan") is False
 
+    def test_nil_is_a_real_name(self):
+        """Nil is a common Turkish given name and an occasional surname."""
+        from backend.database.researchers import is_bad_researcher_name, is_null_name
+        assert is_bad_researcher_name("Nil", "Demir") is False
+        assert is_bad_researcher_name("Ayse", "Nil") is False
+        assert is_null_name("Nil") is False
+
 
 class TestSplitFullName:
     def test_splits_given_names_from_surname(self):

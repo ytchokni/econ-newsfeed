@@ -1316,12 +1316,12 @@ def get_filter_options(request: Request, response: Response):
     def _fetch():
         institutions = fetch_all(
             "SELECT DISTINCT affiliation FROM researchers "
-            "WHERE affiliation IS NOT NULL AND affiliation != '' "
+            "WHERE affiliation IS NOT NULL AND affiliation != '' AND hidden = FALSE "
             "ORDER BY affiliation"
         )
         positions = fetch_all(
             "SELECT DISTINCT position FROM researchers "
-            "WHERE position IS NOT NULL AND position != '' "
+            "WHERE position IS NOT NULL AND position != '' AND hidden = FALSE "
             "ORDER BY position"
         )
         fields = fetch_all(
