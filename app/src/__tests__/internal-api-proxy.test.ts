@@ -101,28 +101,38 @@ describe("server-rendered detail pages", () => {
     });
   });
 
-  it("send the internal key and the visitor IP with SSR fetches", async () => {
+  // Reading request headers would make every hit a fresh render; the pages
+  // are cached for everyone (ISR), so their fetches name no visitor.
+  it.each([
+    ["researchers", "http://localhost:8000/api/researchers/42"],
+    ["papers", "http://localhost:8000/api/publications/42?include_history=true"],
+  ])("send only the internal key from %s pages, never visitor headers", async (kind, url) => {
     process.env.INTERNAL_API_KEY = KEY;
-    const { default: Page } = await import("../app/researchers/[id]/page");
+    const nextHeaders = await import("next/headers");
+    const { default: Page } = await import(`../app/${kind}/[id]/page`);
     await Page({ params: Promise.resolve({ id: "42" }) });
     expect(global.fetch).toHaveBeenCalledWith(
-      "http://localhost:8000/api/researchers/42",
-      expect.objectContaining({
-        headers: { "X-Internal-Api-Key": KEY, "X-Visitor-IP": "198.51.100.77", "X-Visitor-Source": "ssr" },
-      }),
+      url,
+      expect.objectContaining({ headers: { "X-Internal-Api-Key": KEY }, next: { revalidate: 86400 } }),
     );
+    expect(nextHeaders.headers).not.toHaveBeenCalled();
   });
 
-  it("send no extra headers and skip request headers without INTERNAL_API_KEY", async () => {
+  it.each(["researchers", "papers"])("make %s pages cacheable (ISR, any id on demand)", async (kind) => {
+    const mod = await import(`../app/${kind}/[id]/page`);
+    expect(mod.revalidate).toBe(86400);
+    expect(mod.dynamicParams).toBe(true);
+    expect(mod.generateStaticParams()).toEqual([]);
+  });
+
+  it("send no extra headers without INTERNAL_API_KEY", async () => {
     delete process.env.INTERNAL_API_KEY;
-    const nextHeaders = await import("next/headers");
     const { default: Page } = await import("../app/papers/[id]/page");
     await Page({ params: Promise.resolve({ id: "42" }) });
     expect(global.fetch).toHaveBeenCalledWith(
       "http://localhost:8000/api/publications/42?include_history=true",
       expect.objectContaining({ headers: {} }),
     );
-    expect(nextHeaders.headers).not.toHaveBeenCalled();
   });
 
   it("fail instead of returning 404 when the backend rate-limits the render", async () => {
@@ -146,16 +156,7 @@ describe("fetchBackend caching", () => {
     global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({}) });
   });
 
-  it("does not cache per-visitor fetches", async () => {
-    process.env.INTERNAL_API_KEY = KEY;
-    const { fetchBackend } = await import("../lib/server-api");
-    await fetchBackend("/api/researchers/1", 60, { forVisitor: true });
-    const init = (global.fetch as jest.Mock).mock.calls[0][1];
-    expect(init.cache).toBe("no-store");
-    expect(init.next).toBeUndefined();
-  });
-
-  it("keeps time-based caching for visitor-less fetches", async () => {
+  it("caches every fetch for the given time", async () => {
     process.env.INTERNAL_API_KEY = KEY;
     const { fetchBackend } = await import("../lib/server-api");
     await fetchBackend("/api/sitemap", 3600);
