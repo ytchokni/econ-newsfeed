@@ -263,8 +263,19 @@ are left out, never shown as placeholders). Crawlers send
 **API scrape protection** (`backend/api_protection.py`): the Next.js
 `app/src/proxy.ts` (Next 16's name for middleware) adds `X-Internal-Api-Key`
 (`INTERNAL_API_KEY`, same value for the frontend and the API) and the visitor's IP to
-proxied `/api/*` calls; the SSR detail pages do the same via
-`fetchBackend(path, revalidate, { forVisitor: true })` in `app/src/lib/server-api.ts`. The API trusts `X-Visitor-IP` only with a valid
+proxied `/api/*` calls. The paper and researcher detail pages are ISR
+(`revalidate` 1 h, empty `generateStaticParams`), served from the frontend's
+64 MB in-memory cache (cold after a restart). Their `fetchBackend` calls
+(`app/src/lib/server-api.ts`) send only the key (tier `internal`: exempt) and
+must never read request headers or cookies, which would make every hit a server
+render again (Vercel's Hobby CPU limit paused the site on 13 Dec 2026). Instead
+`proxy.ts` limits detail-page requests per visitor IP, hits and misses alike
+(`app/src/lib/page-rate-limit.ts`: 120/minute and 3000/hour, the backend's
+`RATE_LIMIT_SSR`, counted in the one frontend process; 429 with `Retry-After`,
+logged as `page_rate_limited`), because Caddy 2.6 cannot rate-limit. Signed-in
+state stays in client components; links to detail pages use
+`prefetch={false}`, and the detail pages' SWR hooks don't refetch the server's
+data. The API trusts `X-Visitor-IP` only with a valid
 key, otherwise it uses the rightmost `X-Forwarded-For` entry that Caddy writes.
 Rate limits key on that IP (or the signed-in user) per tier; publication and
 researcher lists/details share one "data" budget. Anonymous callers get

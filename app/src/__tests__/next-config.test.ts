@@ -15,6 +15,18 @@ const configContent = readFileSync(
 );
 
 describe("next.config.mjs", () => {
+  describe("ISR cache", () => {
+    // Self-hosted: the default cache writes every page to disk with no eviction.
+    it("keeps the cache in bounded memory and off the disk", () => {
+      expect(configContent).toMatch(/isrFlushToDisk:\s*false/);
+      const size = configContent.match(/cacheMaxMemorySize:\s*(\d+)\s*\*\s*1024\s*\*\s*1024/);
+      expect(size).not.toBeNull();
+      const mb = Number(size![1]);
+      expect(mb).toBeGreaterThanOrEqual(16);
+      expect(mb).toBeLessThanOrEqual(128);
+    });
+  });
+
   describe("API rewrite destination", () => {
     it("defaults to http://localhost:8000, not a Docker service name", () => {
       // The fallback must be localhost for local dev to work

@@ -18,6 +18,7 @@ export default function ResearcherCard({
             <h3 className="font-serif font-semibold text-[var(--ink)] text-[17px] leading-snug">
               <Link
                 href={`/researchers/${researcher.id}`}
+                prefetch={false}
                 className="hover:text-[var(--accent)] transition-colors"
               >
                 {[researcher.last_name, researcher.first_name].filter(Boolean).join(", ")}

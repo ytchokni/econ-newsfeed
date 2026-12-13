@@ -70,10 +70,19 @@ export function useResearchers() {
   });
 }
 
+/**
+ * SWR options for a detail page whose data the server already rendered: show
+ * it as is. Refetching on mount or focus would send every page view through
+ * the /api proxy (a Vercel function call) for data the cached page already has.
+ */
+export function serverDataOptions<T>(fallbackData?: T) {
+  return fallbackData === undefined
+    ? {}
+    : { fallbackData, revalidateOnMount: false, revalidateOnFocus: false, revalidateOnReconnect: false };
+}
+
 export function useResearcher(id: number, fallbackData?: ResearcherDetail) {
-  return useSWR<ResearcherDetail>(`/api/researchers/${id}`, fetchJson, {
-    fallbackData,
-  });
+  return useSWR<ResearcherDetail>(`/api/researchers/${id}`, fetchJson, serverDataOptions(fallbackData));
 }
 
 export async function getFields(): Promise<ResearchField[]> {
@@ -114,7 +123,7 @@ export function usePublication(id: number, fallbackData?: PublicationDetail) {
   return useSWR<PublicationDetail>(
     `/api/publications/${id}?include_history=true`,
     fetchJson,
-    { fallbackData }
+    serverDataOptions(fallbackData),
   );
 }
 

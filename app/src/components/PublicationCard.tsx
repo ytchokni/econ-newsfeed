@@ -37,10 +37,13 @@ export default function PublicationCard({
 
   return (
     <article className="py-[var(--rowpad)] border-b border-[var(--line)]">
-      {/* Title with inline links */}
+      {/* Title with inline links. Links to papers and researchers don't
+          prefetch: a feed page holds dozens, and each prefetch is a request
+          to Vercel. */}
       <h3 className="m-0 font-sans text-xl font-semibold leading-[1.32] tracking-[-0.005em] text-[var(--ink)] max-w-[62ch]">
         <Link
           href={`/papers/${publication.id}`}
+          prefetch={false}
           className="hover:text-[var(--accent)] transition-colors"
         >
           {publication.title}
@@ -76,6 +79,7 @@ export default function PublicationCard({
             {i > 0 && <span className="text-[var(--muted)]">{" · "}</span>}
             <Link
               href={`/researchers/${a.id}`}
+              prefetch={false}
               className={primaryAuthorId != null && a.id === primaryAuthorId
                 ? "text-[var(--ink)] font-semibold hover:underline"
                 : "hover:underline"

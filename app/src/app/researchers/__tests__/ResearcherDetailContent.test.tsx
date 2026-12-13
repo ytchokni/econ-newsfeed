@@ -143,14 +143,21 @@ describe("ResearcherDetailContent", () => {
     expect(screen.queryByText(/Loading researcher/i)).not.toBeInTheDocument();
   });
 
-  it("keeps server-provided data when revalidation fails", async () => {
-    (global.fetch as jest.Mock).mockRejectedValueOnce(new Error("rate limited"));
+  it("shows server-provided data without fetching it again", async () => {
+    (global.fetch as jest.Mock).mockRejectedValue(new Error("rate limited"));
 
     renderWithSWR(<ResearcherDetailContent id={1} initialData={researcher} />);
-    await waitFor(() => expect(global.fetch).toHaveBeenCalled());
     expect(
       screen.getByRole("heading", { level: 1, name: "Max Friedrich Steinhardt" })
     ).toBeInTheDocument();
+    // A refetch would be a Vercel function call per page view (and on every tab focus).
+    await new Promise((r) => setTimeout(r, 50));
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((r) => setTimeout(r, 50));
+    const researcherCalls = (global.fetch as jest.Mock).mock.calls.filter(([url]: [string]) =>
+      url.includes("/api/researchers/1"),
+    );
+    expect(researcherCalls).toEqual([]);
     expect(screen.queryByText(/rate limited/i)).not.toBeInTheDocument();
   });
 

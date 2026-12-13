@@ -90,16 +90,14 @@ describe("researcher page", () => {
     await expect(mod.default(params("7"))).rejects.toThrow("Backend returned 429");
   });
 
-  it("sends the internal API key and the visitor IP on server-side fetches when configured", async () => {
+  it("sends the internal API key but no visitor headers, so the page can be cached", async () => {
     process.env.INTERNAL_API_KEY = "k".repeat(20);
     respond(200, researcher);
     const mod = await import("../app/researchers/[id]/page");
     await mod.default(params("7"));
     expect(global.fetch).toHaveBeenCalledWith(
       "http://localhost:8000/api/researchers/7",
-      expect.objectContaining({
-        headers: { "X-Internal-Api-Key": "k".repeat(20), "X-Visitor-IP": "198.51.100.77", "X-Visitor-Source": "ssr" },
-      }),
+      expect.objectContaining({ headers: { "X-Internal-Api-Key": "k".repeat(20) } }),
     );
   });
 });

@@ -2,8 +2,9 @@ import type { MetadataRoute } from "next";
 import { getCanonicalOrigin, isIndexableDeployment } from "@/lib/seo";
 
 /**
- * Crawlers that collect pages for AI training or bulk datasets, plus
- * assistant fetchers the owner chose to refuse. Search engines (Googlebot,
+ * Crawlers that collect pages for AI training or bulk datasets, assistant
+ * fetchers the owner chose to refuse, and SEO/backlink crawlers (which walk
+ * every page and cost Vercel function time while sending no readers). Search engines (Googlebot,
  * Bingbot, …) are unaffected: Google-Extended and Applebot-Extended are
  * control tokens only, so blocking them keeps pages in Google/Apple search
  * while opting out of AI training. AI *search* crawlers (OAI-SearchBot,
@@ -43,7 +44,30 @@ export const BLOCKED_AGENTS = [
   "Ai2Bot-Dolma",
   "Timpibot",
   "img2dataset",
+  // Meta's web indexer (crawls every page, no search traffic for us)
+  "meta-webindexer",
+  // SEO and backlink crawlers
+  "AhrefsBot",
+  "AhrefsSiteAudit",
+  "SemrushBot",
+  "SemrushBot-BA",
+  "SemrushBot-SI",
+  "SemrushBot-SWA",
+  "SemrushBot-CT",
+  "SiteAuditBot",
+  "SplitSignalBot",
+  "SERankingBacklinksBot",
+  "MJ12bot",
+  "DotBot",
+  "BLEXBot",
+  "DataForSeoBot",
+  "serpstatbot",
+  "Barkrowler",
+  "MegaIndex.ru",
 ];
+
+/** Seconds between requests for crawlers that honour Crawl-delay (Bing, Yandex; Google ignores it). */
+export const CRAWL_DELAY_SECONDS = 5;
 
 export function buildRobots(env: NodeJS.ProcessEnv = process.env): MetadataRoute.Robots {
   if (!isIndexableDeployment(env)) {
@@ -58,6 +82,7 @@ export function buildRobots(env: NodeJS.ProcessEnv = process.env): MetadataRoute
       // Everyone else, including search engines.
       {
         userAgent: "*",
+        crawlDelay: CRAWL_DELAY_SECONDS,
         // Longest match wins, so these stay crawlable despite "/*?" below.
         allow: ["/", "/_next/", "/og-image.png"],
         disallow: [
