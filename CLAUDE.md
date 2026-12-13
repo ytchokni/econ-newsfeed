@@ -264,13 +264,17 @@ are left out, never shown as placeholders). Crawlers send
 `app/src/proxy.ts` (Next 16's name for middleware) adds `X-Internal-Api-Key`
 (`INTERNAL_API_KEY`, same value on Vercel and the API) and the visitor's IP to
 proxied `/api/*` calls. The paper and researcher detail pages are ISR
-(`revalidate` 24 h, empty `generateStaticParams`): rendered once per page and
-served from Vercel's cache to everyone, so their `fetchBackend` calls
-(`app/src/lib/server-api.ts`) send only the key and must never read request
-headers or cookies (that would make every hit a server render again; Vercel's
-Hobby CPU limit paused the site on 13 Dec 2026). Signed-in state stays in
-client components; links to detail pages use `prefetch={false}`, and the
-detail pages' SWR hooks don't refetch the server's data. The API trusts `X-Visitor-IP` only with a valid
+(`revalidate` 1 h, empty `generateStaticParams`): rendered once and served
+from the frontend's ISR cache, a memory-only LRU (`cacheMaxMemorySize` 64 MB,
+`experimental.isrFlushToDisk: false` in `app/next.config.mjs`; the default
+writes every page to disk with no eviction). Their `fetchBackend` calls
+(`app/src/lib/server-api.ts`) send only the key (tier `internal`: exempt, so
+the frontend needs `INTERNAL_API_KEY` or all renders share one `legacy`
+bucket) and must never read request headers or cookies, which would make every
+hit a server render again (Vercel's Hobby CPU limit paused the site on 13 Dec
+2026). Signed-in state stays in client components; links to detail pages use
+`prefetch={false}`, and the detail pages' SWR hooks don't refetch the server's
+data. The API trusts `X-Visitor-IP` only with a valid
 key, otherwise it uses the rightmost `X-Forwarded-For` entry that Caddy writes.
 Rate limits key on that IP (or the signed-in user) per tier; publication and
 researcher lists/details share one "data" budget. Anonymous callers get

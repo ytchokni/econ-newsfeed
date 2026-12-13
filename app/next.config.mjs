@@ -29,6 +29,16 @@ const isNonProductionDeployment =
 const nextConfig = {
   output: "standalone",
 
+  // ISR cache (paper and researcher pages, backend fetches): memory only,
+  // bounded. The default also writes every cached page to .next on disk with
+  // no eviction, and ~170K distinct detail URLs at 35–350 KB each would fill
+  // the server's disk. 64 MB holds roughly 900 pages; evicted pages are
+  // rendered again on their next visit. Sized for a 384–512 MB container.
+  cacheMaxMemorySize: 64 * 1024 * 1024,
+  experimental: {
+    isrFlushToDisk: false,
+  },
+
   async rewrites() {
     return [
       {

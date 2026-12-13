@@ -113,14 +113,14 @@ describe("server-rendered detail pages", () => {
     await Page({ params: Promise.resolve({ id: "42" }) });
     expect(global.fetch).toHaveBeenCalledWith(
       url,
-      expect.objectContaining({ headers: { "X-Internal-Api-Key": KEY }, next: { revalidate: 86400 } }),
+      expect.objectContaining({ headers: { "X-Internal-Api-Key": KEY }, next: { revalidate: 3600 } }),
     );
     expect(nextHeaders.headers).not.toHaveBeenCalled();
   });
 
   it.each(["researchers", "papers"])("make %s pages cacheable (ISR, any id on demand)", async (kind) => {
     const mod = await import(`../app/${kind}/[id]/page`);
-    expect(mod.revalidate).toBe(86400);
+    expect(mod.revalidate).toBe(3600);
     expect(mod.dynamicParams).toBe(true);
     expect(mod.generateStaticParams()).toEqual([]);
   });
