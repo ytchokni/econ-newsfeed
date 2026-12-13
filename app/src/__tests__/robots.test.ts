@@ -1,5 +1,5 @@
 /** @jest-environment node */
-import { BLOCKED_AGENTS, buildRobots } from "../app/robots";
+import { BLOCKED_AGENTS, CRAWL_DELAY_SECONDS, buildRobots } from "../app/robots";
 
 const env = (vars: Record<string, string>) => vars as unknown as NodeJS.ProcessEnv;
 
@@ -23,12 +23,22 @@ describe("robots.txt", () => {
       "GPTBot", "ChatGPT-User", "CCBot", "ClaudeBot", "anthropic-ai", "Google-Extended",
       "Applebot-Extended", "PerplexityBot", "Bytespider", "Amazonbot", "meta-externalagent",
       "Diffbot", "omgili", "ImagesiftBot",
+      // SEO crawlers and Meta's indexer
+      "AhrefsBot", "SemrushBot", "SERankingBacklinksBot", "meta-webindexer", "MJ12bot", "DotBot",
     ]) {
       expect(blocked.userAgent).toContain(agent);
     }
     for (const searchEngine of ["Googlebot", "Bingbot", "Applebot", "DuckDuckBot", "*"]) {
       expect(BLOCKED_AGENTS).not.toContain(searchEngine);
     }
+  });
+
+  it("asks everyone else for a modest crawl delay", () => {
+    const robots = buildRobots(env({ VERCEL_ENV: "production" }));
+    const rules = (Array.isArray(robots.rules) ? robots.rules : [robots.rules]).find((r) => r.userAgent === "*")!;
+    expect(rules.crawlDelay).toBe(CRAWL_DELAY_SECONDS);
+    expect(CRAWL_DELAY_SECONDS).toBeGreaterThan(0);
+    expect(CRAWL_DELAY_SECONDS).toBeLessThanOrEqual(10);
   });
 
   it("follows SITE_URL for the sitemap link", () => {

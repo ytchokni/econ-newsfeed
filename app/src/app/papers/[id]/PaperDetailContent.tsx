@@ -168,6 +168,7 @@ export default function PaperDetailContent({ id, initialData }: { id: number; in
             {i > 0 && ", "}
             <Link
               href={`/researchers/${a.id}`}
+              prefetch={false}
               className="text-[var(--link)] hover:underline"
             >
               {a.display}

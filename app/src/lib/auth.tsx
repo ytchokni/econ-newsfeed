@@ -20,7 +20,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const closeLoginModal = useCallback(() => setShowLogin(false), []);
 
   return (
-    <SessionProvider>
+    // No session refetch on every tab focus: each one is a Vercel function call.
+    <SessionProvider refetchOnWindowFocus={false}>
       <LoginModalContext.Provider value={{ openLoginModal }}>
         {children}
         {showLogin && <LoginModal onClose={closeLoginModal} />}
