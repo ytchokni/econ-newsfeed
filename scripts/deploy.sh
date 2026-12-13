@@ -28,8 +28,8 @@ revision=$(git rev-parse HEAD)
 # A push that changes only app/ (the Next.js frontend) leaves the api and the
 # miner alone: no image build, migration or container swap. Their revision
 # stays the one they run (backend_revision) and is what the readiness check
-# expects. Anything else, a missing or unknown revision label, or
-# FORCE_BACKEND=1 deploys them as before.
+# expects. Anything else, a missing or unknown revision label, a re-run at
+# the revision they already run, or FORCE_BACKEND=1 deploys them as before.
 revision_of() {
     local container
     container=$("${compose[@]}" ps -q "$1" 2>/dev/null || true)
@@ -46,7 +46,9 @@ if [ "${FORCE_BACKEND:-0}" != 1 ] && [ -n "$running_api" ] && [ "$running_api" =
 fi
 
 if [ "$backend_revision" != "$revision" ]; then
-    echo "==> Only app/ changed since $backend_revision; api and site-miner left running"
+    # Their containers keep the environment they were created with, so a
+    # .env edit reaches them only through a full deploy.
+    echo "==> Only app/ changed since $backend_revision; api and site-miner left running (after editing .env, run FORCE_BACKEND=1 ./scripts/deploy.sh)"
 else
 "${compose[@]}" build --build-arg "APP_REVISION=$revision" api site-miner
 

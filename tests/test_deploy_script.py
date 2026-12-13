@@ -151,6 +151,8 @@ def test_app_only_push_leaves_api_and_miner_running(deploy):
     assert not any(" build " in line or " run " in line for line in calls)
     assert not any("up -d --no-deps api site-miner" in line for line in calls)
     assert f"Only app/ changed since {OLD}" in result.stdout
+    # .env edits are not applied on this path; the message says how.
+    assert "after editing .env, run FORCE_BACKEND=1 ./scripts/deploy.sh" in result.stdout
     assert f"API and miner running {OLD}" in result.stdout
 
 
@@ -163,6 +165,14 @@ def test_backend_change_since_the_running_revision_deploys_the_api(deploy):
 
 def test_force_backend_deploys_the_api_for_an_app_only_push(deploy):
     _, calls = deploy(RUNNING_REVISION=OLD, BACKEND_DIFF="", FORCE_BACKEND="1")
+    assert any("up -d --no-deps api site-miner" in line for line in calls)
+
+
+def test_rerun_at_the_running_revision_still_deploys_the_api(deploy):
+    """Re-running deploy.sh with no new commit recreates api/site-miner, so
+    `up -d` picks up a changed .env as before."""
+    result, calls = deploy(BACKEND_DIFF="")
+    assert result.returncode == 0, result.stderr
     assert any("up -d --no-deps api site-miner" in line for line in calls)
 
 
