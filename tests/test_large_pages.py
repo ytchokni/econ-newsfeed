@@ -719,6 +719,210 @@ class TestTruncatedOutput:
         assert mocks["persist"].call_args.kwargs["is_seed"] is False
 
 
+def _author_result(title, authors):
+    pub = PublicationExtraction(title=title, authors=authors, year="2025", venue="Economics Letters",
+                                status="published", draft_url=None, abstract=None)
+    return SimpleNamespace(parsed=PublicationExtractionList(publications=[pub]), usage=None,
+                           retry_after=None, truncated=False, provider_error=False)
+
+
+_TIMED_OUT = SimpleNamespace(parsed=None, usage=None, retry_after=None, truncated=True,
+                             provider_error=False, timed_out=True)
+
+
+class TestEscapeLoopRetry:
+    """Gemma can write a name's letter as a \\u escape and repeat it until the
+    call times out (13 Dec 2026: "R\\u00F6\\u00F6..." for Rößler). Splitting
+    never gets past the name; the same text with ASCII letters does."""
+    TEXT = ("2025 Economics Letters Geopolitical risk and euro area bank CDS spreads "
+            "Dieckelmann, D., Larkou, C., Pancaro, C., and Rößler, D. "
+            "2022 The European Journal of Finance Bank funding costs and solvency "
+            "Arnould, G., Pancaro, C., and Żochowski, D.")
+
+    def _run(self, results, text=None):
+        with patch("backend.pipeline.publication.extract_json", side_effect=results) as ej, \
+             patch("backend.pipeline.publication.time.sleep"), \
+             patch("backend.pipeline.publication.log_llm_usage"):
+            result = Publication.try_extract_publications(text or self.TEXT, "https://x.org")
+        return result, [c.args[0].split("Content:\n", 1)[1] for c in ej.call_args_list]
+
+    def test_short_part_that_times_out_is_retried_in_ascii_and_spelling_restored(self):
+        result, sent = self._run([_TIMED_OUT, _author_result(
+            "Geopolitical risk and euro area bank CDS spreads",
+            [["D.", "Dieckelmann"], ["C.", "Pancaro"], ["D.", "Rossler"], ["D.", "Zochowski"]])])
+        assert len(sent) == 2
+        assert "Rößler" in sent[0]
+        assert "Rossler" in sent[1] and "Zochowski" in sent[1] and "ö" not in sent[1]
+        assert result.pubs[0]["authors"] == [
+            ["D.", "Dieckelmann"], ["C.", "Pancaro"], ["D.", "Rößler"], ["D.", "Żochowski"]]
+
+    def test_ascii_retry_that_times_out_again_falls_back_to_halves(self):
+        text = " ".join([self.TEXT] * 9)  # long enough to split (_MIN_SPLIT_CHARS)
+        result, sent = self._run([_TIMED_OUT, _TIMED_OUT,
+                                  _author_result("Geopolitical risk and euro area bank CDS spreads", [["D.", "Dieckelmann"]]),
+                                  _author_result("Bank funding costs and solvency", [["G.", "Arnould"]])], text)
+        assert len(sent) == 4
+        # The halves are the page's own text, not the folded copy.
+        assert "Rößler" in sent[2] + sent[3]
+        assert [p["title"] for p in result.pubs] == [
+            "Geopolitical risk and euro area bank CDS spreads", "Bank funding costs and solvency"]
+
+    def test_halves_are_not_folded_again_when_the_ascii_retry_also_timed_out(self):
+        text = " ".join([self.TEXT] * 9)
+        result, sent = self._run([_TIMED_OUT, _TIMED_OUT, _TIMED_OUT], text)
+        # whole, whole in ASCII, first half (too short to split): no ASCII retry of the half
+        assert result.pubs is None
+        assert len(sent) == 3
+        assert "Rößler" in sent[2] and len(sent[2]) < len(text) * 0.6
+
+    def test_long_text_is_split_not_folded(self):
+        """Over _LOOP_SUSPECT_MAX_CHARS a timeout can be a genuinely long answer."""
+        text = " ".join([self.TEXT] * 40)
+        assert len(text) > 8000
+        _result, sent = self._run([_TIMED_OUT, _llm_result([]), _llm_result([])], text)
+        assert len(sent) == 3
+        assert all("Rößler" in part for part in sent)
+        assert len(sent[1]) < len(text) * 0.6
+
+    def test_ambiguous_spelling_is_left_as_written(self):
+        from backend.pipeline.publication import _fold_to_ascii, _restore_spelling
+        original = "Çelik, C. and Smith, C."
+        folded, origin = _fold_to_ascii(original)
+        assert folded == "Celik, C. and Smith, C."
+        assert _restore_spelling("Celik", folded, origin, original) == "Çelik"
+        assert _restore_spelling("C.", folded, origin, original) == "C."
+        assert _restore_spelling("Not on the page", folded, origin, original) == "Not on the page"
+
+    def _restore(self, original, title, authors):
+        from backend.pipeline.publication import _fold_to_ascii, _restore_publication_spelling
+        folded, origin = _fold_to_ascii(original)
+        pub = {"title": title, "authors": authors, "venue": None, "abstract": None,
+               "status_evidence": None, "authors_evidence": None}
+        return _restore_publication_spelling(pub, folded, origin, original)
+
+    def test_wrapped_title_is_restored_word_by_word(self):
+        """The page breaks the line inside the title; the model joins it with a space."""
+        original = "Über die Lohnentwicklung in Deutschland\nseit 1990: Löhne und Ökonomie. Jörg Schäfer, 2024."
+        pub = self._restore(original, "Uber die Lohnentwicklung in Deutschland seit 1990: Lohne und Okonomie",
+                            [["Jorg", "Schafer"]])
+        assert pub["title"] == "Über die Lohnentwicklung in Deutschland seit 1990: Löhne und Ökonomie"
+        assert pub["authors"] == [["Jörg", "Schäfer"]]
+
+    def test_uppercased_title_is_restored_in_its_case(self):
+        original = "Über die Lohnentwicklung (2024). Straße und Märkte. Jörg Schäfer."
+        pub = self._restore(original, "UBER DIE LOHNENTWICKLUNG", [["Jorg", "Schafer"]])
+        assert pub["title"] == "ÜBER DIE LOHNENTWICKLUNG"
+        pub = self._restore(original, "Strasse und Markte", [])
+        assert pub["title"] == "Straße und Märkte"
+
+    def test_page_with_mueller_and_muller_fails_rather_than_guess(self):
+        """"Muller" could be either person: storing the folded name could
+        attach the paper to the wrong one, so the part fails."""
+        original = ("Wage Dynamics. Thomas Müller and Anna Muller, 2024. "
+                    "Trade Shocks. Thomas Müller, 2023.")
+        assert self._restore(original, "Trade Shocks", [["Thomas", "Muller"]]) is None
+        # A title word with two spellings fails the same way...
+        assert self._restore("Muller Effects. Müller Effects.", "Muller Effects", []) is None
+        # ...but an initial shared by Ç. and C. is left as written.
+        pub = self._restore("Wage Dynamics. Ç. Yilmaz and C. Smith.", "Wage Dynamics", [["C.", "Smith"]])
+        assert pub["authors"] == [["C.", "Smith"]]
+
+    def test_ambiguous_restore_fails_the_part(self):
+        text = " ".join(["Wage Dynamics. Thomas Müller and Anna Muller, 2024. Trade Shocks. Thomas Müller, 2023."] * 30)
+        assert len(text) <= 8000
+        result, sent = self._run([_TIMED_OUT, _author_result("Trade Shocks", [["Thomas", "Muller"]])], text)
+        assert len(sent) == 2
+        assert result.pubs is None and not result.truncated
+
+    def test_fold_keeps_scripts_without_ascii_form(self):
+        from backend.pipeline.publication import _fold_to_ascii
+        folded, origin = _fold_to_ascii("Straße Øre Иванов")
+        assert folded == "Strasse Ore Иванов"
+        assert len(origin) == len(folded)
+
+
+class TestDensePages:
+    """A chunk whose answer did not fit one call means the page's entries are
+    dense (60-80 entries per 20k characters, ~10k+ output tokens): the other
+    chunks are sent as halves rather than each spending a 300 s timeout first."""
+    CHUNK = " ".join(f"Paper title number {i} about growth and trade." for i in range(60))
+
+    def test_remaining_chunks_are_sent_in_halves_after_a_split(self):
+        chunks = [Chunk(self.CHUNK, None), Chunk(self.CHUNK, None), Chunk(self.CHUNK, None)]
+        results = [_CUT_OFF] + [_llm_result([]) for _ in range(6)]
+        with patch("backend.pipeline.publication.extract_json", side_effect=results) as ej, \
+             patch("backend.pipeline.publication.time.sleep"), \
+             patch("backend.pipeline.publication.log_llm_usage"):
+            result = Publication.try_extract_publications("unused", "https://x.org", chunks=chunks)
+        assert result.pubs == []
+        sent = [c.args[0].split("Content:\n", 1)[1] for c in ej.call_args_list]
+        assert len(sent) == 7  # chunk 1 whole (cut off) + 2 halves; chunks 2 and 3 as 2 halves each
+        assert sum(len(s) == len(self.CHUNK) for s in sent) == 1
+
+    def test_chunks_are_sent_whole_when_nothing_was_cut_off(self):
+        chunks = [Chunk(self.CHUNK, None), Chunk(self.CHUNK, None)]
+        with patch("backend.pipeline.publication.extract_json", side_effect=[_llm_result([])] * 2) as ej, \
+             patch("backend.pipeline.publication.time.sleep"), \
+             patch("backend.pipeline.publication.log_llm_usage"):
+            Publication.try_extract_publications("unused", "https://x.org", chunks=chunks)
+        assert ej.call_count == 2
+
+    def test_version_that_failed_before_gets_half_size_chunks(self):
+        from backend.pipeline.extraction import extract_one_url
+        html = _page("<p>Paper A on trade. Paper B on labor.</p>")
+        patches = _extraction_patches(_text(html), None, html)
+        payload = patches["payload"].kwargs["return_value"]
+        payload.update(extraction_failures=3, extraction_failed_hash="h1", extracted_at=None)
+        patches["chunks"] = patch("backend.pipeline.extraction.chunk_page", return_value=[Chunk("x", None)])
+        patches["full"] = patch("backend.pipeline.extraction.Publication.try_extract_publications",
+                                return_value=ExtractionLLMResult(pubs=[]))
+        mocks = {k: p.start() for k, p in patches.items()}
+        try:
+            extract_one_url({"id": 1, "researcher_id": 2, "url": "https://x.org", "page_type": "PUBLICATIONS"})
+        finally:
+            for p in patches.values():
+                p.stop()
+        args, kwargs = mocks["chunks"].call_args
+        assert args[2] == BUDGET // 2
+        assert kwargs["max_chunks"] == chunking.EXTRACTION_MAX_CHUNKS * 2
+
+    @pytest.mark.parametrize("failures,failed_hash", [(0, None), (3, "older-version")])
+    def test_other_pages_keep_full_size_chunks(self, failures, failed_hash):
+        from backend.pipeline.extraction import extract_one_url
+        html = _page("<p>Paper A on trade. Paper B on labor.</p>")
+        patches = _extraction_patches(_text(html), None, html)
+        payload = patches["payload"].kwargs["return_value"]
+        payload.update(extraction_failures=failures, extraction_failed_hash=failed_hash, extracted_at=None)
+        patches["chunks"] = patch("backend.pipeline.extraction.chunk_page", return_value=[Chunk("x", None)])
+        patches["full"] = patch("backend.pipeline.extraction.Publication.try_extract_publications",
+                                return_value=ExtractionLLMResult(pubs=[]))
+        mocks = {k: p.start() for k, p in patches.items()}
+        try:
+            extract_one_url({"id": 1, "researcher_id": 2, "url": "https://x.org", "page_type": "PUBLICATIONS"})
+        finally:
+            for p in patches.values():
+                p.stop()
+        args, kwargs = mocks["chunks"].call_args
+        assert args[2] == BUDGET and kwargs["max_chunks"] is None
+
+
+class TestPageBudgetPerChunk:
+    def test_budget_grows_with_planned_calls_up_to_a_cap(self, monkeypatch):
+        from backend.pipeline import publication
+        clock = [1000.0]
+        monkeypatch.setattr(publication.time, "monotonic", lambda: clock[0])
+        with publication.page_deadline(1800):
+            publication._extend_page_budget(4)       # 960 s wanted: base budget stays
+            assert publication._page.deadline == 2800.0
+            publication._extend_page_budget(12)      # 2880 s
+            assert publication._page.deadline == 3880.0
+            publication._extend_page_budget(100)     # capped at 2 x 1800 s
+            assert publication._page.deadline == 4600.0
+            publication._extend_page_budget(2)       # never shortened
+            assert publication._page.deadline == 4600.0
+        assert getattr(publication._page, "deadline", None) is None
+
+
 # ---------------------------------------------------------------------------
 # Persisted extraction poison-pill guard
 # ---------------------------------------------------------------------------

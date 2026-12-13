@@ -1065,7 +1065,8 @@ class HTMLFetcher:
     def get_extraction_payload(url_id: int) -> dict | None:
         """Read raw HTML and its queue hash atomically, including legacy text."""
         return fetch_one(
-            "SELECT content, raw_html, content_hash, timestamp, extracted_at, extracted_untruncated"
+            "SELECT content, raw_html, content_hash, timestamp, extracted_at, extracted_untruncated,"
+            " extraction_failures, extraction_failed_hash"
             " FROM html_content WHERE url_id = %s",
             (url_id,),
         )

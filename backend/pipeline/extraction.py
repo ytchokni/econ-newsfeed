@@ -35,7 +35,8 @@ from backend.pipeline.chunking import chunk_page
 from backend.pipeline.html_fetcher import CONTENT_MAX_CHARS, HTMLFetcher, page_cut_before_chunking
 from backend.enrichment.link_extractor import match_and_save_paper_links
 from backend.pipeline.paper_saver import PaperSaver, validate_title_change
-from backend.pipeline.publication import Publication, page_deadline, page_timed_out
+from backend.pipeline.publication import (Publication, extraction_chunk_size, note_earlier_failure,
+                                          page_deadline, page_timed_out)
 from backend.publication_rules import (
     BACKFILL_STATUS_CHANGE_MAX_AGE_YEARS, INTERESTING_STATUS_TRANSITIONS, status_change_suppression_reason,
 )
@@ -116,6 +117,8 @@ def _extract_one_url(url_row: dict, scrape_log_id: int | None = None) -> Extract
     # applies the same test to rank long-page re-reads.
     was_truncated = page_cut_before_chunking(raw_html, text, raw_text=raw_text)
     content_hash = payload['content_hash']
+    note_earlier_failure(bool(payload.get('extraction_failures'))
+                         and payload.get('extraction_failed_hash') == content_hash)
     if not text:
         if raw_html:
             HTMLFetcher.mark_extracted(url_id, content_hash)
@@ -704,7 +707,8 @@ def _extract_full(url_id: int, url: str, text: str, is_seed: bool,
     status change needs an observed old status. Changed (previous_text
     given): only for entries the edit did not touch (_unchanged_entry_check).
     """
-    chunks = chunk_page(text, raw_html, CONTENT_MAX_CHARS)
+    budget, max_chunks = extraction_chunk_size()
+    chunks = chunk_page(text, raw_html, budget, max_chunks=max_chunks)
     if len(chunks) > 1:
         result = Publication.try_extract_publications(text, url, scrape_log_id=scrape_log_id,
                                                       chunks=chunks)
