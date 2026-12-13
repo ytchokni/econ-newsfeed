@@ -40,7 +40,7 @@ _LLM_CALL_TIMEOUT_SECONDS = 300.0
 # tokens/s): the budget grows to this much per planned call, up to
 # _PAGE_BUDGET_MAX_FACTOR times the base budget, so a 12-chunk page can finish.
 _PAGE_BUDGET_SECONDS_PER_CALL = 240.0
-_PAGE_BUDGET_MAX_FACTOR = 3
+_PAGE_BUDGET_MAX_FACTOR = 2
 # Text this short cannot legitimately need more output than a call can write
 # before the 300 s timeout (~10k tokens), so a timeout on it is a degenerate
 # loop, not a long answer: Gemma sometimes writes a name's non-ASCII letter as
@@ -176,15 +176,86 @@ def _restore_spelling(value: str, folded: str, origin: list[int], original: str)
     return spellings.pop() if len(spellings) == 1 else value
 
 
-def _restore_publication_spelling(pub: dict, folded: str, origin: list[int], original: str) -> dict:
-    restore = lambda v: _restore_spelling(v, folded, origin, original) if isinstance(v, str) else v
+_WORD_RE = re.compile(r"\w+")
+
+
+def _fold_word_map(original: str) -> dict[str, set[str]]:
+    """The page's words keyed by their folded, lower-case form ("muller"):
+    {"Müller"}, or {"Müller", "Muller"} when both appear."""
+    spellings: dict[str, set[str]] = {}
+    for word in _WORD_RE.findall(original):
+        spellings.setdefault(_fold_to_ascii(word)[0].lower(), set()).add(word)
+    return spellings
+
+
+def _in_case_of(token: str, word: str) -> str:
+    """word written in token's case pattern (UBER + Über -> ÜBER)."""
+    if len(token) > 1 and token.isupper():
+        return word.upper()
+    if token.islower():
+        return word.lower()
+    return word[:1].upper() + word[1:]
+
+
+def _restore_words(value: str, words: dict[str, set[str]]) -> tuple[str, bool]:
+    """Restore folded words one at a time, where the exact-substring restore
+    could not (a title the model re-wrapped, uppercased or re-punctuated).
+
+    Returns (value, ambiguous): ambiguous when a word of two letters or more
+    folds from more than one of the page's spellings, at least one of them
+    with letters ASCII lacks ("Muller" on a page with Müller and Muller).
+    A single letter (an initial) is left as written.
+    """
+    ambiguous = False
+
+    def replace(match: re.Match) -> str:
+        nonlocal ambiguous
+        token = match.group(0)
+        options = words.get(token.lower())
+        if not options:
+            return token
+        distinct = {option.lower() for option in options}
+        if len(distinct) > 1:
+            if len(token) > 1 and any(not option.isascii() for option in distinct):
+                ambiguous = True
+            return token
+        for option in options:
+            if _fold_to_ascii(option)[0] == token:
+                return option  # the page's own casing, inner capitals included
+        return _in_case_of(token, next(iter(options)))
+
+    return _WORD_RE.sub(replace, value), ambiguous
+
+
+def _restore_publication_spelling(pub: dict, folded: str, origin: list[int],
+                                  original: str) -> dict | None:
+    """pub with the page's spelling restored, or None when a title or author
+    name keeps a word whose spelling is ambiguous: storing the folded form
+    would make a second paper (its title hash differs) or attach the paper to
+    another person, so the page fails and is retried instead."""
+    words = _fold_word_map(original)
+    ambiguous = False
+
+    def restore(value, guarded: bool):
+        nonlocal ambiguous
+        if not isinstance(value, str) or not value:
+            return value
+        exact = _restore_spelling(value, folded, origin, original)
+        if exact != value:
+            return exact
+        restored, unclear = _restore_words(value, words)
+        if guarded and unclear:
+            ambiguous = True
+        return restored
+
     pub = dict(pub)
-    for field in ('title', 'venue', 'abstract', 'status_evidence', 'authors_evidence'):
-        pub[field] = restore(pub.get(field))
+    pub['title'] = restore(pub.get('title'), guarded=True)
+    for field in ('venue', 'abstract', 'status_evidence', 'authors_evidence'):
+        pub[field] = restore(pub.get(field), guarded=False)
     if isinstance(pub.get('authors'), list):
-        pub['authors'] = [[restore(part) for part in author] if isinstance(author, list) else author
+        pub['authors'] = [[restore(part, guarded=True) for part in author] if isinstance(author, list) else author
                           for author in pub['authors']]
-    return pub
+    return None if ambiguous else pub
 
 
 @dataclass
@@ -1017,8 +1088,13 @@ If no changes were detected, return an empty changes list."""
                              "retrying with letters folded to ASCII", url, len(text))
                 retry = Publication._extract_publications_call(ascii_text, url, scrape_log_id, part=part)
                 if retry.pubs is not None:
-                    return ExtractionLLMResult(pubs=[
-                        _restore_publication_spelling(pub, ascii_text, origin, text) for pub in retry.pubs])
+                    restored = [_restore_publication_spelling(pub, ascii_text, origin, text)
+                                for pub in retry.pubs]
+                    if any(pub is None for pub in restored):
+                        logging.warning("Could not restore the spelling of every title and author for %s; "
+                                        "page will be retried rather than stored in ASCII", url)
+                        return ExtractionLLMResult(pubs=None)
+                    return ExtractionLLMResult(pubs=restored)
                 if not retry.truncated:
                     return retry
                 # Still cut off without escapes: not a loop on letters, so

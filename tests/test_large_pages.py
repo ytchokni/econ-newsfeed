@@ -793,6 +793,47 @@ class TestEscapeLoopRetry:
         assert _restore_spelling("C.", folded, origin, original) == "C."
         assert _restore_spelling("Not on the page", folded, origin, original) == "Not on the page"
 
+    def _restore(self, original, title, authors):
+        from backend.pipeline.publication import _fold_to_ascii, _restore_publication_spelling
+        folded, origin = _fold_to_ascii(original)
+        pub = {"title": title, "authors": authors, "venue": None, "abstract": None,
+               "status_evidence": None, "authors_evidence": None}
+        return _restore_publication_spelling(pub, folded, origin, original)
+
+    def test_wrapped_title_is_restored_word_by_word(self):
+        """The page breaks the line inside the title; the model joins it with a space."""
+        original = "Über die Lohnentwicklung in Deutschland\nseit 1990: Löhne und Ökonomie. Jörg Schäfer, 2024."
+        pub = self._restore(original, "Uber die Lohnentwicklung in Deutschland seit 1990: Lohne und Okonomie",
+                            [["Jorg", "Schafer"]])
+        assert pub["title"] == "Über die Lohnentwicklung in Deutschland seit 1990: Löhne und Ökonomie"
+        assert pub["authors"] == [["Jörg", "Schäfer"]]
+
+    def test_uppercased_title_is_restored_in_its_case(self):
+        original = "Über die Lohnentwicklung (2024). Straße und Märkte. Jörg Schäfer."
+        pub = self._restore(original, "UBER DIE LOHNENTWICKLUNG", [["Jorg", "Schafer"]])
+        assert pub["title"] == "ÜBER DIE LOHNENTWICKLUNG"
+        pub = self._restore(original, "Strasse und Markte", [])
+        assert pub["title"] == "Straße und Märkte"
+
+    def test_page_with_mueller_and_muller_fails_rather_than_guess(self):
+        """"Muller" could be either person: storing the folded name could
+        attach the paper to the wrong one, so the part fails."""
+        original = ("Wage Dynamics. Thomas Müller and Anna Muller, 2024. "
+                    "Trade Shocks. Thomas Müller, 2023.")
+        assert self._restore(original, "Trade Shocks", [["Thomas", "Muller"]]) is None
+        # A title word with two spellings fails the same way...
+        assert self._restore("Muller Effects. Müller Effects.", "Muller Effects", []) is None
+        # ...but an initial shared by Ç. and C. is left as written.
+        pub = self._restore("Wage Dynamics. Ç. Yilmaz and C. Smith.", "Wage Dynamics", [["C.", "Smith"]])
+        assert pub["authors"] == [["C.", "Smith"]]
+
+    def test_ambiguous_restore_fails_the_part(self):
+        text = " ".join(["Wage Dynamics. Thomas Müller and Anna Muller, 2024. Trade Shocks. Thomas Müller, 2023."] * 30)
+        assert len(text) <= 8000
+        result, sent = self._run([_TIMED_OUT, _author_result("Trade Shocks", [["Thomas", "Muller"]])], text)
+        assert len(sent) == 2
+        assert result.pubs is None and not result.truncated
+
     def test_fold_keeps_scripts_without_ascii_form(self):
         from backend.pipeline.publication import _fold_to_ascii
         folded, origin = _fold_to_ascii("Straße Øre Иванов")
@@ -875,10 +916,10 @@ class TestPageBudgetPerChunk:
             assert publication._page.deadline == 2800.0
             publication._extend_page_budget(12)      # 2880 s
             assert publication._page.deadline == 3880.0
-            publication._extend_page_budget(100)     # capped at 3 x 1800 s
-            assert publication._page.deadline == 6400.0
+            publication._extend_page_budget(100)     # capped at 2 x 1800 s
+            assert publication._page.deadline == 4600.0
             publication._extend_page_budget(2)       # never shortened
-            assert publication._page.deadline == 6400.0
+            assert publication._page.deadline == 4600.0
         assert getattr(publication._page, "deadline", None) is None
 
 
