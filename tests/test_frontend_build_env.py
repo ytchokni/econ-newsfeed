@@ -7,6 +7,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_ENV = {"CONTACT_EMAIL", "SITE_URL", "GOOGLE_SITE_VERIFICATION", "BING_SITE_VERIFICATION"}
+# Build args end up in the image's history (`docker history`), so only public
+# settings may be one. Secrets (NEXTAUTH_SECRET, GOOGLE_CLIENT_SECRET,
+# INTERNAL_API_KEY, ...) belong in the container environment, never here.
+ALLOWED_BUILD_ARGS = BUILD_ENV | {"API_INTERNAL_URL", "APP_REVISION"}
+SECRET_WORDS = ("SECRET", "KEY", "PASSWORD", "TOKEN", "CLIENT_ID")
 
 
 def _frontend_build_args() -> set[str]:
@@ -27,3 +32,10 @@ def test_dockerfile_builder_declares_the_prerender_env():
 
 def test_compose_passes_the_prerender_env_as_build_args():
     assert BUILD_ENV <= _frontend_build_args()
+
+
+def test_build_args_are_allow_listed_public_settings():
+    dockerfile = (ROOT / "app" / "Dockerfile").read_text()
+    args = _frontend_build_args() | set(re.findall(r"^ARG ([A-Z_]+)", dockerfile, re.M))
+    assert args <= ALLOWED_BUILD_ARGS, f"not allow-listed: {sorted(args - ALLOWED_BUILD_ARGS)}"
+    assert not [a for a in ALLOWED_BUILD_ARGS if any(word in a for word in SECRET_WORDS)]

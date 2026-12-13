@@ -24,6 +24,30 @@ revision=$(git rev-parse HEAD)
 # Preserve a running database; database configuration changes need their own
 # maintenance step. A fresh host still creates and waits for the database.
 "${compose[@]}" up -d --no-recreate --wait --wait-timeout 120 db
+
+# A push that changes only app/ (the Next.js frontend) leaves the api and the
+# miner alone: no image build, migration or container swap. Their revision
+# stays the one they run (backend_revision) and is what the readiness check
+# expects. Anything else, a missing or unknown revision label, or
+# FORCE_BACKEND=1 deploys them as before.
+revision_of() {
+    local container
+    container=$("${compose[@]}" ps -q "$1" 2>/dev/null || true)
+    [ -n "$container" ] || return 0
+    docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$container" 2>/dev/null || true
+}
+backend_revision=$revision
+running_api=$(revision_of api)
+running_miner=$(revision_of site-miner)
+if [ "${FORCE_BACKEND:-0}" != 1 ] && [ -n "$running_api" ] && [ "$running_api" = "$running_miner" ] \
+    && git cat-file -e "${running_api}^{commit}" 2>/dev/null \
+    && [ -z "$(git diff --name-only "$running_api" "$revision" -- . ':(exclude)app')" ]; then
+    backend_revision=$running_api
+fi
+
+if [ "$backend_revision" != "$revision" ]; then
+    echo "==> Only app/ changed since $backend_revision; api and site-miner left running"
+else
 "${compose[@]}" build --build-arg "APP_REVISION=$revision" api site-miner
 
 # Run the new image's migrations in a one-off api container while the old
@@ -47,6 +71,7 @@ if ! timeout -k 30 "${MIGRATION_TIMEOUT_SECONDS:-900}" "${compose[@]}" run --rm 
 fi
 
 "${compose[@]}" up -d --no-deps api site-miner
+fi
 
 # The scraper service (profile "scraper") runs multi-hour fetch passes, so it
 # is not restarted with the API. It is rebuilt and restarted only when code it
@@ -98,12 +123,12 @@ for service in api site-miner; do
     container=$("${compose[@]}" ps -q "$service")
     running=$(docker inspect --format '{{.State.Running}}' "$container")
     deployed_revision=$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$container")
-    if [ "$running" != true ] || [ "$deployed_revision" != "$revision" ]; then
+    if [ "$running" != true ] || [ "$deployed_revision" != "$backend_revision" ]; then
         echo "ERROR: $service is not running the requested revision" >&2
         exit 1
     fi
 done
-echo "==> API ready; API and miner running $revision"
+echo "==> API ready; API and miner running $backend_revision"
 
 # The Next.js frontend (profile "frontend", www.econnewsfeed.org behind Caddy)
 # is rebuilt only when FRONTEND_PATHS changed since its image's revision
@@ -143,4 +168,13 @@ if [ -n "$frontend" ]; then
         echo "==> Frontend unchanged since $frontend_revision; left running"
     fi
 fi
+
+# Every build leaves cache behind (~0.5-1 GB per frontend build) on a disk that
+# also has to fit the nightly backup. Keep the most recently used
+# BUILD_CACHE_KEEP of it, so the next builds stay fast, and drop the rest.
+# Build cache only: never `docker image prune -a`, which would delete images
+# of other projects on this host.
+echo "==> Pruning the build cache to ${BUILD_CACHE_KEEP:-2g}..."
+docker builder prune -a -f --keep-storage "${BUILD_CACHE_KEEP:-2g}" > /dev/null \
+    || echo "WARNING: docker builder prune failed; the deploy itself succeeded" >&2
 exit 0

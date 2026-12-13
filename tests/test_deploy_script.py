@@ -26,13 +26,14 @@ case "$*" in
   "ps -aq --filter name=econ-newsfeed-migrate-") echo old-migrator-1; echo old-migrator-2 ;;
   *" ps -q "*) echo container-id ;;
   "inspect --format {{{{.State.Running}}}}"*) echo true ;;
-  inspect*) echo {REVISION} ;;
+  inspect*) echo "${{RUNNING_REVISION:-{REVISION}}}" ;;
 esac
 exit 0
 """,
     "git": f"""#!/usr/bin/env bash
 echo "git $*" >> "$CALLS"
 [ "$1" = rev-parse ] && echo {REVISION}
+if [ "$1" = diff ] && [ "$2" = --name-only ]; then echo "${{BACKEND_DIFF-backend/api.py}}"; exit 0; fi
 [ "$1" = diff ] && exit "${{FRONTEND_DIFF_EXIT:-0}}"
 exit 0
 """,
@@ -137,6 +138,46 @@ def test_failed_frontend_build_keeps_the_old_frontend(deploy):
     assert result.returncode == 1
     assert "frontend build failed" in result.stderr
     assert not any("up -d --no-deps frontend" in line for line in calls)
+
+
+OLD = "fedcba9876543210fedcba9876543210fedcba98"
+
+
+def test_app_only_push_leaves_api_and_miner_running(deploy):
+    result, calls = deploy(RUNNING_REVISION=OLD, BACKEND_DIFF="")
+    assert result.returncode == 0, result.stderr
+    diff = _index(calls, "git diff --name-only")
+    assert f"{OLD} {REVISION} -- . :(exclude)app" in calls[diff]
+    assert not any(" build " in line or " run " in line for line in calls)
+    assert not any("up -d --no-deps api site-miner" in line for line in calls)
+    assert f"Only app/ changed since {OLD}" in result.stdout
+    assert f"API and miner running {OLD}" in result.stdout
+
+
+def test_backend_change_since_the_running_revision_deploys_the_api(deploy):
+    # The stub keeps reporting the old label after the swap, so the final
+    # revision check fails; what matters is that build, migration and swap ran.
+    _, calls = deploy(RUNNING_REVISION=OLD, BACKEND_DIFF="backend/api.py")
+    assert _index(calls, " build ") < _index(calls, " run --rm ") < _index(calls, "up -d --no-deps api site-miner")
+
+
+def test_force_backend_deploys_the_api_for_an_app_only_push(deploy):
+    _, calls = deploy(RUNNING_REVISION=OLD, BACKEND_DIFF="", FORCE_BACKEND="1")
+    assert any("up -d --no-deps api site-miner" in line for line in calls)
+
+
+def test_build_cache_is_pruned_after_a_successful_deploy(deploy):
+    result, calls = deploy()
+    assert result.returncode == 0, result.stderr
+    prune = _index(calls, "docker builder prune")
+    assert calls[prune] == "docker builder prune -a -f --keep-storage 2g"
+    assert prune == len(calls) - 1
+    assert "image prune" not in " ".join(calls)
+
+
+def test_no_prune_when_the_migration_fails(deploy):
+    _, calls = deploy(MIGRATE_EXIT="1")
+    assert not any("builder prune" in line for line in calls)
 
 
 def test_script_is_shellcheck_clean():
