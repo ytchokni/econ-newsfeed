@@ -112,16 +112,24 @@ services:
       dockerfile: Dockerfile
       args:
         API_INTERNAL_URL: http://api:8000
+        # Read while prerendering static pages (see app/Dockerfile). A change
+        # to one of these in .env needs a rebuild: RESTART_FRONTEND=1 ./scripts/deploy.sh
+        CONTACT_EMAIL: ${CONTACT_EMAIL:-}
+        SITE_URL: ${SITE_URL:-https://www.econnewsfeed.org}
+        GOOGLE_SITE_VERIFICATION: ${GOOGLE_SITE_VERIFICATION:-}
+        BING_SITE_VERIFICATION: ${BING_SITE_VERIFICATION:-}
     restart: always
-    # Standalone server: ~100-150 MB plus the 64 MB ISR/fetch LRU
+    # Standalone server: ~70 MB idle plus the 64 MB ISR/fetch LRU
     # (cacheMaxMemorySize in next.config.mjs). The heap cap keeps Node's GC
-    # inside the container limit instead of the kernel's OOM killer.
+    # inside the container limit instead of the kernel's OOM killer: measured
+    # for #349, 1,600 distinct pages at concurrency 6 peaked at 392 MB RSS with
+    # 256 MB of heap and 479 MB uncapped.
     mem_limit: 512m
     cpus: 1.0
     logging: *logging
     environment:
       REQUIRE_PRODUCTION_ENV: "1"
-      NODE_OPTIONS: --max-old-space-size=320
+      NODE_OPTIONS: --max-old-space-size=256
       API_INTERNAL_URL: http://api:8000
       # Canonical origin (sitemap, canonicals, the apex redirect in next.config).
       SITE_URL: ${SITE_URL:-https://www.econnewsfeed.org}
