@@ -827,12 +827,27 @@ class TestEscapeLoopRetry:
         pub = self._restore("Wage Dynamics. Ç. Yilmaz and C. Smith.", "Wage Dynamics", [["C.", "Smith"]])
         assert pub["authors"] == [["C.", "Smith"]]
 
-    def test_ambiguous_restore_fails_the_part(self):
-        text = " ".join(["Wage Dynamics. Thomas Müller and Anna Muller, 2024. Trade Shocks. Thomas Müller, 2023."] * 30)
+    ENTRY = "Wage Dynamics. Thomas Müller and Anna Muller, 2024. Trade Shocks. Thomas Müller, 2023."
+
+    def test_ambiguous_restore_reads_the_original_text_in_halves(self):
+        """A page that really lists Müller and Muller can still finish: its
+        halves are extracted in the page's own spelling, never folded."""
+        text = " ".join([self.ENTRY] * 30)
         assert len(text) <= 8000
-        result, sent = self._run([_TIMED_OUT, _author_result("Trade Shocks", [["Thomas", "Muller"]])], text)
+        result, sent = self._run([_TIMED_OUT, _author_result("Trade Shocks", [["Thomas", "Muller"]]),
+                                  _author_result("Trade Shocks", [["Thomas", "Müller"]]),
+                                  _author_result("Wage Dynamics", [["Thomas", "Müller"], ["Anna", "Muller"]])], text)
+        assert len(sent) == 4
+        assert "Müller" in sent[2] and "Müller" in sent[3]
+        assert len(sent[2]) < len(text) * 0.6
+        assert {p["title"]: p["authors"] for p in result.pubs} == {
+            "Trade Shocks": [["Thomas", "Müller"]],
+            "Wage Dynamics": [["Thomas", "Müller"], ["Anna", "Muller"]]}
+
+    def test_ambiguous_restore_of_unsplittable_text_fails_the_part(self):
+        result, sent = self._run([_TIMED_OUT, _author_result("Trade Shocks", [["Thomas", "Muller"]])], self.ENTRY)
         assert len(sent) == 2
-        assert result.pubs is None and not result.truncated
+        assert result.pubs is None
 
     def test_fold_keeps_scripts_without_ascii_form(self):
         from backend.pipeline.publication import _fold_to_ascii

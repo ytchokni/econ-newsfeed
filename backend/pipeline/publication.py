@@ -1087,18 +1087,20 @@ If no changes were detected, return an empty changes list."""
                 logging.info("Output cut off for %s (%d chars), too short to be a long answer; "
                              "retrying with letters folded to ASCII", url, len(text))
                 retry = Publication._extract_publications_call(ascii_text, url, scrape_log_id, part=part)
-                if retry.pubs is not None:
-                    restored = [_restore_publication_spelling(pub, ascii_text, origin, text)
-                                for pub in retry.pubs]
-                    if any(pub is None for pub in restored):
-                        logging.warning("Could not restore the spelling of every title and author for %s; "
-                                        "page will be retried rather than stored in ASCII", url)
-                        return ExtractionLLMResult(pubs=None)
+                restored = ([_restore_publication_spelling(pub, ascii_text, origin, text)
+                             for pub in retry.pubs] if retry.pubs is not None else None)
+                if restored is not None and all(pub is not None for pub in restored):
                     return ExtractionLLMResult(pubs=restored)
-                if not retry.truncated:
+                if restored is None and not retry.truncated:
                     return retry
-                # Still cut off without escapes: not a loop on letters, so
-                # the halves need not try folding again.
+                if restored is not None:
+                    # A title or author word has two spellings on the page
+                    # (Müller and Muller): never store the ASCII form. The
+                    # halves are read in the page's own spelling instead.
+                    logging.warning("Could not restore the spelling of every title and author for %s; "
+                                    "extracting the original text in halves", url)
+                # Neither halves of a cut-off ASCII retry (not a loop on
+                # letters) nor of an ambiguous one try folding again.
                 folded = True
         if depth >= _MAX_TRUNCATION_SPLITS or len(text) < _MIN_SPLIT_CHARS:
             return result
