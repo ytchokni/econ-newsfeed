@@ -86,7 +86,7 @@ Extraction is owned by the extraction worker (below) — the scrape job only ref
 
 **Enrichment worker:** When `ENRICHMENT_WORKER_ENABLED=true`, a background thread in the API process continuously enriches unenriched papers via OpenAlex. Polls every 5 minutes, processes batches of 50, respects the daily budget. Backs off to 10-minute sleep after 5 consecutive failures. In local dev (worker disabled), run `python -m backend.main enrich` manually after scraping.
 
-**Extraction worker:** When `EXTRACTION_WORKER_ENABLED=true`, a background thread in the API process continuously extracts publications from changed pages (`content_hash ≠ extracted_hash`) using synchronous free-tier Gemma calls. Calls are latency-bound (45–190s each, ~35 output tokens/s); `EXTRACTION_DELAY_SECONDS` (default 2) paces the fast tail under the 30 RPM free-tier cap. Polls every 5 minutes when idle, backs off 10 minutes after 10 consecutive failures (quota exhaustion), and after 3 failed attempts on the same page version skips it for an hour, doubling per further failure up to a week (poison-pill guard; the count, hash and retry time live in `html_content.extraction_*`, so restarts do not reset it). An LLM answer cut off at `max_tokens` (32000 for full and diff calls) or by the 300 s call timeout (at ~35 tokens/s a call writes ~10k tokens, so 60-80 dense entries per 20k-character chunk do not fit) is not retried as is: the text is split in two (twice at most), and a cut-off diff falls back to chunked full extraction. Once one chunk of a page had to be split, its remaining chunks are sent as halves, and a page version that already failed (`html_content.extraction_failures`) is chunked at half size (twice the chunk limit) from the start. A timeout on text of at most 8,000 characters is a degenerate loop, not a long answer (Gemma writing a letter such as the ö of Rößler as `\u00F6` and repeating the escape until the timeout): that text is retried once with Latin letters folded to ASCII, and the page's spelling is restored in the answer (exact substrings first, then word by word, keeping the answer's case); if a title or author word could come from two of the page's spellings (Müller and Muller), the part fails and the page is retried rather than stored in ASCII. All calls for one page share a wall-clock budget (`EXTRACTION_PAGE_BUDGET_SECONDS`, 1800, raised to 240 s per planned chunk call up to twice that; no call starts with under 60 s left, each is capped at what remains); a page that runs out, or fails after a call timeout, goes into its persisted cooldown after that one attempt. Account errors from the provider (HTTP 401/402/403, e.g. depleted AI Studio billing) pause the whole worker for 10 minutes per attempt instead of counting against individual pages. In local dev (worker disabled), run `python -m backend.main extract` manually after fetching.
+**Extraction worker:** When `EXTRACTION_WORKER_ENABLED=true`, a background thread in the API process continuously extracts publications from changed pages (`content_hash ≠ extracted_hash`) using synchronous free-tier Gemma calls. Calls are latency-bound (45–190s each, ~35 output tokens/s); `EXTRACTION_DELAY_SECONDS` (default 2) paces the fast tail under the 30 RPM free-tier cap. Polls every 5 minutes when idle, backs off 10 minutes after 10 consecutive failures (quota exhaustion), and after 3 failed attempts on the same page version skips it for an hour, doubling per further failure up to a week (poison-pill guard; the count, hash and retry time live in `html_content.extraction_*`, so restarts do not reset it). An LLM answer cut off at `max_tokens` (32000 for full and diff calls) or by the 300 s call timeout (at ~35 tokens/s a call writes ~10k tokens, so 60-80 dense entries per 20k-character chunk do not fit) is not retried as is: the text is split in two (twice at most), and a cut-off diff falls back to chunked full extraction. Once one chunk of a page had to be split, its remaining chunks are sent as halves, and a page version that already failed (`html_content.extraction_failures`) is chunked at half size (twice the chunk limit) from the start. A timeout on text of at most 8,000 characters is a degenerate loop, not a long answer (Gemma writing a letter such as the ö of Rößler as `\u00F6` and repeating the escape until the timeout): that text is retried once with Latin letters folded to ASCII, and the page's spelling is restored in the answer (exact substrings first, then word by word, keeping the answer's case); if a title or author word could come from two of the page's spellings (Müller and Muller), the ASCII answer is dropped and the original text is read in halves (the part fails if it is too short to split), so the ASCII form is never stored. All calls for one page share a wall-clock budget (`EXTRACTION_PAGE_BUDGET_SECONDS`, 1800, raised to 240 s per planned chunk call up to twice that; no call starts with under 60 s left, each is capped at what remains); a page that runs out, or fails after a call timeout, goes into its persisted cooldown after that one attempt. Account errors from the provider (HTTP 401/402/403, e.g. depleted AI Studio billing) pause the whole worker for 10 minutes per attempt instead of counting against individual pages. In local dev (worker disabled), run `python -m backend.main extract` manually after fetching.
 
 **Extraction queue order and throughput:** `get_urls_needing_extraction()` orders the queue in Python (`backend/database/extraction_queue.py`): changed pages that have waited 12h first (diffs compare with the previous *fetched* version, so a second change before extraction would hide the first), then never-extracted pages, then fresh changes. Within each tier, researchers with a top-5 paper or a feed event in the last year and publication/research pages get a head start of a few hours' waiting. Long-page re-reads (a previously extracted page over `CONTENT_MAX_CHARS` whose last extraction predates chunking, so it is read whole; #283 re-queued ~760 at once) get no head start and count as having waited a week less (`LONG_REREAD_DELAY_HOURS`), so ordinary changed pages go first, and the worker runs at most `EXTRACTION_LONG_REREAD_SLOTS` (1) of them at once; each loop re-polls the queue every 15 minutes even mid-batch. `html_content.content_changed_at` records when the text last changed (`timestamp` moves on every fetch). `EXTRACTION_CONCURRENCY` (default 2; raise once 429s and pool use look fine) loops run in parallel, never two pages of one researcher at once; they hold `throttle.extraction_gate` while saving, so papers/events are written one page at a time and only model calls overlap. Every LLM call in the process goes through `backend/llm/throttle.py`, which keeps input tokens and requests per minute under `LLM_INPUT_TOKENS_PER_MINUTE` (14000; the gemma-4-31b Tier 1 key allows 16k) and `LLM_REQUESTS_PER_MINUTE` (25); extraction runs in its own lane with 80% of that, and the JEL job and bio backfill share a background lane with 20%, so neither side crowds out the other. The limiter is per process: don't run the `extract` or `classify-jel` CLI while the worker runs, or the two processes together can exceed the key's cap. Page changes that are only spacing or counters (`backend/pipeline/change_filter.py`) are marked extracted without a call.
 
@@ -195,7 +195,7 @@ run; page views never call Crossref. Keep the page's description of the method
 in sync with the matcher.
 
 **Search engines:** the canonical host is `https://www.econnewsfeed.org`
-(`SITE_URL` on Vercel overrides it). `next.config.mjs` 308-redirects pages on
+(`SITE_URL` in the frontend's environment overrides it). `next.config.mjs` 308-redirects pages on
 `econ-newsfeed.vercel.app` and the apex to it (not `/api/*`, so auth callbacks
 and unsubscribe POSTs keep working); preview deployments get `noindex` and a
 `Disallow: /` robots.txt. Per-page titles, descriptions, canonicals and JSON-LD
@@ -262,17 +262,18 @@ are left out, never shown as placeholders). Crawlers send
 
 **API scrape protection** (`backend/api_protection.py`): the Next.js
 `app/src/proxy.ts` (Next 16's name for middleware) adds `X-Internal-Api-Key`
-(`INTERNAL_API_KEY`, same value on Vercel and the API) and the visitor's IP to
+(`INTERNAL_API_KEY`, same value for the frontend and the API) and the visitor's IP to
 proxied `/api/*` calls. The paper and researcher detail pages are ISR
-(`revalidate` 1 h, empty `generateStaticParams`): rendered once and served
-from the frontend's ISR cache, a memory-only LRU (`cacheMaxMemorySize` 64 MB,
-`experimental.isrFlushToDisk: false` in `app/next.config.mjs`; the default
-writes every page to disk with no eviction). Their `fetchBackend` calls
-(`app/src/lib/server-api.ts`) send only the key (tier `internal`: exempt, so
-the frontend needs `INTERNAL_API_KEY` or all renders share one `legacy`
-bucket) and must never read request headers or cookies, which would make every
-hit a server render again (Vercel's Hobby CPU limit paused the site on 13 Dec
-2026). Signed-in state stays in client components; links to detail pages use
+(`revalidate` 1 h, empty `generateStaticParams`), served from the frontend's
+64 MB in-memory cache (cold after a restart). Their `fetchBackend` calls
+(`app/src/lib/server-api.ts`) send only the key (tier `internal`: exempt) and
+must never read request headers or cookies, which would make every hit a server
+render again (Vercel's Hobby CPU limit paused the site on 13 Dec 2026). Instead
+`proxy.ts` limits detail-page requests per visitor IP, hits and misses alike
+(`app/src/lib/page-rate-limit.ts`: 120/minute and 3000/hour, the backend's
+`RATE_LIMIT_SSR`, counted in the one frontend process; 429 with `Retry-After`,
+logged as `page_rate_limited`), because Caddy 2.6 cannot rate-limit. Signed-in
+state stays in client components; links to detail pages use
 `prefetch={false}`, and the detail pages' SWR hooks don't refetch the server's
 data. The API trusts `X-Visitor-IP` only with a valid
 key, otherwise it uses the rightmost `X-Forwarded-For` entry that Caddy writes.
@@ -284,9 +285,10 @@ scraper/HTTP-library User-Agents and empty UAs get 403 on data endpoints.
 the duckdns host. 429s carry `Retry-After` and log `rate_limited ip=... path=...`;
 the monitor's `api_traffic` check counts them. Without `INTERNAL_API_KEY`, and
 for keyless calls while `API_DIRECT_ACCESS=open`, the API fails open to
-per-edge-IP per-minute limits. Roll the key out on Vercel (redeploy) before the
-API, and switch `API_DIRECT_ACCESS` away from `open` only once the frontend
-sends it: otherwise all site traffic shares a few Vercel IPs and gets 429s. New server-side calls from
+per-edge-IP per-minute limits. The frontend container and the API read the key
+from the same server `.env` (recreate both after changing it); switch
+`API_DIRECT_ACCESS` away from `open` only once the frontend sends it: otherwise
+all site traffic arrives from the frontend container's one IP and gets 429s. New server-side calls from
 the frontend to the backend should go through `fetchBackend` or send
 `internalApiHeaders()` from `app/src/lib/internal-api.ts`.
 
@@ -360,20 +362,21 @@ All foreign keys use `ON DELETE CASCADE`. Tables use `utf8mb4` charset.
 
 ## Deployment (Production)
 
-Live MVP: **Vercel** (free frontend) + **Hetzner** (4GB VPS backend).
+Everything runs on one **Hetzner** 4 GB VPS: Caddy on the host, Docker Compose for MySQL, the API, the workers and the Next.js frontend. The frontend left Vercel in December 2026 (the Hobby plan's CPU limit paused the site: uncached SSR of detail pages under crawler and scraper traffic).
 
 | Component | URL / Location |
 |-----------|---------------|
-| Frontend | `https://econ-newsfeed.vercel.app` (Vercel, auto-deploys from `app/` on push) |
+| Frontend | `https://www.econnewsfeed.org` (`frontend` container on Hetzner; the apex redirects to www; deployed by `deploy.sh`) |
+| DNS | `econnewsfeed.org` zone at Vercel DNS (apex and www A records → the Hetzner IP; leave the Resend records `resend._domainkey`, `send`, `rsend`, `_dmarc` and CAA alone) |
 | Backend API | `https://econ-newsfeed.duckdns.org` (Hetzner, manual deploy via SSH) |
 | SSH | `ssh -i ~/.ssh/hetzner root@167.233.132.217` |
 | App directory | `/opt/econ-newsfeed` on the Hetzner instance |
 | Backups | `/backups/` on Hetzner, daily at 3am UTC, newest kept (cron sets `KEEP_BACKUPS=1`; ~3.8GB `.sql.zst`). Restore: `zstd -dc FILE \| mysql ...` (`gunzip -c` for older `.sql.gz`) |
 
 **How it works:**
-- Vercel serves Next.js frontend via SSR, rewrites `/api/*` server-side to the Hetzner backend (env var `API_INTERNAL_URL`)
-- Caddy runs on Hetzner host (not Docker), auto-provisions Let's Encrypt SSL, reverse-proxies to `localhost:8000`
-- Docker Compose on Hetzner runs FastAPI API + MySQL (no frontend container)
+- Caddy runs on the host (not Docker; Debian package, 2.6, no rate-limit module), auto-provisions Let's Encrypt certificates and proxies `econ-newsfeed.duckdns.org` → `localhost:8000` (API) and `www.econnewsfeed.org` → `127.0.0.1:3000` (frontend), redirects the apex to www, compresses (zstd/gzip; Next's own `compress` is off), sets `X-Real-IP` from the connection, and answers 403 to the API's `BLOCKED_USER_AGENTS` and empty User-Agents. Apply a changed `Caddyfile` by hand (its header has the command)
+- The `frontend` service (profile `frontend`, `app/Dockerfile`, Next.js `output: 'standalone'`, 512 MB / 1 CPU, heap capped at 320 MB) renders pages and rewrites `/api/*` to `http://api:8000` on the Compose network (fixed at build time). ISR pages and `fetch` data live only in a 64 MB in-memory LRU (`cacheMaxMemorySize`, `experimental.isrFlushToDisk: false`), so the cache cannot fill the disk; a restart starts cold. With `REQUIRE_PRODUCTION_ENV=1` the entrypoint refuses to start without `NEXTAUTH_URL`, `NEXTAUTH_SECRET`, `INTERNAL_API_KEY` and `API_INTERNAL_URL`, and logs which optional ones are empty (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, `ADMIN_PASSWORD`, `SCRAPE_API_KEY`, `CONTACT_EMAIL`). `INTERNAL_API_KEY` must be set (same value for api and frontend, both read `.env`): without it every visitor reaches the API from the frontend container's one IP and shares its rate limits. `deploy.sh` rebuilds and restarts it only when `app/` or the compose files changed since its image's revision (`RESTART_FRONTEND=1` forces it), after the API is ready; a failed build leaves the old container serving. `deploy.sh` never creates it: the first start is `docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile frontend build --build-arg APP_REVISION=$(git rev-parse HEAD) frontend && docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile frontend up -d --no-deps frontend`, with `frontend` in `COMPOSE_PROFILES`. `next build` needs ~1–1.5 GB, so prune the build cache (`docker builder prune`, never `docker image prune -a`: another project's image lives on this host) when the disk is tight
+- Docker Compose on Hetzner also runs FastAPI API + MySQL
 - Scheduler runs inside the API process; MySQL advisory lock prevents duplicate scrapes across workers
 - The fetch pass runs in the separate `scraper` service (profile `scraper`, `SCRAPE_IN_API=false` on the API); `deploy.sh` leaves it running unless files in its `SCRAPER_PATHS` changed since its image's revision (then it rebuilds it and the restarted pass resumes; `RESTART_SCRAPER=1 ./scripts/deploy.sh` forces it). Stop it with `docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile scraper stop scraper` (graceful; the pass resumes on start). `deploy.sh` never creates the service: the first start is manual (`docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile scraper up -d --build scraper`, with `scraper` in `COMPOSE_PROFILES`), and only after that is `SCRAPE_IN_API=false` set and the api recreated. An image built that way has no revision label, so the next deploy restarts the scraper once to label it
 
@@ -385,7 +388,7 @@ cd /opt/econ-newsfeed && ./scripts/deploy.sh
 git pull origin main && docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
-**Env vars:** Production `.env` lives on the server at `/opt/econ-newsfeed/.env`. Key differences from dev: `DB_HOST=db`, `FRONTEND_URL=https://econ-newsfeed.vercel.app`, `WEB_CONCURRENCY=3`, `EXTRACTION_WORKER_ENABLED=true` (required in prod — the scrape job is fetch-only, so without the worker extraction stops), `COMPOSE_PROFILES=mining,scraper` with `SCRAPE_IN_API=false`.
+**Env vars:** Production `.env` lives on the server at `/opt/econ-newsfeed/.env`. Key differences from dev: `DB_HOST=db`, `FRONTEND_URL=https://www.econnewsfeed.org`, `WEB_CONCURRENCY=3`, `EXTRACTION_WORKER_ENABLED=true` (required in prod — the scrape job is fetch-only, so without the worker extraction stops), `COMPOSE_PROFILES=mining,scraper,frontend` with `SCRAPE_IN_API=false`. The frontend reads `NEXTAUTH_SECRET`, `INTERNAL_API_KEY`, `ADMIN_PASSWORD`, `SCRAPE_API_KEY` from the same `.env` as the API, plus its own `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `CONTACT_EMAIL` (optional: `NEXTAUTH_URL`/`SITE_URL`, default `https://www.econnewsfeed.org`; `GOOGLE_SITE_VERIFICATION`, `BING_SITE_VERIFICATION`).
 
 ## Configuration
 
@@ -472,7 +475,7 @@ when it starts again. Mining adds URLs for the normal crawl/extraction pipeline.
 
 Required env vars: `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `GOOGLE_API_KEY`, `SCRAPE_API_KEY`. LLM model selection via `LLM_MODEL` (default: `gemini-2.5-flash`). See `.env.example` for all options with defaults.
 
-`ADMIN_PASSWORD` enables the `/admin` dashboard (must also be set in `app/.env.local` for local dev and as a Vercel env var for production). Auth uses HMAC-signed cookies with 7-day expiry.
+`ADMIN_PASSWORD` enables the `/admin` dashboard (must also be set in `app/.env.local` for local dev and in the server `.env`, which the frontend container reads, for production). Auth uses HMAC-signed cookies with 7-day expiry.
 
 **User login** has two NextAuth providers: Google, and passwordless email codes
 (`backend/email_login.py`, `/api/email-login/request-code` and `verify-code`;
@@ -488,7 +491,7 @@ than a day. All checks and writes for one address run under a MySQL named lock
 (`address_lock`); writes touch rows by primary key, so parallel requests neither
 send extra codes nor deadlock. Concurrency tests against a real MySQL run in CI
 via `TEST_MYSQL_*` (`tests/test_email_login_mysql.py`). Per-IP limits use `api_protection`'s client key (strict per
-visitor; coarse in the keyless fail-open tier, where visitors share Vercel IPs);
+visitor; coarse in the keyless fail-open tier, where visitors share the frontend's IP);
 the credentials provider forwards the visitor with `internalApiHeaders`. Email
 login is offered only with a Resend key and an explicit `LOGIN_FROM_EMAIL` or
 `DIGEST_FROM_EMAIL` (the compose placeholder sender does not count). Email sessions carry `sub = "user:<id>"`; Google
@@ -514,6 +517,6 @@ console (ignored unless `FRONTEND_URL` is localhost).
 - **docker-compose env vars are whitelisted too**: The `environment:` blocks in `docker-compose.yml` / `docker-compose.prod.yml` enumerate which `.env` vars reach the api container. A new env var read by the backend must be added there, or it will silently be unset in production (the `.env` file alone is not enough).
 - **Two DB pools per process** (`backend/database/connection.py`): request handlers use `DB_POOL_SIZE`; background threads (extraction/enrichment workers, APScheduler jobs, in-process scrapes) call `mark_worker_thread()`/`as_worker()` and use `DB_WORKER_POOL_SIZE`, so a stuck worker cannot starve the API (2 Dec 2026 outage). A new background thread in the API process should be started with `as_worker(target)`. Never call the LLM while holding a connection: the client logs `LLM call while holding N DB connection(s)` with the call site, and an exhausted pool logs `DB pool ... exhausted` with every holder's thread and call site. Don't do blocking DB work in `async def` endpoints (it runs on the event loop): use `def`. A query that can match several rows must not leave rows unread on a pooled connection (that lost one connection each on 2 Dec 2026): `fetch_one` uses a buffered cursor, returned connections have unread rows discarded, and such queries say which row they want (`ORDER BY ... LIMIT 1`, or an aggregate like the exact-name researcher lookup).
 - **DB container has 512MB memory limit**: Large MySQL imports (e.g., restoring a full dump) will OOM. Temporarily increase with `docker update --memory 1500m econ-newsfeed-db-1`, import, then restore.
-- **Vercel env var `API_INTERNAL_URL`** is baked in at build time (used by Next.js rewrites). Changing it requires a Vercel redeploy, not just a restart.
+- **`API_INTERNAL_URL`** is baked in at build time for the Next.js `/api` rewrite (a build arg in `docker-compose.prod.yml`). Changing it needs a frontend rebuild, not just a restart.
 - **Rate limits are per gunicorn worker**: slowapi counts in process memory, so the effective ceiling is the configured limit times `WEB_CONCURRENCY`, and counters reset on restart.
 - **DuckDNS** points `econ-newsfeed.duckdns.org` to the Hetzner IP. Update via: `curl "https://www.duckdns.org/update?domains=econ-newsfeed&token=<DUCKDNS_TOKEN>&ip=<NEW_IP>"`

@@ -530,3 +530,41 @@ class TestOptionalContainer:
         monkeypatch.setattr(monitor, "run", lambda cmd, **kw: Result(0, "false\n"))
         [result] = monitor.optional_container_check(monitor.SCRAPER_CONTAINER)
         assert result["name"] == "container_scraper" and result["ok"] is False
+
+
+class TestSelfHostedFrontend:
+    """The frontend left Vercel for the Hetzner host behind Caddy (Dec 2026)."""
+
+    def test_probes_the_canonical_host_and_the_apex(self, monkeypatch):
+        seen = []
+
+        def fake_get(url, attempts=3, pause=10.0):
+            seen.append(url)
+            return 200, json.dumps({"items": [{"event_date": "2026-12-13T00:00:00Z"}]}).encode()
+
+        tls_hosts = []
+        monkeypatch.setattr(monitor, "http_get", fake_get)
+        monkeypatch.setattr(monitor, "tls_check",
+                            lambda url=None, name="tls_certificate", **kw:
+                            tls_hosts.append((url, name)) or {"name": name, "ok": True})
+        names = [r["name"] for r in monitor.external_checks()]
+        assert monitor.FRONTEND_URL == "https://www.econnewsfeed.org"
+        assert "vercel" not in " ".join(seen)
+        assert "https://econnewsfeed.org/" in seen and "frontend_apex" in names
+        assert (monitor.FRONTEND_URL, "tls_certificate_frontend") in tls_hosts
+
+    def test_tls_check_reports_under_its_own_name(self, monkeypatch):
+        def refuse(*args, **kwargs):
+            raise OSError("refused")
+        monkeypatch.setattr(monitor.socket, "create_connection", refuse)
+        result = monitor.tls_check(url="https://www.econnewsfeed.org", name="tls_certificate_frontend")
+        assert result["name"] == "tls_certificate_frontend" and not result["ok"]
+        assert "www.econnewsfeed.org" in result["detail"]
+
+    def test_frontend_container_is_checked_once_created(self, monkeypatch):
+        class Result:
+            def __init__(self, code, out=""):
+                self.returncode, self.stdout = code, out
+        monkeypatch.setattr(monitor, "run", lambda cmd, **kw: Result(0, "true\n"))
+        [result] = monitor.optional_container_check(monitor.FRONTEND_CONTAINER)
+        assert result["name"] == "container_frontend"

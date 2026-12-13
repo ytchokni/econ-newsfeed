@@ -5,7 +5,7 @@ Standard library only: the daily Monitor workflow streams this file to the
 server's system Python over SSH, so it cannot import the backend package.
 
 Modes:
-  --external     probe the public API, the frontend and the TLS certificate
+  --external     probe the public API, the frontend and the TLS certificates
                  from wherever the script runs (the GitHub runner)
   --host         inspect containers, disk, backups and pipeline liveness on
                  the production server
@@ -33,12 +33,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 API_URL = os.environ.get("MONITOR_API_URL", "https://econ-newsfeed.duckdns.org")
-FRONTEND_URL = os.environ.get("MONITOR_FRONTEND_URL", "https://econ-newsfeed.vercel.app")
+# The Next.js frontend runs on the same Hetzner host behind Caddy (it left
+# Vercel in Dec 2026); the apex redirects to www.
+FRONTEND_URL = os.environ.get("MONITOR_FRONTEND_URL", "https://www.econnewsfeed.org")
+APEX_URL = os.environ.get("MONITOR_APEX_URL", "https://econnewsfeed.org")
 LOCAL_API_URL = "http://localhost:8000"
 API_CONTAINER = "econ-newsfeed-api-1"
 DB_CONTAINER = "econ-newsfeed-db-1"
 # Optional `scraper` Compose service; checked only once it has been created.
 SCRAPER_CONTAINER = "econ-newsfeed-scraper-1"
+# Optional `frontend` Compose service (profile "frontend"); same rule.
+FRONTEND_CONTAINER = "econ-newsfeed-frontend-1"
 BACKUP_DIR = Path("/backups")
 ALERT_LABEL = "monitor-alert"
 
@@ -205,8 +210,10 @@ def proxy_check() -> dict:
                  + ("" if has_items or status != 200 else " without publications"))
 
 
-def tls_check(now: float | None = None) -> dict:
-    host = API_URL.split("://", 1)[-1].split("/", 1)[0]
+def tls_check(now: float | None = None, url: str | None = None,
+              name: str = "tls_certificate") -> dict:
+    """Days left on the certificate Caddy serves for url's host (default: the API)."""
+    host = (url or API_URL).split("://", 1)[-1].split("/", 1)[0]
     try:
         context = ssl.create_default_context()
         with socket.create_connection((host, 443), timeout=20) as raw, \
@@ -214,8 +221,8 @@ def tls_check(now: float | None = None) -> dict:
             not_after = tls.getpeercert()["notAfter"]
         days = (ssl.cert_time_to_seconds(not_after) - (now or time.time())) / 86400
     except (OSError, KeyError, ValueError) as e:
-        return check("tls_certificate", False, f"could not read the certificate for {host}: {e}")
-    return check("tls_certificate", days >= TLS_MIN_DAYS, f"{host} certificate expires in {days:.0f} days")
+        return check(name, False, f"could not read the certificate for {host}: {e}")
+    return check(name, days >= TLS_MIN_DAYS, f"{host} certificate expires in {days:.0f} days")
 
 
 def evaluate_default_view(newest: str | None, now: datetime | None = None) -> dict:
@@ -252,9 +259,12 @@ def external_checks() -> list[dict]:
     return [
         http_check("public_api", f"{API_URL}/api/ready"),
         http_check("frontend", f"{FRONTEND_URL}/"),
+        # urllib follows the apex's redirect, so 200 means it lands on www.
+        http_check("frontend_apex", f"{APEX_URL}/"),
         proxy_check(),
         default_view_check(),
         tls_check(),
+        tls_check(url=FRONTEND_URL, name="tls_certificate_frontend"),
     ]
 
 
@@ -522,6 +532,7 @@ def host_checks() -> list[dict]:
         container_check(API_CONTAINER),
         container_check(DB_CONTAINER),
         *optional_container_check(SCRAPER_CONTAINER),
+        *optional_container_check(FRONTEND_CONTAINER),
         http_check("api_ready", f"{LOCAL_API_URL}/api/ready"),
         disk_check(),
         backup_check(),

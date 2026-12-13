@@ -6,8 +6,10 @@ set -euo pipefail
 #
 # Pulls latest code from main, rebuilds the images, runs the database
 # migrations in a one-off container (aborting with the old containers still
-# serving if they fail), then restarts the containers.
-# Caddy is managed separately (systemd) and does not need restarting.
+# serving if they fail), then restarts the containers. The scraper and the
+# Next.js frontend are rebuilt only when their code changed.
+# Caddy is managed separately (systemd): reload it by hand after changing the
+# Caddyfile (see its header).
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
@@ -79,23 +81,66 @@ if [ -n "$scraper" ]; then
 fi
 
 echo "==> Waiting for API to be ready..."
+api_ready=0
 for _ in $(seq 1 150); do
     if curl -sf http://localhost:8000/api/ready > /dev/null 2>&1; then
-        for service in api site-miner; do
-            container=$("${compose[@]}" ps -q "$service")
-            running=$(docker inspect --format '{{.State.Running}}' "$container")
-            deployed_revision=$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$container")
-            if [ "$running" != true ] || [ "$deployed_revision" != "$revision" ]; then
-                echo "ERROR: $service is not running the requested revision" >&2
-                exit 1
-            fi
-        done
-        echo "==> API ready; API and miner running $revision"
-        exit 0
+        api_ready=1
+        break
     fi
     sleep 2
 done
+if [ "$api_ready" != 1 ]; then
+    echo "ERROR: API did not become healthy within 300 seconds" >&2
+    docker compose -f docker-compose.yml -f docker-compose.prod.yml logs api --tail 20
+    exit 1
+fi
+for service in api site-miner; do
+    container=$("${compose[@]}" ps -q "$service")
+    running=$(docker inspect --format '{{.State.Running}}' "$container")
+    deployed_revision=$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$container")
+    if [ "$running" != true ] || [ "$deployed_revision" != "$revision" ]; then
+        echo "ERROR: $service is not running the requested revision" >&2
+        exit 1
+    fi
+done
+echo "==> API ready; API and miner running $revision"
 
-echo "ERROR: API did not become healthy within 300 seconds" >&2
-docker compose -f docker-compose.yml -f docker-compose.prod.yml logs api --tail 20
-exit 1
+# The Next.js frontend (profile "frontend", www.econnewsfeed.org behind Caddy)
+# is rebuilt only when FRONTEND_PATHS changed since its image's revision
+# (RESTART_FRONTEND=1 forces it), after the API is up: `next build` needs
+# ~1-1.5 GB, so it does not run next to the api image build, and a failed
+# frontend build leaves the old frontend serving. Like the scraper, it is
+# never created here: the first start is manual (CLAUDE.md, Deployment).
+FRONTEND_PATHS=(app docker-compose.yml docker-compose.prod.yml)
+frontend_compose=(docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile frontend)
+frontend=$("${frontend_compose[@]}" ps -q frontend 2>/dev/null || true)
+if [ -n "$frontend" ]; then
+    frontend_revision=$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$frontend" 2>/dev/null || true)
+    if [ "${RESTART_FRONTEND:-0}" = 1 ] \
+        || ! git cat-file -e "${frontend_revision:-unknown}^{commit}" 2>/dev/null \
+        || ! git diff --quiet "$frontend_revision" "$revision" -- "${FRONTEND_PATHS[@]}"; then
+        echo "==> Frontend changed since ${frontend_revision:-unknown}; rebuilding it..."
+        if ! "${frontend_compose[@]}" build --build-arg "APP_REVISION=$revision" frontend; then
+            echo "ERROR: frontend build failed; the previous frontend is still serving" >&2
+            exit 1
+        fi
+        "${frontend_compose[@]}" up -d --no-deps frontend
+        frontend_ok=0
+        for _ in $(seq 1 60); do
+            if curl -sf -A econ-newsfeed-deploy http://127.0.0.1:3000/robots.txt > /dev/null 2>&1; then
+                frontend_ok=1
+                break
+            fi
+            sleep 2
+        done
+        if [ "$frontend_ok" != 1 ]; then
+            echo "ERROR: frontend did not answer on 127.0.0.1:3000 within 120 seconds" >&2
+            "${frontend_compose[@]}" logs frontend --tail 20
+            exit 1
+        fi
+        echo "==> Frontend running $revision"
+    else
+        echo "==> Frontend unchanged since $frontend_revision; left running"
+    fi
+fi
+exit 0
