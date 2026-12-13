@@ -1,7 +1,8 @@
 # Production override — use with: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 #
 # What this changes from the base docker-compose.yml:
-# - Removes the frontend service (Vercel handles it)
+# - Makes the frontend opt-in (profile "frontend") and configures it for
+#   www.econnewsfeed.org behind Caddy
 # - Sets restart: always (survive reboots)
 # - Passes FRONTEND_URL and OPENALEX env vars through
 # - Sets WEB_CONCURRENCY=1 (single async worker handles the traffic; saves ~150MB)
@@ -100,6 +101,42 @@ services:
     environment:
       SCRAPE_INTERVAL_HOURS: ${SCRAPE_INTERVAL_HOURS:-48}
 
+  # Next.js frontend for www.econnewsfeed.org (Caddy on the host proxies to
+  # 127.0.0.1:3000). Opt-in like the scraper: add `frontend` to
+  # COMPOSE_PROFILES once the variables below are in .env; deploy.sh never
+  # creates it, and rebuilds it only when app/ changed since its image.
   frontend:
-    profiles:
-      - disabled
+    profiles: [frontend]
+    build:
+      context: ./app
+      dockerfile: Dockerfile
+      args:
+        API_INTERNAL_URL: http://api:8000
+    restart: always
+    # Standalone server: ~100-150 MB plus the 64 MB ISR/fetch LRU
+    # (cacheMaxMemorySize in next.config.mjs). The heap cap keeps Node's GC
+    # inside the container limit instead of the kernel's OOM killer.
+    mem_limit: 512m
+    cpus: 1.0
+    logging: *logging
+    environment:
+      REQUIRE_PRODUCTION_ENV: "1"
+      NODE_OPTIONS: --max-old-space-size=320
+      API_INTERNAL_URL: http://api:8000
+      # Canonical origin (sitemap, canonicals, the apex redirect in next.config).
+      SITE_URL: ${SITE_URL:-https://www.econnewsfeed.org}
+      NEXTAUTH_URL: ${NEXTAUTH_URL:-https://www.econnewsfeed.org}
+      # Same value as the api's: it signs the JWT the backend verifies.
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      # Same value as the api's: lets the API trust the forwarded visitor IP.
+      # Without it every visitor shares the frontend container's IP.
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SCRAPE_API_KEY: ${SCRAPE_API_KEY:-}
+      CONTACT_EMAIL: ${CONTACT_EMAIL:-}
+      GOOGLE_SITE_VERIFICATION: ${GOOGLE_SITE_VERIFICATION:-}
+      BING_SITE_VERIFICATION: ${BING_SITE_VERIFICATION:-}
+    # Port 127.0.0.1:3000 (host loopback only) and depends_on come from the
+    # base docker-compose.yml.

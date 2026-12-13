@@ -21,6 +21,8 @@ echo "docker $*" >> "$CALLS"
 case "$*" in
   *" run "*) exit "${{MIGRATE_EXIT:-0}}" ;;
   *" ps -q scraper"*) exit 0 ;;
+  *" ps -q frontend"*) [ -n "${{FRONTEND:-}}" ] && echo frontend-id; exit 0 ;;
+  *" build "*frontend*) exit "${{FRONTEND_BUILD_EXIT:-0}}" ;;
   "ps -aq --filter name=econ-newsfeed-migrate-") echo old-migrator-1; echo old-migrator-2 ;;
   *" ps -q "*) echo container-id ;;
   "inspect --format {{{{.State.Running}}}}"*) echo true ;;
@@ -31,6 +33,7 @@ exit 0
     "git": f"""#!/usr/bin/env bash
 echo "git $*" >> "$CALLS"
 [ "$1" = rev-parse ] && echo {REVISION}
+[ "$1" = diff ] && exit "${{FRONTEND_DIFF_EXIT:-0}}"
 exit 0
 """,
     "curl": """#!/usr/bin/env bash
@@ -102,6 +105,38 @@ def test_failed_migration_leaves_the_old_containers_serving(deploy):
     assert not any("up -d --no-deps" in line for line in calls)
     # the one-off container is cleaned up
     assert any(f"rm -f econ-newsfeed-migrate-{REVISION[:12]}" in line for line in calls[_index(calls, " run "):])
+
+
+def test_frontend_is_left_alone_when_not_created(deploy):
+    result, calls = deploy()
+    assert result.returncode == 0, result.stderr
+    assert not any("frontend" in line and (" build " in line or " up " in line) for line in calls)
+
+
+def test_unchanged_frontend_keeps_running(deploy):
+    result, calls = deploy(FRONTEND="1")
+    assert result.returncode == 0, result.stderr
+    assert "Frontend unchanged" in result.stdout
+    assert not any(" build " in line and "frontend" in line for line in calls)
+
+
+def test_changed_frontend_is_rebuilt_after_the_api_is_up(deploy):
+    result, calls = deploy(FRONTEND="1", FRONTEND_DIFF_EXIT="1")
+    assert result.returncode == 0, result.stderr
+    api_swap = _index(calls, "up -d --no-deps api site-miner")
+    diff = _index(calls, "git diff --quiet")
+    assert "-- app docker-compose.yml docker-compose.prod.yml" in calls[diff]
+    build = _index(calls, f"--profile frontend build --build-arg APP_REVISION={REVISION} frontend")
+    up = _index(calls, "--profile frontend up -d --no-deps frontend")
+    assert api_swap < build < up
+    assert "Frontend running" in result.stdout
+
+
+def test_failed_frontend_build_keeps_the_old_frontend(deploy):
+    result, calls = deploy(FRONTEND="1", FRONTEND_DIFF_EXIT="1", FRONTEND_BUILD_EXIT="1")
+    assert result.returncode == 1
+    assert "frontend build failed" in result.stderr
+    assert not any("up -d --no-deps frontend" in line for line in calls)
 
 
 def test_script_is_shellcheck_clean():

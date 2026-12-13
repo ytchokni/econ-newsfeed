@@ -1,31 +1,48 @@
-FROM node:24-slim AS builder
+# Production image of the Next.js frontend (output: "standalone").
+# Built on the Hetzner host by docker-compose.prod.yml / scripts/deploy.sh.
 
+FROM node:24-slim AS deps
 WORKDIR /app
-
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm ci --no-audit --no-fund
 
+FROM node:24-slim AS builder
+WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1
+# The /api rewrite destination in next.config.mjs is fixed at build time.
+ARG API_INTERNAL_URL=http://api:8000
+ENV API_INTERNAL_URL=$API_INTERNAL_URL
+# Keeps `next build` inside the 4 GB host's spare memory.
+ENV NODE_OPTIONS=--max-old-space-size=1536
+COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-ENV API_INTERNAL_URL=http://api:8000
 RUN npm run build
 
 FROM node:24-slim
-
+ARG APP_REVISION=unknown
+LABEL org.opencontainers.image.revision=$APP_REVISION
 WORKDIR /app
+
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    PORT=3000 \
+    HOSTNAME=0.0.0.0
 
 RUN groupadd --system appgroup && useradd --system --gid appgroup appuser
 
-COPY --from=builder /app/.next/standalone ./
-COPY --from=builder /app/.next/static ./.next/static
-COPY --from=builder /app/public ./public
-
-RUN chown -R appuser:appgroup /app
+# --chown instead of a later `chown -R`, which would copy every file into a
+# second layer. ISR writes nothing to disk (isrFlushToDisk: false), but the
+# server still needs to own .next for its cache directory.
+COPY --from=builder --chown=appuser:appgroup /app/.next/standalone ./
+COPY --from=builder --chown=appuser:appgroup /app/.next/static ./.next/static
+COPY --from=builder --chown=appuser:appgroup /app/public ./public
+COPY --chown=appuser:appgroup docker-entrypoint.sh ./
 
 USER appuser
-
 EXPOSE 3000
 
-ENV PORT=3000
-ENV HOSTNAME="0.0.0.0"
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+    CMD node -e "fetch('http://127.0.0.1:3000/robots.txt').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
 
+ENTRYPOINT ["sh", "./docker-entrypoint.sh"]
 CMD ["node", "server.js"]
