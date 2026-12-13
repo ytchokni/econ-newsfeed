@@ -12,6 +12,19 @@ ENV NEXT_TELEMETRY_DISABLED=1
 # The /api rewrite destination in next.config.mjs is fixed at build time.
 ARG API_INTERNAL_URL=http://api:8000
 ENV API_INTERNAL_URL=$API_INTERNAL_URL
+# Pages without dynamic data (/contact, /privacy, /impressum, /researchers,
+# the root layout's metadata) are prerendered here, so the variables they read
+# must exist at build time, not only in the container: without CONTACT_EMAIL
+# the built /contact has no email line. Keep in sync with the frontend's
+# build args in docker-compose.prod.yml (tests/test_frontend_build_env.py).
+ARG CONTACT_EMAIL=""
+ARG SITE_URL=""
+ARG GOOGLE_SITE_VERIFICATION=""
+ARG BING_SITE_VERIFICATION=""
+ENV CONTACT_EMAIL=$CONTACT_EMAIL \
+    SITE_URL=$SITE_URL \
+    GOOGLE_SITE_VERIFICATION=$GOOGLE_SITE_VERIFICATION \
+    BING_SITE_VERIFICATION=$BING_SITE_VERIFICATION
 # Keeps `next build` inside the 4 GB host's spare memory.
 ENV NODE_OPTIONS=--max-old-space-size=1536
 COPY --from=deps /app/node_modules ./node_modules
