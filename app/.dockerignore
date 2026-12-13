@@ -1,4 +1,7 @@
 .git
 node_modules
 .env
+.env*.local
 .next
+coverage
+*.log

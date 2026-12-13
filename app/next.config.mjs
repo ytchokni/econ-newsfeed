@@ -27,7 +27,21 @@ const isNonProductionDeployment =
   Boolean(process.env.VERCEL_ENV) && process.env.VERCEL_ENV !== "production";
 
 const nextConfig = {
+  // Self-hosted on the Hetzner box (app/Dockerfile, docker-compose.prod.yml).
   output: "standalone",
+
+  // Caddy compresses (zstd/gzip) in front of the container; Node's gzip would
+  // only spend the small box's CPU twice. Vercel ignores this option.
+  compress: false,
+
+  // ISR pages and fetch() data stay in an in-memory LRU of this size instead
+  // of also being written under .next/: with ~10^5 paper and researcher pages
+  // the on-disk cache would grow without bound on a nearly full disk. A
+  // restart starts with a cold cache, which only costs re-rendering.
+  cacheMaxMemorySize: 64 * 1024 * 1024,
+  experimental: {
+    isrFlushToDisk: false,
+  },
 
   async rewrites() {
     return [
