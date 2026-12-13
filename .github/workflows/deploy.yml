@@ -3,8 +3,9 @@ name: Deploy Backend
 on:
   push:
     branches: [main]
+    # app/ is deployed here too: the Next.js frontend runs on the same host
+    # (deploy.sh rebuilds it only when app/ or the compose files changed).
     paths-ignore:
-      - 'app/**'
       - 'docs/**'
       - '*.md'
   workflow_dispatch:
