@@ -36,6 +36,19 @@ EXTRACTION_PAGE_BUDGET_SECONDS = float(os.environ.get('EXTRACTION_PAGE_BUDGET_SE
 # Don't start a call with less time than this left in the page budget.
 _MIN_CALL_SECONDS = 60.0
 _LLM_CALL_TIMEOUT_SECONDS = 300.0
+# A long page needs one call per chunk, each up to a few minutes (~35 output
+# tokens/s): the budget grows to this much per planned call, up to
+# _PAGE_BUDGET_MAX_FACTOR times the base budget, so a 12-chunk page can finish.
+_PAGE_BUDGET_SECONDS_PER_CALL = 240.0
+_PAGE_BUDGET_MAX_FACTOR = 3
+# Text this short cannot legitimately need more output than a call can write
+# before the 300 s timeout (~10k tokens), so a timeout on it is a degenerate
+# loop, not a long answer: Gemma sometimes writes a name's non-ASCII letter as
+# a \uXXXX escape and then repeats that escape until the timeout ("Rö
+# öö..." for Rößler, 13 Dec 2026). Such a part is retried once with
+# its letters folded to ASCII (_fold_to_ascii), which avoids the loop, and the
+# page's spelling is restored in the answer.
+_LOOP_SUSPECT_MAX_CHARS = 8000
 
 _page = threading.local()
 
@@ -46,17 +59,51 @@ def page_deadline(seconds: float | None = None):
     EXTRACTION_PAGE_BUDGET_SECONDS); page_timed_out() then says whether a call
     timed out or the budget ran out."""
     seconds = EXTRACTION_PAGE_BUDGET_SECONDS if seconds is None else seconds
-    previous = (getattr(_page, "deadline", None), getattr(_page, "timed_out", False))
-    _page.deadline = time.monotonic() + seconds if seconds and seconds > 0 else None
+    previous = (getattr(_page, "deadline", None), getattr(_page, "timed_out", False),
+                getattr(_page, "started", None), getattr(_page, "budget", None),
+                getattr(_page, "failed_before", False))
+    now = time.monotonic()
+    _page.deadline = now + seconds if seconds and seconds > 0 else None
+    _page.started, _page.budget = now, seconds
     _page.timed_out = False
+    _page.failed_before = False
     try:
         yield
     finally:
-        _page.deadline, _page.timed_out = previous
+        (_page.deadline, _page.timed_out, _page.started, _page.budget,
+         _page.failed_before) = previous
 
 
 def page_timed_out() -> bool:
     return getattr(_page, "timed_out", False)
+
+
+def note_earlier_failure(failed_before: bool) -> None:
+    """Mark the page being extracted as one whose current version already
+    failed (html_content.extraction_failures): extraction_chunk_size() then
+    halves its chunks, since nearly all such failures are answers that did
+    not fit one call."""
+    _page.failed_before = failed_before
+
+
+def extraction_chunk_size() -> tuple[int, int | None]:
+    """(chunk budget in characters, max chunks or None for the default) for
+    the page being extracted: half-size chunks, twice as many, after a failure."""
+    if getattr(_page, "failed_before", False):
+        from backend.pipeline.chunking import EXTRACTION_MAX_CHUNKS
+        return CONTENT_MAX_CHARS // 2, EXTRACTION_MAX_CHUNKS * 2
+    return CONTENT_MAX_CHARS, None
+
+
+def _extend_page_budget(calls: int) -> None:
+    """Give a page that needs `calls` calls _PAGE_BUDGET_SECONDS_PER_CALL each,
+    up to _PAGE_BUDGET_MAX_FACTOR times its base budget (never shortened)."""
+    deadline, started, budget = (getattr(_page, "deadline", None), getattr(_page, "started", None),
+                                 getattr(_page, "budget", None))
+    if deadline is None or started is None or not budget:
+        return
+    wanted = min(calls * _PAGE_BUDGET_SECONDS_PER_CALL, budget * _PAGE_BUDGET_MAX_FACTOR)
+    _page.deadline = max(deadline, started + wanted)
 
 
 def _call_timeout(url: str) -> tuple[bool, float | None]:
@@ -82,6 +129,64 @@ def _note_timeout(result) -> None:
         _page.timed_out = True
 
 
+# Letters NFKD does not decompose into ASCII.
+_ASCII_FOLD_EXTRA = {
+    'ß': 'ss', 'ẞ': 'SS', 'ø': 'o', 'Ø': 'O', 'æ': 'ae', 'Æ': 'AE', 'œ': 'oe', 'Œ': 'OE',
+    'đ': 'd', 'Đ': 'D', 'ł': 'l', 'Ł': 'L', 'þ': 'th', 'Þ': 'Th', 'ð': 'd', 'Ð': 'D', 'ı': 'i',
+}
+
+
+def _fold_to_ascii(text: str) -> tuple[str, list[int]]:
+    """Text with Latin letters folded to ASCII (ö→o, ß→ss, Ż→Z), and for each
+    character of the result the index of the character it came from.
+
+    Other characters (Cyrillic, CJK, punctuation) are kept as they are.
+    """
+    import unicodedata
+    out: list[str] = []
+    origin: list[int] = []
+    for index, ch in enumerate(text):
+        if ord(ch) < 128:
+            folded = ch
+        elif ch in _ASCII_FOLD_EXTRA:
+            folded = _ASCII_FOLD_EXTRA[ch]
+        else:
+            base = ''.join(c for c in unicodedata.normalize('NFKD', ch) if not unicodedata.combining(c))
+            folded = base if base and base.isascii() else ch
+        out.append(folded)
+        origin.extend([index] * len(folded))
+    return ''.join(out), origin
+
+
+def _restore_spelling(value: str, folded: str, origin: list[int], original: str) -> str:
+    """The page's own spelling of a string the model copied from folded text.
+
+    Every place the string occurs in the folded text must map back to the same
+    original spelling; otherwise ("C." standing for both "C." and "Ç.") the
+    value is kept as written.
+    """
+    if not value:
+        return value
+    spellings = set()
+    start = folded.find(value)
+    while start != -1 and len(spellings) < 2:
+        end = start + len(value)
+        spellings.add(original[origin[start]:origin[end - 1] + 1])
+        start = folded.find(value, start + 1)
+    return spellings.pop() if len(spellings) == 1 else value
+
+
+def _restore_publication_spelling(pub: dict, folded: str, origin: list[int], original: str) -> dict:
+    restore = lambda v: _restore_spelling(v, folded, origin, original) if isinstance(v, str) else v
+    pub = dict(pub)
+    for field in ('title', 'venue', 'abstract', 'status_evidence', 'authors_evidence'):
+        pub[field] = restore(pub.get(field))
+    if isinstance(pub.get('authors'), list):
+        pub['authors'] = [[restore(part) for part in author] if isinstance(author, list) else author
+                          for author in pub['authors']]
+    return pub
+
+
 @dataclass
 class ExtractionLLMResult:
     """Result of an LLM extraction call.
@@ -98,6 +203,8 @@ class ExtractionLLMResult:
     needs_full_extraction: bool = False
     truncated: bool = False
     provider_error: bool = False
+    # The text was split because an answer was cut off or timed out.
+    split: bool = False
 
 
 VALID_STATUSES = frozenset({
@@ -854,12 +961,19 @@ If no changes were detected, return an empty changes list."""
 
         total = len(chunks)
         logging.info("Extracting %s in %d chunks", url, total)
+        _extend_page_budget(total)
         pubs: list[dict] = []
+        dense = False
         for index, chunk in enumerate(chunks, start=1):
             if index > 1 and EXTRACTION_DELAY_SECONDS > 0:
                 time.sleep(EXTRACTION_DELAY_SECONDS)
             part = (index, total, chunk.section)
-            result = Publication._extract_part(chunk.text, url, scrape_log_id, part)
+            extract = Publication._extract_part
+            if dense and len(chunk.text) >= _MIN_SPLIT_CHARS:
+                # An earlier chunk's answer did not fit one call: this page's
+                # entries are dense, so don't spend a timeout finding out again.
+                extract = Publication._extract_halves
+            result = extract(chunk.text, url, scrape_log_id, part)
             if (result.pubs is None and result.retry_after is not None
                     and result.retry_after <= _CHUNK_RATE_LIMIT_WAIT_SECONDS):
                 # A per-minute token limit hit mid-page: wait once rather than
@@ -867,43 +981,77 @@ If no changes were detected, return an empty changes list."""
                 logging.info("Chunk %d/%d rate limited for %s; retrying in %.0fs",
                              index, total, url, result.retry_after)
                 time.sleep(result.retry_after)
-                result = Publication._extract_part(chunk.text, url, scrape_log_id, part)
+                result = extract(chunk.text, url, scrape_log_id, part)
             if result.pubs is None:
                 logging.warning("Chunk %d/%d failed for %s; page will be retried", index, total, url)
                 return result
+            if result.split and not dense:
+                dense = True
+                _extend_page_budget(index + 2 * (total - index))
             pubs.extend(result.pubs)
         return ExtractionLLMResult(pubs=merge_publications(pubs))
 
     @staticmethod
     def _extract_part(text: str, url: str, scrape_log_id: int | None,
-                      part: tuple[int, int, str | None] | None, depth: int = 0) -> ExtractionLLMResult:
-        """One extraction call; if its output is cut off at max_tokens, split
-        the text in two between sentences and extract both halves.
+                      part: tuple[int, int, str | None] | None, depth: int = 0,
+                      folded: bool = False) -> ExtractionLLMResult:
+        """One extraction call; if its output is cut off at max_tokens or the
+        call times out, split the text in two between sentences and extract
+        both halves.
 
         Retrying the same input would be cut off again (the audit found pages
         retried 50-60 times this way). Each half is verified against its own
         text; the halves' results are merged by title.
+
+        A timeout on short text is a degenerate loop rather than a long
+        answer (see _LOOP_SUSPECT_MAX_CHARS): the text is first retried once
+        with its letters folded to ASCII.
         """
         result = Publication._extract_publications_call(text, url, scrape_log_id, part=part)
-        if not result.truncated or depth >= _MAX_TRUNCATION_SPLITS or len(text) < _MIN_SPLIT_CHARS:
+        if not result.truncated:
             return result
+        if not folded and len(text) <= _LOOP_SUSPECT_MAX_CHARS:
+            ascii_text, origin = _fold_to_ascii(text)
+            if ascii_text != text:
+                logging.info("Output cut off for %s (%d chars), too short to be a long answer; "
+                             "retrying with letters folded to ASCII", url, len(text))
+                retry = Publication._extract_publications_call(ascii_text, url, scrape_log_id, part=part)
+                if retry.pubs is not None:
+                    return ExtractionLLMResult(pubs=[
+                        _restore_publication_spelling(pub, ascii_text, origin, text) for pub in retry.pubs])
+                if not retry.truncated:
+                    return retry
+                # Still cut off without escapes: not a loop on letters, so
+                # the halves need not try folding again.
+                folded = True
+        if depth >= _MAX_TRUNCATION_SPLITS or len(text) < _MIN_SPLIT_CHARS:
+            return result
+        from backend.pipeline.chunking import split_in_two
+        if len(split_in_two(text)) < 2:
+            return result
+        logging.info("Output cut off for %s (%d chars); extracting in 2 smaller parts", url, len(text))
+        return Publication._extract_halves(text, url, scrape_log_id, part, depth, folded)
+
+    @staticmethod
+    def _extract_halves(text: str, url: str, scrape_log_id: int | None,
+                        part: tuple[int, int, str | None] | None, depth: int = 0,
+                        folded: bool = False) -> ExtractionLLMResult:
+        """Extract the two halves of text (split between sentences) and merge them."""
         from backend.pipeline.chunking import split_in_two
         halves = split_in_two(text)
         if len(halves) < 2:
-            return result
-        logging.info("Output cut off for %s (%d chars); extracting in %d smaller parts",
-                     url, len(text), len(halves))
+            return Publication._extract_part(text, url, scrape_log_id, part, depth, folded)
         section = part[2] if part else None
         pubs: list[dict] = []
         for index, half in enumerate(halves, start=1):
             if EXTRACTION_DELAY_SECONDS > 0:
                 time.sleep(EXTRACTION_DELAY_SECONDS)
             sub_part = (index, len(halves), section)
-            sub = Publication._extract_part(half, url, scrape_log_id, sub_part, depth + 1)
+            sub = Publication._extract_part(half, url, scrape_log_id, sub_part, depth + 1, folded)
             if sub.pubs is None:
                 return sub
             pubs.extend(sub.pubs)
-        return ExtractionLLMResult(pubs=merge_publications(pubs))
+        return ExtractionLLMResult(pubs=merge_publications(pubs), split=True)
 
     @staticmethod
     def _extract_publications_call(text_content: str, url: str, scrape_log_id: int | None = None,

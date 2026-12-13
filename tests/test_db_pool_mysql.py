@@ -408,6 +408,8 @@ def test_page_budget_stops_a_long_page_early(pools, monkeypatch):
         return StructuredResponse(parsed=None, usage=None, truncated=True, timed_out=True)
 
     monkeypatch.setattr(publication, "EXTRACTION_PAGE_BUDGET_SECONDS", 900.0)
+    # The page's 4 chunks would earn it 4 x 240 s; keep the base budget here.
+    monkeypatch.setattr(publication, "_PAGE_BUDGET_SECONDS_PER_CALL", 0.0)
     monkeypatch.setattr(publication, "EXTRACTION_DELAY_SECONDS", 0)
     monkeypatch.setattr(publication.time, "monotonic", lambda: clock[0])
     with patch("backend.pipeline.publication.extract_json", side_effect=slow_timeouts):
