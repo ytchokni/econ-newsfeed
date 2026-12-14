@@ -33,7 +33,7 @@ it.each([undefined, false, true])("offers email-code login only when the backend
   expect(screen.getByRole("button", { name: "Continue with Google" })).toBeInTheDocument();
   if (available) {
     expect(screen.getByLabelText("Email address")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Email me a sign-in code" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign up" })).toBeInTheDocument();
   } else {
     expect(screen.queryByLabelText("Email address")).not.toBeInTheDocument();
   }

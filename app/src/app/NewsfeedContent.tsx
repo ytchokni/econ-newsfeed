@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent } from "react";
 import Link from "next/link";
-import { useSearchParams, useRouter, usePathname } from "next/navigation";
+import { useSearchParams, usePathname } from "next/navigation";
 import { usePublications, useJelCodes, useFilterOptions, useResearcherOptions, useFollowing } from "@/lib/api";
 import { useAuth, useLoginModal } from "@/lib/auth";
 import { formatDate, formatDayUTC } from "@/lib/publication-utils";
@@ -74,6 +74,18 @@ function filtersToParams(
     if (val) params.set(key, val);
   }
   return params;
+}
+
+function parsePage(params: URLSearchParams): number {
+  const requested = Number(params.get("page"));
+  return Number.isSafeInteger(requested) && requested > 0 ? requested : 1;
+}
+
+/** The view a URL opens, written the way filtersToParams writes it. */
+function viewQueryFromUrl(params: URLSearchParams): string {
+  return filtersToParams(
+    filtersFromParams(params), parseTab(params.get("tab")), parsePage(params), parseFeedView(params),
+  ).toString();
 }
 
 function toLocalDate(d: Date): string {
@@ -168,16 +180,12 @@ export default function NewsfeedContent() {
   const { isAuthenticated, isLoading: authLoading, accessToken } = useAuth();
   const { openLoginModal } = useLoginModal();
   const searchParams = useSearchParams();
-  const router = useRouter();
   const pathname = usePathname();
 
   const [activeTab, setActiveTab] = useState<TabValue>(() =>
     parseTab(searchParams.get("tab"))
   );
-  const [page, setPage] = useState(() => {
-    const requested = Number(searchParams.get("page"));
-    return Number.isSafeInteger(requested) && requested > 0 ? requested : 1;
-  });
+  const [page, setPage] = useState(() => parsePage(searchParams));
   const [filters, setFilters] = useState<FeedFilters>(() => filtersFromParams(searchParams));
   const [feedView, setFeedView] = useState<FeedView>(() => parseFeedView(searchParams));
   // Signed-out visitors have only For You. While the session loads we can't
@@ -198,6 +206,34 @@ export default function NewsfeedContent() {
   const [datePreset, setDatePreset] = useState<DatePresetKey | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
+  // State is read from the URL on mount and written back to it below. When
+  // the URL changes for another reason (the header logo or Feed tab going to
+  // a bare "/", Back and Forward, a link to another feed view), the feed
+  // follows it. Our own writes (history.replaceState below, which Next syncs
+  // into useSearchParams at once) describe the view the state already shows,
+  // so they change nothing.
+  const urlQuery = searchParams.toString();
+  const [previousUrlQuery, setPreviousUrlQuery] = useState(urlQuery);
+  if (urlQuery !== previousUrlQuery) {
+    setPreviousUrlQuery(urlQuery);
+    const url = new URLSearchParams(urlQuery);
+    if (viewQueryFromUrl(url) !== filtersToParams(filters, activeTab, page, feedView).toString()) {
+      const next = filtersFromParams(url);
+      setActiveTab(parseTab(url.get("tab")));
+      setPage(parsePage(url));
+      setFilters(next);
+      setFeedView(parseFeedView(url));
+      if (next.since !== filters.since || next.until !== filters.until) setDatePreset(null);
+    }
+  }
+
+  // The view the address bar describes, so a view it already shows (the
+  // default view at a bare "/" after a homepage link) keeps its clean URL.
+  const urlView = useRef<string | null>(null);
+  useEffect(() => {
+    urlView.current = viewQueryFromUrl(new URLSearchParams(urlQuery));
+  }, [urlQuery]);
+
   const isInitialMount = useRef(true);
   useEffect(() => {
     if (isInitialMount.current) {
@@ -206,9 +242,13 @@ export default function NewsfeedContent() {
     }
     const params = filtersToParams(filters, activeTab, page, feedView);
     const qs = params.toString();
+    if (qs === urlView.current) return;
+    urlView.current = qs;
     const next = qs ? `${pathname}?${qs}` : pathname;
-    router.replace(next, { scroll: false });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Not router.replace: the feed fetches on the client, so a server round
+    // trip per filter change buys nothing, and a late reply could land after
+    // a newer change and revert it (e.g. text typed into search meanwhile).
+    window.history.replaceState(null, "", next);
   }, [filters, activeTab, page, feedView, pathname]);
 
   const hydrated = useHydrated();

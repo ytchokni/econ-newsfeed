@@ -6,11 +6,13 @@ import { useAuth } from "@/lib/auth";
 import { defaultFeedUrl } from "@/lib/feed-params";
 import type { PaginatedResponse, Publication } from "@/lib/types";
 
+import { setUrl, spyOnUrlWrites } from "../../../__mocks__/feed-url";
+
+// The feed's own URL writes (history.replaceState).
 const mockReplace = jest.fn();
 
 jest.mock("next/navigation", () => ({
-  useRouter: () => ({ push: jest.fn(), back: jest.fn(), replace: mockReplace }),
-  useSearchParams: () => new URLSearchParams(window.location.search),
+  useSearchParams: () => jest.requireActual("../../../__mocks__/feed-url").useSearchParams(),
   usePathname: () => "/",
 }));
 
@@ -93,7 +95,12 @@ const lastUrl = () => new URLSearchParams((mockReplace.mock.calls.at(-1)![0] as 
 beforeEach(() => {
   jest.resetAllMocks();
   global.fetch = jest.fn();
-  window.history.replaceState({}, "", "/");
+  setUrl("/");
+  spyOnUrlWrites(mockReplace);
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 describe("For You / Following tabs", () => {
@@ -112,7 +119,7 @@ describe("For You / Following tabs", () => {
 
   it("ask signed-out visitors on a Following link to sign in, keeping the link", async () => {
     signedOut();
-    window.history.replaceState({}, "", "/?tab=publications&feed=following");
+    setUrl("/?tab=publications&feed=following");
     mockFetch();
     renderFeed();
 
@@ -134,7 +141,7 @@ describe("For You / Following tabs", () => {
 
   it("land on Following once the visitor signs in from the prompt", async () => {
     signedOut();
-    window.history.replaceState({}, "", "/?feed=following");
+    setUrl("/?feed=following");
     mockFetch();
     const { rerender } = renderFeed();
     await screen.findByText("Sign in to see updates from researchers you follow.");
@@ -152,7 +159,7 @@ describe("For You / Following tabs", () => {
 
   it("drop the Following link when the visitor chooses Not now", async () => {
     signedOut();
-    window.history.replaceState({}, "", "/?tab=publications&feed=following");
+    setUrl("/?tab=publications&feed=following");
     mockFetch();
     renderFeed();
     await screen.findByText("Sign in to see updates from researchers you follow.");
@@ -171,7 +178,7 @@ describe("For You / Following tabs", () => {
     (useAuth as jest.Mock).mockReturnValue({
       user: null, isAuthenticated: false, isLoading: true, accessToken: null,
     });
-    window.history.replaceState({}, "", "/?feed=following");
+    setUrl("/?feed=following");
     mockFetch();
     renderFeed();
     await waitFor(() => {
@@ -321,7 +328,7 @@ describe("For You / Following tabs", () => {
 
   it("restore All from the URL after a refresh", async () => {
     signedIn();
-    window.history.replaceState({}, "", "/?tab=all&feed=all&preset=top20");
+    setUrl("/?tab=all&feed=all&preset=top20");
     mockFetch();
     renderFeed();
 
@@ -332,7 +339,7 @@ describe("For You / Following tabs", () => {
 
   it("fall back to For You on an All link for signed-out visitors", async () => {
     signedOut();
-    window.history.replaceState({}, "", "/?tab=publications&feed=all");
+    setUrl("/?tab=publications&feed=all");
     mockFetch();
     renderFeed();
 
@@ -351,7 +358,7 @@ describe("For You / Following tabs", () => {
 
   it("restore Following from the URL after a refresh", async () => {
     signedIn();
-    window.history.replaceState({}, "", "/?tab=all&feed=following");
+    setUrl("/?tab=all&feed=following");
     mockFetch();
     renderFeed();
 
@@ -362,7 +369,7 @@ describe("For You / Following tabs", () => {
 
   it("open old My Feed links (preset=following) on the Following tab", async () => {
     signedIn();
-    window.history.replaceState({}, "", "/?tab=publications&preset=following");
+    setUrl("/?tab=publications&preset=following");
     mockFetch();
     renderFeed();
 
@@ -374,7 +381,7 @@ describe("For You / Following tabs", () => {
     (useAuth as jest.Mock).mockReturnValue({
       user: null, isAuthenticated: false, isLoading: true, accessToken: null,
     });
-    window.history.replaceState({}, "", "/?tab=all&feed=following");
+    setUrl("/?tab=all&feed=following");
     mockFetch();
     renderFeed();
 
@@ -386,7 +393,7 @@ describe("For You / Following tabs", () => {
 
   it("point to the researcher directory when the user follows nobody", async () => {
     signedIn();
-    window.history.replaceState({}, "", "/?tab=all&feed=following");
+    setUrl("/?tab=all&feed=following");
     mockFetch({ followed: [], followingItems: [] });
     renderFeed();
 
@@ -396,7 +403,7 @@ describe("For You / Following tabs", () => {
 
   it("offer all kinds of updates when followed researchers have none in this tab", async () => {
     signedIn();
-    window.history.replaceState({}, "", "/?tab=publications&feed=following");
+    setUrl("/?tab=publications&feed=following");
     mockFetch({ followed: [7], followingItems: [] });
     renderFeed();
 
