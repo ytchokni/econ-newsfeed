@@ -335,8 +335,6 @@ def cmd_apply(args) -> int:
         return 2
     counts = _write([(r["id"], r["before"], r["after"]) for r in rows], args.apply, args.backup)
     print(f"{'Applied' if args.apply else 'Dry run'}: {dict(counts)}")
-    if counts.get("changed"):
-        print("Then re-run scripts/harmonize_institutions.py so the new values map to institutions.")
     return 0
 
 
