@@ -86,29 +86,55 @@ def sync_researcher_institution(researcher_id: int, cursor=None) -> None:
         logger.warning("Could not set institution for researcher %s: %s", researcher_id, exc)
 
 
+def _exact(value: str) -> tuple[str, list]:
+    """Institutions named exactly by a value: display name or match key."""
+    canonical = canonical_institution(value)
+    if canonical:
+        return "(name = %s OR name_key = %s)", [value, canonical[1]]
+    return "name = %s", [value]
+
+
 def institution_filter(values: list[str], alias: str = "r") -> tuple[str, list]:
     """SQL condition matching researchers at any of the given institutions.
 
     A value matches an institution by its display name or by its key, so
     "DIW", "DIW Berlin" and "German Institute for Economic Research" find the
     same researchers, and "York University" does not find "New York
-    University". Rows whose institution is not resolved yet keep the old
-    substring match on the raw affiliation.
+    University". Only a value that names no institution exactly falls back to
+    a substring of the canonical name ("Harvard"). Rows whose institution is
+    not resolved yet keep the old substring match on the raw affiliation.
+
+    The unsplit value of an old, unescaped link (``values.whole``, see
+    split_institution_list) is tried first as one name: "University of
+    California, Berkeley" rather than "University of California" + "Berkeley".
     """
-    values = [v.strip() for v in values if v and v.strip()]
-    if not values:
+    whole = getattr(values, "whole", None)
+    cleaned = [v.strip() for v in values if v and v.strip()]
+    if not cleaned:
         return "TRUE", []
-    keys = [c[1] for c in (canonical_institution(v) for v in values) if c]
-    names_ph = ", ".join(["%s"] * len(values))
-    params: list = list(values)
-    lookup = f"name IN ({names_ph})"
-    if keys:
-        lookup += f" OR name_key IN ({', '.join(['%s'] * len(keys))})"
-        params.extend(keys)
-    likes = " OR ".join([f"{alias}.affiliation LIKE %s"] * len(values))
-    params.extend(f"%{_escape_like(v)}%" for v in values)
-    sql = (
-        f"({alias}.institution_id IN (SELECT id FROM institutions WHERE {lookup}) "
+
+    lookups, params = [], []
+    for value in cleaned:
+        exact, exact_params = _exact(value)
+        lookups.append(
+            f"({exact} OR (NOT EXISTS (SELECT 1 FROM institutions x WHERE {exact.replace('name', 'x.name')}) "
+            f"AND name LIKE %s))"
+        )
+        params.extend([*exact_params, *exact_params, f"%{_escape_like(value)}%"])
+    likes = " OR ".join([f"{alias}.affiliation LIKE %s"] * len(cleaned))
+    like_params = [f"%{_escape_like(v)}%" for v in cleaned]
+    pieces = (
+        f"({alias}.institution_id IN (SELECT id FROM institutions WHERE {' OR '.join(lookups)}) "
         f"OR ({alias}.institution_id IS NULL AND ({likes})))"
     )
-    return sql, params
+    params.extend(like_params)
+    if not whole:
+        return pieces, params
+
+    whole_exact, whole_params = _exact(whole)
+    sql = (
+        f"((EXISTS (SELECT 1 FROM institutions WHERE {whole_exact}) "
+        f"AND {alias}.institution_id IN (SELECT id FROM institutions WHERE {whole_exact})) "
+        f"OR (NOT EXISTS (SELECT 1 FROM institutions WHERE {whole_exact}) AND {pieces}))"
+    )
+    return sql, [*whole_params, *whole_params, *whole_params, *params]

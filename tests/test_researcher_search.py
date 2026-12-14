@@ -235,6 +235,23 @@ def test_institution_filter_uses_the_canonical_institution(db):
     assert ids("Rieger", institution="Nowhere\\, Somewhere,DIW Berlin") == [1]
 
 
+def test_institution_filter_substring_and_old_comma_links(db):
+    db.execute("INSERT INTO institutions VALUES (2, 'Harvard University', 'harvard university')")
+    db.execute("INSERT INTO institutions VALUES (3, 'University of California, Berkeley', "
+               "'university of california berkeley')")
+    db.execute("INSERT INTO institutions VALUES (4, 'University of California', 'university of california')")
+    db.execute("UPDATE researchers SET institution_id = 2 WHERE id = 1")
+    db.execute("UPDATE researchers SET institution_id = 3 WHERE id = 2")
+    db.execute("UPDATE researchers SET institution_id = 4 WHERE id = 4")
+    # No institution is called "Harv": a substring of the canonical name.
+    assert ids("Rieger", institution="Harv") == [1]
+    # An exact name does not also match longer names that contain it.
+    assert ids("Rieger", institution="University of California") == [4]
+    # A link from before escaping: the whole value names one institution.
+    assert ids("Rieger", institution="University of California, Berkeley") == [2]
+    assert ids("Rieger", institution="University of California\\, Berkeley") == [2]
+
+
 def test_pagination_follows_the_ranking(db):
     first, total = researchers.search_researchers(search="Rieger", limit=2, offset=0)
     second, _ = researchers.search_researchers(search="Rieger", limit=2, offset=2)

@@ -72,3 +72,12 @@ def test_apply_requires_backup(capsys):
     with pytest.raises(SystemExit):
         harmonize.main(["--apply"])
     assert "--apply requires --backup" in capsys.readouterr().err
+
+
+def test_apply_refuses_an_existing_backup(tmp_path, capsys):
+    import pytest
+    backup = tmp_path / "institutions.jsonl"
+    backup.write_text('{"kind": "committed"}\n')
+    with pytest.raises(SystemExit):
+        harmonize.main(["--apply", "--backup", str(backup)])
+    assert "already exists" in capsys.readouterr().err

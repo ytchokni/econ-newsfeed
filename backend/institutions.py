@@ -14,12 +14,14 @@ showing one twice:
 * Automatic: case, accents, punctuation and dashes, a leading "The", "&" for
   "and", "at" ("University of Illinois at Urbana-Champaign"), and a trailing
   acronym in brackets ("(NBER)"; "(Chile)" is not an acronym and stays).
-* A department in front of the institution, and a tail of departments, US
-  states and countries after it, are dropped ("Department of Economics,
-  Harvard University, Boston, MA, USA" -> "Harvard University"). A tail with
-  none of those ("Monash University, Melbourne") is kept as it is, and a
-  campus is never dropped from a multi-campus system ("University of
-  California, Berkeley").
+* A department in front of the institution is dropped, and so are trailing
+  departments, US states, postcodes and countries, but only up to the first
+  segment that is none of these: a city may be a campus ("University of
+  California, Berkeley", "Federal Reserve Bank, Dallas, TX" -> "Federal
+  Reserve Bank, Dallas"). A dropped country is kept in brackets
+  ("Ministry of Finance, Germany" -> "Ministry of Finance (Germany)") unless
+  the rest is a curated name. Splitting "Harvard University, USA" from
+  "Harvard University" is the accepted cost.
 * Word order never changes: "University of York" and "York University"
   (Toronto) are different places. Only the curated :data:`CURATED` list joins
   names across word order or languages ("Universität Mannheim" = "University
@@ -207,23 +209,8 @@ CURATED: dict[str, tuple[str, ...]] = {
     "KU Leuven": ("KU Leuven", "Katholieke Universiteit Leuven"),
 }
 
-# Systems whose campuses are different institutions: the segment after the
-# name is kept ("University of California, Berkeley" is not "University of
-# California").
-_MULTI_CAMPUS = (
-    "university of california", "university of massachusetts", "university of texas", "university of north carolina",
-    "university of wisconsin", "university of illinois", "university of maryland", "university of michigan",
-    "university of minnesota", "university of colorado", "university of missouri", "university of nebraska",
-    "university of tennessee", "university of hawaii", "university of alabama", "university of london",
-    "university of south florida", "california state university", "state university of new york",
-    "city university of new york", "purdue university", "indiana university", "pennsylvania state university",
-    "penn state university", "rutgers university", "university of houston", "arizona state university",
-    "universite paris", "universidad nacional", "university of washington",
-)
-
-# Names shared by unrelated places in different countries: a country segment
-# is kept, in brackets, so "Universidad de los Andes, Chile" becomes
-# "Universidad de los Andes (Chile)" and joins that university.
+# Names shared by unrelated places in different countries: their bracketed
+# acronym is part of the key ("(UANDES)" Chile, "(UNIANDES)" Colombia).
 _NEEDS_COUNTRY = ("universidad de los andes", "queens university")
 
 # Leading sub-units dropped when a parent institution follows them.
@@ -269,11 +256,12 @@ _FOLD = str.maketrans({"ß": "ss", "æ": "ae", "Æ": "ae", "ø": "o", "Ø": "o",
 
 
 def _fold(text: str) -> str:
-    """Lower-case ASCII words: accents off, punctuation and "&" to spaces."""
+    """Lower-case words: accents off, punctuation and "&" to spaces."""
     text = unicodedata.normalize("NFKD", text.translate(_FOLD))
     text = "".join(ch for ch in text if not unicodedata.combining(ch)).casefold()
     text = text.replace("&", " and ").replace("'", "").replace("’", "")
-    return " ".join(re.sub(r"[^a-z0-9]+", " ", text).split())
+    # Letters of every script stay ("東北大学", "Высшая школа"), not just a-z.
+    return " ".join(re.sub(r"[\W_]+", " ", text).split())
 
 
 def _is_acronym(text: str) -> bool:
@@ -287,7 +275,12 @@ def institution_key(name: str | None) -> str:
         return ""
     text = name.strip()
     tail = _ACRONYM_TAIL.search(text)
-    if tail and tail.start() > 0 and _is_acronym(tail.group(1)):
+    # "(NBER)" goes; a country ("(UK)", "(Chile)") stays, and so does the
+    # acronym of a name shared across countries ("Universidad de los Andes
+    # (UNIANDES)" in Colombia, "(UANDES)" in Chile).
+    if (tail and tail.start() > 0 and _is_acronym(tail.group(1))
+            and not _is_country(_fold(tail.group(1)))
+            and _fold(text[:tail.start()]) not in _NEEDS_COUNTRY):
         text = text[:tail.start()]
     words = _fold(text).split()
     if words and words[0] == "the":
@@ -338,18 +331,41 @@ def _is_place_tag(folded: str) -> bool:
     # "Boston MA", "Stanford CA 94305", "New York NY"
     if len(words) >= 2 and words[-1] in _US_STATES and len(words[-1]) == 2 and len(words) <= 4:
         return True
-    return bool(re.search(r"\d", folded))
+    # A postcode or street address ("20122 Milano", "Bilbao 48300"), not "N.1 Institute".
+    return bool(re.search(r"\d{4,}", folded))
 
 
 def _is_subunit(folded: str) -> bool:
     return bool(_SUBUNIT.match(folded))
 
 
-def _head(text: str) -> str:
-    """The institution part of "Department of X, Some University, City, Country"."""
+_COUNTRY_DISPLAY = {
+    **dict.fromkeys(("usa", "us", "u s a", "u s", "united states", "united states of america", "america"), "USA"),
+    **dict.fromkeys(("uk", "u k", "united kingdom"), "UK"),
+}
+
+
+def _country_name(segment: str) -> str:
+    folded = _fold(segment)
+    if folded in _COUNTRY_DISPLAY:
+        return _COUNTRY_DISPLAY[folded]
+    return segment.title() if segment.islower() else segment
+
+
+def _head(text: str) -> tuple[str, str | None]:
+    """(institution part, country) of "Department of X, Some University, City, Country".
+
+    From the end, segments are dropped only while each is a recognised
+    sub-unit or place: a country, a US state, a postcode, or a city right
+    after a country (ORCID writes "University, Country, City"). The first
+    unrecognised segment and everything before it stay ("Federal Reserve Bank,
+    Dallas, TX" -> "Federal Reserve Bank, Dallas"), minus sub-units in between.
+    A dropped country is returned so the caller can keep it: "Ministry of
+    Finance, Germany" and "Ministry of Finance, Italy" stay two institutions.
+    """
     segments = _split_segments(text)
     if len(segments) <= 1:
-        return text
+        return text, None
     folded = [_fold(s) for s in segments]
     start = 0
     if _is_subunit(folded[0]):
@@ -358,27 +374,28 @@ def _head(text: str) -> str:
                 start = i
                 break
         else:
-            return text
-    head, tail, tail_folded = segments[start], segments[start + 1:], folded[start + 1:]
-    head_key = folded[start]
-    if any(head_key == m for m in _MULTI_CAMPUS) and tail and not (
-        _is_subunit(tail_folded[0]) or _is_place_tag(tail_folded[0])
-    ):
-        head = f"{head}, {tail[0]}"
-        tail, tail_folded = tail[1:], tail_folded[1:]
-    if not tail:
-        return head
-    # Drop the tail only when it is made of sub-units and places, with at least
-    # one of them recognised as such; a city alone ("Melbourne") could be a
-    # campus, so the string is then kept whole.
-    if not any(_is_subunit(f) or _is_place_tag(f) for f in tail_folded):
-        return text if start == 0 else ", ".join(segments[start:])
-    head_folded = _fold(head)
-    if head_folded in _NEEDS_COUNTRY:
-        country = next((s for s, f in zip(tail, tail_folded) if _is_country(f)), None)
-        if country:
-            return f"{head} ({country})"
-    return head
+            return text, None
+    head = segments[start]
+    tail, tail_folded = segments[start + 1:], folded[start + 1:]
+    country = None
+    while tail:
+        last = tail_folded[-1]
+        if _is_subunit(last) or _is_place_tag(last):
+            if _is_country(last):
+                country = country or tail[-1]
+        elif len(tail) >= 2 and _is_country(tail_folded[-2]):
+            pass  # a city after its country
+        else:
+            break
+        tail, tail_folded = tail[:-1], tail_folded[:-1]
+    kept, seen = [], set()
+    for seg, f in zip(tail, tail_folded):
+        # "University of California, Berkeley, Dept..., Berkeley": one Berkeley.
+        if not _is_subunit(f) and f not in seen:
+            kept.append(seg)
+            seen.add(f)
+    head = ", ".join([head, *kept])
+    return head, (_country_name(country) if country else None)
 
 
 def _curated_index() -> dict[str, str]:
@@ -408,22 +425,34 @@ def canonical_institution(raw: str | None) -> tuple[str, str] | None:
     text = _clean(raw)
     if not text:
         return None
-    for candidate in (text, _head(text)):
+    head, country = _head(text)
+    for candidate in (text, head):
         curated = _CURATED_BY_KEY.get(institution_key(candidate))
         if curated:
             return curated, institution_key(curated)
-    head = _head(text)
+    if country:
+        head = f"{head} ({country})"
     key = institution_key(head)
     if not key:
         return None
     return head[:255], key[:255]
 
 
-def split_institution_list(value: str | None) -> list[str]:
+class InstitutionList(list):
+    """Names from the ``institution`` parameter. ``whole`` is the unsplit value
+    when it has commas but no escapes: a link from before escaping, where
+    "University of California, Berkeley" may be one name."""
+    whole: str | None = None
+
+
+def split_institution_list(value: str | None) -> InstitutionList:
     """Split the ``institution`` query parameter: names joined by commas, a
     comma inside a name written as "\\," (frontend ``joinInstitutions``)."""
+    result = InstitutionList()
     if not value:
-        return []
+        return result
+    if "," in value and "\\" not in value:
+        result.whole = value.strip()
     out, current, i = [], [], 0
     while i < len(value):
         ch = value[i]
@@ -438,4 +467,5 @@ def split_institution_list(value: str | None) -> list[str]:
             current.append(ch)
         i += 1
     out.append("".join(current))
-    return [s.strip() for s in out if s.strip()]
+    result.extend(s.strip() for s in out if s.strip())
+    return result

@@ -8,7 +8,8 @@ re-running after a change to the curated list or the rules.
 
 Dry run by default: prints how many strings become how many institutions, the
 merged clusters (canonical <= variants [researchers]) and the most common
-before -> after changes. --apply needs --backup; --undo restores it.
+before -> after changes. --apply needs --backup, a new file for each run;
+--undo restores that run.
 
     poetry run python scripts/harmonize_institutions.py
     poetry run python scripts/harmonize_institutions.py --examples 300
@@ -144,7 +145,8 @@ def print_plan(plan: dict, examples: int) -> None:
 
 def apply_plan(plan: dict, backup_path: Path) -> None:
     run = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    with backup_path.open("a", encoding="utf-8") as backup, get_connection() as conn:
+    with backup_path.open("x" if not backup_path.exists() else "w", encoding="utf-8") as backup, \
+            get_connection() as conn:
         def record(entry: dict) -> None:
             backup.write(json.dumps({"run": run, **entry}, ensure_ascii=False) + "\n")
             backup.flush()
@@ -234,6 +236,9 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.apply and not args.backup:
         parser.error("--apply requires --backup PATH (restore later with --undo PATH --apply)")
+    if args.apply and Path(args.backup).exists() and Path(args.backup).stat().st_size > 0:
+        # One file per run, so --undo restores exactly that run.
+        parser.error(f"backup file {args.backup} already exists: use a new file for each run")
 
     researchers = fetch_all("SELECT id, affiliation, institution_id FROM researchers")
     institutions = fetch_all("SELECT id, name, name_key FROM institutions")

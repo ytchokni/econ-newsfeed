@@ -2,7 +2,7 @@
 import pytest
 
 from backend.database.institutions import institution_filter, institution_id_for
-from backend.institutions import CURATED, canonical_institution, institution_key
+from backend.institutions import CURATED, canonical_institution, institution_key, split_institution_list
 
 
 def key(raw):
@@ -30,6 +30,8 @@ def name(raw):
     (["ifo Institut - Leibniz-Institut für Wirtschaftsforschung an der Universität München e.V.",
       "Ifo Institute for Economic Research"], "ifo Institute"),
     (["Oxford University", "University of Oxford", "Oxford University, UK, Oxford"], "University of Oxford"),
+    (["University of California, Berkeley, Department of Economics, Berkeley, CA 94720, USA",
+      "University of California, Berkeley"], "University of California, Berkeley"),
     (["IZA", "IZA - Institute of Labor Economics", "Institute of Labor Economics"],
      "IZA Institute of Labor Economics"),
 ])
@@ -53,19 +55,52 @@ def test_variants_share_one_institution(variants, expected):
     ("Queen's University Belfast", "Queen's University"),
     ("New York University", "University of New York"),
     ("Monash University, Melbourne", "University of Melbourne"),
+    # A city or country after a generic name is part of the institution.
+    ("Indian Institute of Management, Ahmedabad, India", "Indian Institute of Management, Bangalore, India"),
+    ("Indian Institute of Technology, Delhi, India", "Indian Institute of Technology, Bombay, India"),
+    ("IIT Delhi", "IIT Bombay"),
+    ("Federal Reserve Bank, Dallas, TX", "Federal Reserve Bank"),
+    ("Federal Reserve Bank, Dallas, TX", "Federal Reserve Bank, Boston, MA"),
+    ("Columbia University, Columbia, SC", "Columbia University, New York, NY"),
+    ("Columbia University, Columbia, SC", "Columbia University"),
+    ("Ministry of Finance, Germany", "Ministry of Finance, Italy"),
+    ("Ministry of Finance, Germany", "Ministry of Finance"),
+    ("University of Economics, Bratislava", "University of Economics, Katowice"),
+    ("Central Bank, Ireland", "Central Bank"),
+    ("Central Bank, Ireland", "Central Bank, UK"),
+    ("Universidad Católica, Chile", "Universidad Católica"),
+    ("Universidad Católica, Chile", "Universidad Católica, Argentina"),
+    ("Universidad de los Andes (UANDES)", "Universidad de los Andes (UNIANDES)"),
+    # Names in other scripts keep their letters in the key.
+    ("京都情報大学院大学, Japan, Kyoto", "芝浦工業大学, Japan, Saitama"),
+    ("Самарский университет, Russia, Samara", "Высшая школа экономики, Russia, Moscow"),
+    ("National University of Singapore, N.1 Institute for Health, Singapore", "National University of Singapore"),
 ])
 def test_distinct_institutions_stay_apart(a, b):
     assert key(a) != key(b)
 
 
 @pytest.mark.parametrize("raw,expected", [
-    ("Department of Economics, Harvard University, Boston, MA, USA", "Harvard University"),
-    ("Harvard University, Boston, MA, USA", "Harvard University"),
+    ("Department of Economics, Harvard University", "Harvard University"),
+    # Only trailing states/countries go; a city stays and the country is kept.
+    ("Harvard University, Boston, MA, USA", "Harvard University, Boston (USA)"),
+    ("Federal Reserve Bank, Dallas, TX", "Federal Reserve Bank, Dallas"),
+    ("Ministry of Finance, Germany", "Ministry of Finance (Germany)"),
+    ("University of Essex, Department of Government, United Kingdom, Colchester", "University of Essex (UK)"),
+    ("Université Cote d'Azur, france, nice", "Université Cote d'Azur (France)"),
+    # ... unless the rest is a curated name.
+    ("Oxford University, UK, Oxford", "University of Oxford"),
+    ("International Monetary Fund (IMF), United Kingdom, Cambridge", "International Monetary Fund (IMF)"),
+    ("Dipartimento di Scienze Statistiche, Università degli Studi di Padova, Italy",
+     "Università degli Studi di Padova (Italy)"),
+    # The city is kept even when the name contains it ("Columbia University, Columbia, SC").
     ("Dipartimento di Scienze Statistiche, Università degli Studi di Padova, Padova, Italy",
-     "Università degli Studi di Padova"),
+     "Università degli Studi di Padova, Padova (Italy)"),
     ("Columbia University, School of Social Work, New York, NY", "Columbia University"),
+    ("Columbia University, Columbia, SC", "Columbia University, Columbia"),
     ("Department of Economics, University of Massachusetts, Amherst, MA", "University of Massachusetts, Amherst"),
-    ("Universidad de los Andes, Chile, Facultad de Ingeniería", "Universidad de los Andes (Chile)"),
+    ("Universidad de los Andes, Facultad de Ingeniería, Chile", "Universidad de los Andes (Chile)"),
+    ("Universidad de los Andes (UANDES)", "Universidad de los Andes (UANDES)"),
     ("The University of Melbourne", "University of Melbourne"),
     # A tail that is not a known place or department is kept: it may be a campus.
     ("Monash University, Melbourne", "Monash University, Melbourne"),
@@ -82,8 +117,9 @@ def test_automatic_key_rules():
     assert institution_key("University of Illinois at Chicago") == institution_key("University of Illinois Chicago")
     assert institution_key("International Food Policy Research Institute (IFPRI)") == \
         institution_key("International Food Policy Research Institute")
-    # A bracketed country is not an acronym.
+    # A bracketed country is not an acronym, even in capitals.
     assert institution_key("Universidad de los Andes (Colombia)") != institution_key("Universidad de los Andes")
+    assert institution_key("Central Bank (UK)") != institution_key("Central Bank")
 
 
 def test_empty_and_blank():
@@ -129,8 +165,23 @@ def test_institution_id_for_creates_missing_row():
 
 def test_institution_filter_matches_name_key_and_unresolved_rows():
     sql, params = institution_filter(["German Institute for Economic Research"])
-    assert "r.institution_id IN (SELECT id FROM institutions WHERE name IN (%s) OR name_key IN (%s))" in sql
+    assert "r.institution_id IN (SELECT id FROM institutions WHERE ((name = %s OR name_key = %s)" in sql
+    assert "NOT EXISTS (SELECT 1 FROM institutions x WHERE (x.name = %s OR x.name_key = %s)) AND name LIKE %s" in sql
     assert "r.institution_id IS NULL AND (r.affiliation LIKE %s)" in sql
-    assert params == ["German Institute for Economic Research", "diw berlin",
+    exact = ["German Institute for Economic Research", "diw berlin"]
+    assert params == [*exact, *exact, "%German Institute for Economic Research%",
                       "%German Institute for Economic Research%"]
+    assert sql.count("%s") == len(params)
     assert institution_filter([" ", ""]) == ("TRUE", [])
+
+
+def test_old_unescaped_link_is_tried_as_one_name_first():
+    values = split_institution_list("University of California, Berkeley")
+    assert list(values) == ["University of California", "Berkeley"]
+    assert values.whole == "University of California, Berkeley"
+    sql, params = institution_filter(values)
+    assert sql.startswith("((EXISTS (SELECT 1 FROM institutions WHERE (name = %s OR name_key = %s))")
+    assert params[:2] == ["University of California, Berkeley", "university of california berkeley"]
+    assert sql.count("%s") == len(params)
+    assert split_institution_list("University of California\\, Berkeley").whole is None
+    assert split_institution_list("DIW Berlin").whole is None
