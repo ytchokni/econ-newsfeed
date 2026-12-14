@@ -2,14 +2,13 @@
 
 import Link from "next/link";
 import { useResearcher } from "@/lib/api";
-import PublicationCard from "@/components/PublicationCard";
 import PublicationCardSkeleton from "@/components/PublicationCardSkeleton";
 import ErrorMessage from "@/components/ErrorMessage";
-import EmptyState from "@/components/EmptyState";
 import AffiliationLine from "@/components/AffiliationLine";
 import type { ResearcherDetail } from "@/lib/types";
 import FollowButton from "@/components/FollowButton";
 import { researcherRemovalMailto } from "@/lib/removal";
+import PublicationTabs, { groupPublications } from "./PublicationTabs";
 
 export default function ResearcherDetailContent({
   id,
@@ -41,15 +40,7 @@ export default function ResearcherDetailContent({
     return <ErrorMessage message={error?.message || "Researcher not found."} />;
   }
 
-  const wipPapers = researcher.publications.filter(
-    (p) => p.status === "work_in_progress"
-  );
-  const workingPapers = researcher.publications.filter(
-    (p) => p.status !== "published" && p.status !== "work_in_progress"
-  );
-  const publications = researcher.publications.filter(
-    (p) => p.status === "published"
-  );
+  const groups = groupPublications(researcher.publications);
   const removalHref =
     researcherRemovalMailto(contactEmail, siteUrl, {
       id,
@@ -131,67 +122,7 @@ export default function ResearcherDetailContent({
         </p>
       </div>
 
-      {/* Early Stage section */}
-      {wipPapers.length > 0 && (
-        <section className="mb-8">
-          <div className="flex items-center gap-3 mb-4">
-            <h2 className="font-serif text-lg font-semibold text-[var(--text-primary)]">
-              Early Stage
-            </h2>
-            <span className="font-sans text-xs font-bold bg-sky-100 text-sky-700 px-2 py-0.5 rounded-full">
-              {wipPapers.length}
-            </span>
-          </div>
-          <div className="space-y-3 animate-stagger">
-            {wipPapers.map((pub) => (
-              <PublicationCard key={pub.id} publication={pub} primaryAuthorId={id} />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Working Papers section (includes R&R, accepted, etc.) */}
-      {workingPapers.length > 0 && (
-        <section className="mb-8">
-          <div className="flex items-center gap-3 mb-4">
-            <h2 className="font-serif text-lg font-semibold text-[var(--text-primary)]">
-              Working Papers
-            </h2>
-            <span className="font-sans text-xs font-bold bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">
-              {workingPapers.length}
-            </span>
-          </div>
-          <div className="space-y-3 animate-stagger">
-            {workingPapers.map((pub) => (
-              <PublicationCard key={pub.id} publication={pub} primaryAuthorId={id} />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Publications section (published only) */}
-      {publications.length > 0 && (
-        <section className="mb-8">
-          <div className="flex items-center gap-3 mb-4">
-            <h2 className="font-serif text-lg font-semibold text-[var(--text-primary)]">
-              Publications
-            </h2>
-            <span className="font-sans text-xs font-bold bg-teal-100 text-teal-700 px-2 py-0.5 rounded-full">
-              {publications.length}
-            </span>
-          </div>
-          <div className="space-y-3 animate-stagger">
-            {publications.map((pub) => (
-              <PublicationCard key={pub.id} publication={pub} primaryAuthorId={id} />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Empty state when no publications at all */}
-      {publications.length === 0 && workingPapers.length === 0 && wipPapers.length === 0 && (
-        <EmptyState message="No publications found for this researcher." />
-      )}
+      <PublicationTabs researcherId={id} groups={groups} />
     </div>
   );
 }
