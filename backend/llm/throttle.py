@@ -193,6 +193,18 @@ limiter = TokenRateLimiter(
     requests_per_minute=_env_number("LLM_REQUESTS_PER_MINUTE", 25),
 )
 
+
+def exceeds_minute_budget(tokens: int, provider_limit: int | None = None) -> bool:
+    """True when one prompt is larger than a whole minute's input budget.
+
+    Such a prompt never fits the key's per-minute quota, so its 429 is this
+    prompt's failure, not a provider limit to wait out. provider_limit is the
+    limit a 429 reported (more exact than our own cap, which sits below it).
+    """
+    limit = provider_limit or limiter.tokens_per_minute
+    return limit > 0 and tokens > limit
+
+
 _local = threading.local()
 
 

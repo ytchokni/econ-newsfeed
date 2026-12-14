@@ -254,3 +254,56 @@ def test_oversized_prompt_goes_out_once_usage_is_low():
     limiter.acquire(2000, lane="background")
     limiter.acquire(12_000, share=0.8, lane="extraction")  # 2000 <= 25% of 10k: no wait
     assert clock.slept == []
+
+
+# A 429 that names the key's per-minute input-token quota (13 Dec 2026, nifi.ru:
+# a 22k-token diff prompt against the 16k limit, refused 36 times in a row).
+_INPUT_QUOTA_MESSAGE = ("You exceeded your current quota. * Quota exceeded for metric: "
+                        "generativelanguage.googleapis.com/generate_content_paid_tier_input_token_count, "
+                        "limit: 16000, model: gemma-4-31b")
+
+
+def _input_quota_error():
+    request = httpx.Request("POST", "https://example.invalid")
+    response = httpx.Response(429, request=request, headers={"retry-after": "12"})
+    return RateLimitError(_INPUT_QUOTA_MESSAGE, response=response, body=None)
+
+
+def test_input_token_limit_is_read_from_the_429():
+    from backend.llm import client as llm_client
+
+    assert llm_client._input_token_limit(_input_quota_error()) == 16000
+    assert llm_client._input_token_limit(_rate_limit_error()) is None
+
+
+def _extract_json_with_error(monkeypatch, error, prompt):
+    from pydantic import BaseModel
+
+    from backend.llm import client as llm_client
+
+    class Out(BaseModel):
+        ok: bool
+
+    limiter, _clock = _limiter(tokens=14_000)
+    monkeypatch.setattr(throttle, "limiter", limiter)
+    fake = MagicMock()
+    fake.chat.completions.create = MagicMock(side_effect=error)
+    llm_client._throttle_completions(fake)
+    monkeypatch.setattr(llm_client, "get_client", lambda: fake)
+    return llm_client.extract_json(prompt, Out), limiter
+
+
+def test_prompt_over_the_minute_quota_is_the_prompts_failure_not_a_pause(monkeypatch):
+    prompt = "Публикации " * 7000  # ~140 KB of Cyrillic: ~42k estimated tokens
+    result, limiter = _extract_json_with_error(monkeypatch, _input_quota_error(), prompt)
+    assert result.parsed is None
+    assert result.oversized is True
+    assert result.retry_after is None
+    assert limiter.usage()["paused_for_seconds"] == 0
+
+
+def test_ordinary_429_still_pauses_and_reports_retry_after(monkeypatch):
+    result, limiter = _extract_json_with_error(monkeypatch, _input_quota_error(), "short prompt")
+    assert result.oversized is False
+    assert result.retry_after == 12
+    assert limiter.usage()["paused_for_seconds"] >= 11

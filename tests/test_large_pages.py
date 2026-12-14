@@ -730,6 +730,30 @@ _TIMED_OUT = SimpleNamespace(parsed=None, usage=None, retry_after=None, truncate
                              provider_error=False, timed_out=True)
 
 
+class TestOversizedPrompt:
+    """A part refused as larger than the per-minute input quota is split like a
+    cut-off answer; one too short to split fails as this page's failure."""
+    _REFUSED = SimpleNamespace(parsed=None, usage=None, retry_after=None, truncated=False,
+                               provider_error=False, oversized=True)
+
+    def _run(self, results, text):
+        with patch("backend.pipeline.publication.extract_json", side_effect=results) as ej, \
+             patch("backend.pipeline.publication.time.sleep"), \
+             patch("backend.pipeline.publication.log_llm_usage"):
+            result = Publication.try_extract_publications(text, "https://x.org")
+        return result, ej.call_count
+
+    def test_refused_part_is_split_in_halves(self):
+        text = "Paper title one, Jane Doe, 2020. " * 200
+        result, calls = self._run([self._REFUSED, _llm_result([]), _llm_result([])], text)
+        assert calls == 3 and result.pubs == []
+
+    def test_refused_short_part_fails_without_retry_after(self):
+        result, calls = self._run([self._REFUSED], "Paper title one, Jane Doe, 2020.")
+        assert calls == 1
+        assert result.pubs is None and result.retry_after is None
+
+
 class TestEscapeLoopRetry:
     """Gemma can write a name's letter as a \\u escape and repeat it until the
     call times out (13 Dec 2026: "R\\u00F6\\u00F6..." for Rößler). Splitting
@@ -783,6 +807,26 @@ class TestEscapeLoopRetry:
         assert len(sent) == 3
         assert all("Rößler" in part for part in sent)
         assert len(sent[1]) < len(text) * 0.6
+
+    def test_cyrillic_text_is_split_not_folded(self):
+        """Folding leaves Cyrillic as it is (kleiner.ru, 14 Dec 2026: five ASCII
+        retries that timed out again): go straight to halves."""
+        from backend.pipeline.publication import _fold_to_ascii
+        text = ("2024 Вопросы экономики № 5 Институциональные изменения и рост "
+                "Клейнер, Г. Б., Рыбачук, М. А. (with Gérard Roland) ") * 30
+        assert len(text) < 8000
+        assert _fold_to_ascii(text)[0] != text  # folding would change it (№, é)
+        _result, sent = self._run([_TIMED_OUT, _llm_result([]), _llm_result([])], text)
+        assert len(sent) == 3
+        assert all("Клейнер" in part for part in sent)
+        assert len(sent[1]) < len(text) * 0.6
+
+    def test_mostly_non_latin(self):
+        from backend.pipeline.publication import _mostly_non_latin
+        assert _mostly_non_latin("Клейнер, Г. Б. and Rößler, D.")
+        assert _mostly_non_latin("経済学の研究 Müller")
+        assert not _mostly_non_latin(self.TEXT)
+        assert not _mostly_non_latin("Plain ASCII only")
 
     def test_ambiguous_spelling_is_left_as_written(self):
         from backend.pipeline.publication import _fold_to_ascii, _restore_spelling
