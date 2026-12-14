@@ -23,7 +23,12 @@ Scope: visible researchers with an affiliation and a ``personal`` URL (the
 page type the RePEc import used); ``--all-tracked`` adds every researcher
 with a URL. A profile counts only when its name matches and either its
 registered homepage is one of the researcher's URLs or the stored
-affiliation is one of its workplaces. Anything else is left alone.
+affiliation is one of its workplaces. A value is replaced only when it is
+itself one of the profile's workplaces but not the main one (the import's
+signature); a stored value the profile does not list came from elsewhere or
+predates a move and is reported as ``kept_other_source`` (``--include-moved``
+replaces those too when the profile is confirmed by homepage). Apply and undo
+set ``institution_id`` with the affiliation (#354).
 """
 from __future__ import annotations
 
@@ -38,6 +43,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backend.database.identity import same_person  # noqa: E402
+from backend.database.institutions import cursor_institution_id  # noqa: E402
 from backend.discovery.mining_policy import norm_name, url_key  # noqa: E402
 from backend.discovery.registry_sources import (  # noqa: E402
     IDEAS_HOST, parse_ideas_author, parse_ideas_index,
@@ -48,6 +54,9 @@ from backend.enrichment.affiliation import (  # noqa: E402
 
 MAX_CANDIDATES = 3
 CHANGE = "change"
+# Page types that are the researcher's own homepage; only these break ties
+# (research/publication subpages and institute profiles say less).
+OWN_PAGE_TYPES = {"personal", "home"}
 
 
 def letter_of(last_name: str) -> str | None:
@@ -89,18 +98,21 @@ def confirmation(person: dict, urls: list[str], author: dict, workplaces) -> str
     return None
 
 
-def decide(person: dict, urls: list[str], profile_url: str, author: dict, workplaces,
-           confirmed_by: str) -> dict:
+def decide(person: dict, own_pages: list[str], profile_url: str, author: dict, workplaces,
+           confirmed_by: str, include_moved: bool = False) -> dict:
     """The state-file row for a researcher with a confirmed IDEAS profile."""
-    homepages = list(urls) + ([author["homepage"]] if author.get("homepage") else [])
+    homepages = list(own_pages) + ([author["homepage"]] if author.get("homepage") else [])
     choice = choose_primary(workplaces, homepages)
     before = person.get("affiliation")
+    on_profile = any(same_institution(before, line) for w in workplaces for line in w.lines)
     if choice.label is None:
         outcome = "no_workplace" if not workplaces else "tie"
     elif same_institution(before, choice.label):
         outcome = "unchanged"
-    else:
+    elif on_profile or (include_moved and confirmed_by == "homepage"):
         outcome = CHANGE
+    else:
+        outcome = "kept_other_source"
     return {
         "id": person["id"], "name": f"{person['first_name']} {person['last_name']}",
         "before": before, "after": choice.label if outcome == CHANGE else before,
@@ -116,8 +128,13 @@ def skipped(person: dict, outcome: str, **extra) -> dict:
             "outcome": outcome, **extra}
 
 
-def resolve(person: dict, urls: list[str], by_last: dict, fetch) -> dict:
-    """Find, confirm and evaluate one researcher's IDEAS profile."""
+def resolve(person: dict, urls: list[str], by_last: dict, fetch, own_pages: list[str] | None = None,
+            include_moved: bool = False) -> dict:
+    """Find, confirm and evaluate one researcher's IDEAS profile.
+
+    ``urls``: every tracked URL (confirms a profile's registered homepage);
+    ``own_pages``: the researcher's homepages (break ties), default ``urls``.
+    """
     candidates = name_candidates(person, by_last)
     if not candidates:
         return skipped(person, "no_profile")
@@ -137,7 +154,8 @@ def resolve(person: dict, urls: list[str], by_last: dict, fetch) -> dict:
     if len(confirmed) != 1:
         return skipped(person, "unconfirmed" if not confirmed else "ambiguous_profile",
                        candidates=len(candidates))
-    return decide(person, urls, *confirmed[0])
+    return decide(person, urls if own_pages is None else own_pages, *confirmed[0],
+                  include_moved=include_moved)
 
 
 # ---------------------------------------------------------------- DB access
@@ -155,15 +173,18 @@ def load_people(all_tracked: bool, ids: list[int] | None) -> list[dict]:
     return fetch_all(sql + " ORDER BY r.id", params)
 
 
-def load_urls(researcher_ids: list[int]) -> dict[int, list[str]]:
+def load_urls(researcher_ids: list[int]) -> tuple[dict[int, list[str]], dict[int, list[str]]]:
+    """All tracked URLs, and the own-homepage ones, per researcher."""
     from backend.database import fetch_all
-    urls = defaultdict(list)
+    urls, own = defaultdict(list), defaultdict(list)
     for start in range(0, len(researcher_ids), 1000):
         chunk = researcher_ids[start:start + 1000]
-        for row in fetch_all("SELECT researcher_id, url FROM researcher_urls WHERE researcher_id IN ("
+        for row in fetch_all("SELECT researcher_id, url, page_type FROM researcher_urls WHERE researcher_id IN ("
                              + ",".join(["%s"] * len(chunk)) + ")", chunk):
             urls[row["researcher_id"]].append(row["url"])
-    return urls
+            if (row["page_type"] or "").lower() in OWN_PAGE_TYPES:
+                own[row["researcher_id"]].append(row["url"])
+    return urls, own
 
 
 # ---------------------------------------------------------------- state files
@@ -189,7 +210,7 @@ def cmd_scan(args) -> int:
     people = [p for p in load_people(args.all_tracked, args.ids) if p["id"] not in done]
     if args.limit:
         people = people[:args.limit]
-    urls = load_urls([p["id"] for p in people])
+    urls, own = load_urls([p["id"] for p in people])
     by_letter = defaultdict(list)
     for person in people:
         by_letter[letter_of(person["last_name"])].append(person)
@@ -213,7 +234,8 @@ def cmd_scan(args) -> int:
                     continue
                 by_last = build_index(parse_ideas_index(page["html"], page["url"]))
                 for person in group:
-                    row = resolve(person, urls.get(person["id"], []), by_last, fetcher.fetch)
+                    row = resolve(person, urls.get(person["id"], []), by_last, fetcher.fetch,
+                                  own_pages=own.get(person["id"], []), include_moved=args.include_moved)
                     if row["outcome"] == "fetch_error":
                         counts["fetch_error"] += 1  # not recorded: retried next run
                         continue
@@ -259,7 +281,9 @@ def _write(pairs: list[tuple[int, str | None, str | None]], apply: bool, backup:
            undo_of: str | None = None) -> Counter:
     """Set affiliation from ``old`` to ``new`` where it still is ``old``.
 
-    Writes the backup line before each UPDATE, inside the same transaction.
+    ``institution_id`` follows the new value in the same UPDATE (#354), for
+    undo too. Writes the backup line before each UPDATE, inside the same
+    transaction.
     """
     counts = Counter()
     if not apply:
@@ -281,16 +305,21 @@ def _write(pairs: list[tuple[int, str | None, str | None]], apply: bool, backup:
         cursor = conn.cursor(dictionary=True, buffered=True)
         try:
             for rid, old, new in pairs:
-                cursor.execute("SELECT affiliation FROM researchers WHERE id = %s FOR UPDATE", (rid,))
+                cursor.execute("SELECT affiliation, institution_id FROM researchers WHERE id = %s FOR UPDATE",
+                               (rid,))
                 row = cursor.fetchone()
                 if row is None or row["affiliation"] != old:
                     conn.rollback()
                     counts["drifted, skipped"] += 1
                     print(f"drifted, skipped: [{rid}] now {row and row['affiliation']!r}, expected {old!r}")
                     continue
-                append_jsonl(fh, {"id": rid, "before": old, "after": new, "undo_of": undo_of,
+                institution_id = cursor_institution_id(cursor, new)
+                append_jsonl(fh, {"id": rid, "before": old, "after": new,
+                                  "institution_id_before": row.get("institution_id"),
+                                  "institution_id_after": institution_id, "undo_of": undo_of,
                                   "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
-                cursor.execute("UPDATE researchers SET affiliation = %s WHERE id = %s", (new, rid))
+                cursor.execute("UPDATE researchers SET affiliation = %s, institution_id = %s WHERE id = %s",
+                               (new, institution_id, rid))
                 conn.commit()
                 counts["changed"] += 1
                 print(f"changed: [{rid}] {old} -> {new}")
@@ -335,12 +364,14 @@ def main(argv=None) -> int:
     scan.add_argument("--ids", type=_ids)
     scan.add_argument("--limit", type=int, default=0)
     scan.add_argument("--all-tracked", action="store_true")
+    scan.add_argument("--include-moved", action="store_true",
+                      help="also replace values the profile does not list (homepage-confirmed only)")
     scan.add_argument("--delay", type=float, default=2.0, help="seconds between IDEAS requests")
     scan.add_argument("--max-requests", type=int, default=20000)
     scan.add_argument("--max-hours", type=float, default=14.0)
     report = sub.add_parser("report", help="counts and the proposed changes")
     report.add_argument("--state", required=True)
-    report.add_argument("--show", nargs="*", default=[CHANGE, "tie"])
+    report.add_argument("--show", nargs="*", default=[CHANGE, "tie", "kept_other_source"])
     report.add_argument("--max-lines", type=int, default=10**6)
     apply = sub.add_parser("apply", help="write the scan's changes (dry run without --apply)")
     apply.add_argument("--state", required=True)

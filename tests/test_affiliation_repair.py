@@ -79,6 +79,11 @@ def test_tie_between_departments_of_one_institution():
     assert choose_primary(places).label == "Universidad Complutense de Madrid"
 
 
+def test_missing_shares_make_a_tie():
+    places = [wp("Example Institute", 5), wp("Example University")]
+    assert choose_primary(places).reason == "tie"
+
+
 def test_records_without_shares_need_the_homepage():
     places = [wp("Example Institute", homepage="http://www.example-institute.de/"),
               wp("Example University", homepage="https://www.example-university.edu/")]
@@ -128,11 +133,37 @@ def test_minority_share_is_replaced_by_the_main_workplace():
     assert [w["share"] for w in row["workplaces"]] == [10, 90]
 
 
-def test_moved_researcher_is_confirmed_by_homepage():
-    # Stored value is not on the profile any more; the registered homepage is the researcher's URL.
-    row = repair.resolve(person("Old College"), ["https://sites.google.com/view/ingridsandberg/home"],
-                         INDEX, fetch_fixture("ideas_author.html"))
-    assert (row["outcome"], row["confirmed_by"], row["after"]) == ("change", "homepage", "Example University")
+def test_value_the_profile_does_not_list_is_kept():
+    # Confirmed by homepage, but the stored value is not one of the profile's
+    # workplaces: it came from elsewhere (or the person moved), not from the
+    # import's first-workplace bug, so it stays unless --include-moved.
+    urls = ["https://sites.google.com/view/ingridsandberg/home"]
+    row = repair.resolve(person("Old College"), urls, INDEX, fetch_fixture("ideas_author.html"))
+    assert (row["outcome"], row["confirmed_by"], row["after"]) == ("kept_other_source", "homepage", "Old College")
+    row = repair.resolve(person("Old College"), urls, INDEX, fetch_fixture("ideas_author.html"), include_moved=True)
+    assert (row["outcome"], row["after"]) == ("change", "Example University")
+
+
+def test_stale_profile_never_replaces_a_value_it_does_not_list():
+    # Stored "MIT" (say, from the homepage); IDEAS still lists only an old employer at 90%.
+    html = text("ideas_author_shares.html")
+    row = repair.resolve(person("Massachusetts Institute of Technology"),
+                         ["https://sites.google.com/view/ingridsandberg/home"], INDEX,
+                         lambda url: {"status": 200, "url": url, "html": html})
+    assert row["outcome"] == "kept_other_source"
+    assert row["after"] == "Massachusetts Institute of Technology"
+
+
+def test_tie_break_uses_own_pages_only():
+    html = text("ideas_author_shares.html").replace("(10%)", "(50%)").replace("(90%)", "(50%)")
+    fetch = lambda url: {"status": 200, "url": url, "html": html}  # noqa: E731
+    stored = "Example Institute for Economic Research (EIER)"
+    institute_profile = "https://www.example-institute.de/people/sandberg"
+    university_home = "https://www.example-university.edu/~sandberg"
+    # The institute profile is tracked but is not her homepage: it confirms nothing and breaks no tie.
+    row = repair.resolve(person(stored), [institute_profile, university_home], INDEX, fetch,
+                         own_pages=[university_home])
+    assert (row["outcome"], row["reason"], row["after"]) == ("change", "homepage_domain", "Example University")
 
 
 def test_profile_that_cannot_be_confirmed_changes_nothing():
@@ -175,9 +206,11 @@ class FakeCursor:
     def execute(self, sql, params):
         rid = params[-1]
         if sql.startswith("SELECT"):
-            self.row = {"affiliation": self.db[rid]} if rid in self.db else None
+            self.row = ({"affiliation": self.db[rid], "institution_id": self.db.institutions.get(rid)}
+                        if rid in self.db else None)
         else:
-            self.db.pending[rid] = params[0]
+            assert sql.startswith("UPDATE researchers SET affiliation = %s, institution_id = %s")
+            self.db.pending[rid] = params[:2]
 
     def fetchone(self):
         return self.row
@@ -189,13 +222,14 @@ class FakeCursor:
 class FakeDB(dict):
     def __init__(self, *a):
         super().__init__(*a)
-        self.pending = {}
+        self.pending, self.institutions = {}, {}
 
     def cursor(self, **_):
         return FakeCursor(self)
 
     def commit(self):
-        self.update(self.pending)
+        for rid, (affiliation, institution_id) in self.pending.items():
+            self[rid], self.institutions[rid] = affiliation, institution_id
         self.pending.clear()
 
     def rollback(self):
@@ -211,8 +245,11 @@ class FakeDB(dict):
 @pytest.fixture
 def fake_db(monkeypatch):
     db = FakeDB({1: "DIW Berlin", 2: "Moved Away", 3: "Same"})
+    db.institutions[1] = 100
     import backend.database.connection as connection
     monkeypatch.setattr(connection, "get_connection", lambda: db)
+    ids = {"DIW Berlin": 100, "NTNU": 200}
+    monkeypatch.setattr(repair, "cursor_institution_id", lambda cursor, name: ids.get(name))
     return db
 
 
@@ -230,13 +267,15 @@ def test_apply_writes_backup_first_and_skips_drift(tmp_path, fake_db):
     backup = tmp_path / "backup.jsonl"
     assert repair.main(["apply", "--state", str(state), "--apply", "--backup", str(backup)]) == 0
     assert fake_db == {1: "NTNU", 2: "Moved Away", 3: "Same"}
+    assert fake_db.institutions == {1: 200}
     lines = [json.loads(x) for x in backup.read_text().splitlines()]
     assert [(r["id"], r["before"], r["after"]) for r in lines] == [(1, "DIW Berlin", "NTNU")]
+    assert (lines[0]["institution_id_before"], lines[0]["institution_id_after"]) == (100, 200)
     # An existing backup is never overwritten.
     with pytest.raises(FileExistsError):
         repair.main(["apply", "--state", str(state), "--apply", "--backup", str(backup)])
     assert repair.main(["undo", "--backup", str(backup), "--apply"]) == 0
-    assert fake_db[1] == "DIW Berlin"
+    assert (fake_db[1], fake_db.institutions[1]) == ("DIW Berlin", 100)
 
 
 def test_apply_requires_a_backup(tmp_path, fake_db):

@@ -123,9 +123,13 @@ def choose_primary(workplaces: list[Workplace], homepages: list[str] = ()) -> Ch
         return Choice(None, "none")
     if len(workplaces) == 1:
         return Choice(workplaces[0].label, "only")
-    # Workplaces without a share are weighed equally (ReDIF records carry none).
-    top = max((w.share or 0) for w in workplaces)
-    leaders = [w for w in workplaces if (w.share or 0) == top]
+    # Workplaces are weighed equally unless every one has a share (ReDIF
+    # records carry none; a page missing some shares is no ranking either).
+    if all(w.share is not None for w in workplaces):
+        top = max(w.share for w in workplaces)
+        leaders = [w for w in workplaces if w.share == top]
+    else:
+        leaders = list(workplaces)
     labels = []
     for w in leaders:
         if not any(same_institution(w.label, seen) for seen in labels):
