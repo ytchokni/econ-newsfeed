@@ -5,11 +5,13 @@ import NewsfeedContent from "../NewsfeedContent";
 import type { PaginatedResponse, Publication } from "@/lib/types";
 import { defaultFeedUrl } from "@/lib/feed-params";
 
+import { navigate, setUrl, spyOnUrlWrites } from "../../../__mocks__/feed-url";
+
+// The feed's own URL writes (history.replaceState).
 const mockReplace = jest.fn();
 
 jest.mock("next/navigation", () => ({
-  useRouter: () => ({ push: jest.fn(), back: jest.fn(), replace: mockReplace }),
-  useSearchParams: () => new URLSearchParams(window.location.search),
+  useSearchParams: () => jest.requireActual("../../../__mocks__/feed-url").useSearchParams(),
   usePathname: () => "/",
 }));
 
@@ -116,11 +118,13 @@ function mockFetch(publicationsResponse: unknown) {
 beforeEach(() => {
   jest.resetAllMocks();
   global.fetch = jest.fn();
-  window.history.replaceState({}, "", "/");
+  setUrl("/");
+  spyOnUrlWrites(mockReplace);
 });
 
 afterEach(() => {
   jest.useRealTimers();
+  jest.restoreAllMocks();
 });
 
 describe("NewsfeedContent", () => {
@@ -240,7 +244,7 @@ describe("NewsfeedContent", () => {
   });
 
   it("switches from All to Publications", async () => {
-    window.history.replaceState({}, "", "?tab=all");
+    setUrl("?tab=all");
     mockFetch(page1);
 
     renderWithSWR(<NewsfeedContent />);
@@ -260,7 +264,7 @@ describe("NewsfeedContent", () => {
   });
 
   it("keeps an explicit All view unfiltered when opening a shared link", async () => {
-    window.history.replaceState({}, "", "?tab=all");
+    setUrl("?tab=all");
     mockFetch(page1);
 
     renderWithSWR(<NewsfeedContent />);
@@ -271,7 +275,7 @@ describe("NewsfeedContent", () => {
   });
 
   it("removes only the selected filter when its bubble cross is clicked", async () => {
-    window.history.replaceState({}, "", "?preset=top5_journals&search=trade");
+    setUrl("?preset=top5_journals&search=trade");
     mockFetch(page1);
     const user = userEvent.setup();
 
@@ -288,7 +292,7 @@ describe("NewsfeedContent", () => {
     expect(screen.queryByRole("button", { name: "Remove Top-5 Journals" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Remove Search: trade" })).toBeInTheDocument();
     expect(screen.getByText("1 filter applied")).toBeInTheDocument();
-    expect(mockReplace).toHaveBeenLastCalledWith("/?tab=publications&search=trade", { scroll: false });
+    expect(mockReplace).toHaveBeenLastCalledWith("/?tab=publications&search=trade");
   });
 
   it("keeps a filter removed via its bubble cross cleared after reopening the URL", async () => {
@@ -300,9 +304,9 @@ describe("NewsfeedContent", () => {
 
     expect(screen.queryByRole("region", { name: "Applied filters" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Filters" })).toBeInTheDocument();
-    expect(mockReplace).toHaveBeenLastCalledWith("/?tab=publications", { scroll: false });
+    expect(mockReplace).toHaveBeenLastCalledWith("/?tab=publications");
     view.unmount();
-    window.history.replaceState({}, "", mockReplace.mock.calls.at(-1)[0]);
+    setUrl(mockReplace.mock.calls.at(-1)[0]);
     (global.fetch as jest.Mock).mockClear();
     renderWithSWR(<NewsfeedContent />);
 
@@ -316,17 +320,6 @@ describe("NewsfeedContent", () => {
   });
 
   describe("follows URL changes it did not make", () => {
-    // A client navigation (a <Link>, Back, Forward) keeps the feed mounted
-    // and changes only the URL.
-    function navigate(view: ReturnType<typeof renderWithSWR>, url: string) {
-      window.history.pushState({}, "", url);
-      view.rerender(
-        <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>
-          <NewsfeedContent />
-        </SWRConfig>
-      );
-    }
-
     async function expectFiltered() {
       expect(await screen.findByRole("button", { name: "Remove Search: trade" })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Remove Top-5 & Top Field Journals" })).not.toBeInTheDocument();
@@ -338,13 +331,13 @@ describe("NewsfeedContent", () => {
     }
 
     it("resets to the default view when the header logo goes to the bare homepage", async () => {
-      window.history.replaceState({}, "", "?tab=all&search=trade");
+      setUrl("?tab=all&search=trade");
       mockFetch(page1);
-      const view = renderWithSWR(<NewsfeedContent />);
+      renderWithSWR(<NewsfeedContent />);
       await expectFiltered();
 
       mockReplace.mockClear();
-      navigate(view, "/");
+      navigate("/");
 
       await expectDefault();
       await waitFor(() => {
@@ -355,19 +348,19 @@ describe("NewsfeedContent", () => {
     });
 
     it("restores the filtered view on Back after the logo, and the default on Forward", async () => {
-      window.history.replaceState({}, "", "?tab=all&search=trade");
+      setUrl("?tab=all&search=trade");
       mockFetch(page1);
-      const view = renderWithSWR(<NewsfeedContent />);
+      renderWithSWR(<NewsfeedContent />);
       await expectFiltered();
 
-      navigate(view, "/");
+      navigate("/");
       await expectDefault();
 
       mockReplace.mockClear();
-      navigate(view, "/?tab=all&search=trade"); // Back
+      navigate("/?tab=all&search=trade"); // Back
       await expectFiltered();
 
-      navigate(view, "/"); // Forward
+      navigate("/"); // Forward
       await expectDefault();
       // Each URL already described its view: nothing was written back.
       expect(mockReplace).not.toHaveBeenCalled();
@@ -375,25 +368,29 @@ describe("NewsfeedContent", () => {
 
     it("follows a link to another feed view while mounted", async () => {
       mockFetch(page1);
-      const view = renderWithSWR(<NewsfeedContent />);
+      renderWithSWR(<NewsfeedContent />);
       await expectDefault();
 
-      navigate(view, "/?tab=all&search=trade");
+      navigate("/?tab=all&search=trade");
       await expectFiltered();
     });
 
-    it("ignores the echo of its own URL write", async () => {
+    it("ignores the echo of its own URL writes, keeping text typed meanwhile", async () => {
       mockFetch(page1);
       const user = userEvent.setup();
-      const view = renderWithSWR(<NewsfeedContent />);
+      renderWithSWR(<NewsfeedContent />);
       await user.click(screen.getByRole("button", { name: "Remove Top-5 & Top Field Journals" }));
-      expect(mockReplace).toHaveBeenLastCalledWith("/?tab=publications", { scroll: false });
-
-      mockReplace.mockClear();
-      navigate(view, "/?tab=publications");
-
+      expect(mockReplace).toHaveBeenLastCalledWith("/?tab=publications");
+      expect(window.location.search).toBe("?tab=publications");
       expect(screen.queryByRole("region", { name: "Applied filters" })).not.toBeInTheDocument();
-      expect(mockReplace).not.toHaveBeenCalled();
+
+      const search = screen.getByPlaceholderText("Search title, author, or field...");
+      await user.type(search, "trade");
+      await waitFor(() => expect(window.location.search).toBe("?tab=publications&search=trade"));
+      await user.type(search, " war");
+      await waitFor(() => expect(window.location.search).toBe("?tab=publications&search=trade+war"));
+      expect(search).toHaveValue("trade war");
+      expect(mockReplace).toHaveBeenCalledTimes(3);
     });
   });
 
@@ -405,9 +402,7 @@ describe("NewsfeedContent", () => {
     await user.click(screen.getByRole("button", { name: "All" }));
 
     expect(mockReplace).toHaveBeenLastCalledWith(
-      "/?tab=all&preset=top5_and_field",
-      { scroll: false }
-    );
+      "/?tab=all&preset=top5_and_field");
   });
 
   it.each([
@@ -475,7 +470,7 @@ describe("NewsfeedContent", () => {
 
 describe("feed control regressions", () => {
   it("clears both dates together when All time is selected", async () => {
-    window.history.replaceState({}, "", "?tab=all&since=2026-10-01&until=2026-10-10");
+    setUrl("?tab=all&since=2026-10-01&until=2026-10-10");
     mockFetch(page1);
     const user = userEvent.setup();
     renderWithSWR(<NewsfeedContent />);
@@ -485,11 +480,11 @@ describe("feed control regressions", () => {
     expect(screen.getByLabelText("From date")).toHaveValue("");
     expect(screen.getByLabelText("To date")).toHaveValue("");
     await waitFor(() => expect(global.fetch).toHaveBeenLastCalledWith("/api/publications?page=1&per_page=20"));
-    expect(mockReplace).toHaveBeenLastCalledWith("/?tab=all", { scroll: false });
+    expect(mockReplace).toHaveBeenLastCalledWith("/?tab=all");
   });
 
   it.each(["1.5", "-3", "Infinity", "NaN", "9007199254740992"])("uses page 1 for invalid page %s", async (page) => {
-    window.history.replaceState({}, "", `?tab=all&page=${page}`);
+    setUrl(`?tab=all&page=${page}`);
     mockFetch(page1);
     renderWithSWR(<NewsfeedContent />);
     await screen.findByText("Immigration and Wages");
@@ -497,7 +492,7 @@ describe("feed control regressions", () => {
   });
 
   it("recovers an out-of-range bookmark to the returned final page", async () => {
-    window.history.replaceState({}, "", "?tab=all&page=9999");
+    setUrl("?tab=all&page=9999");
     mockFetch((url: string) => Promise.resolve({ ok: true, json: async () => (
       url.includes("page=9999") ? { ...page2, page: 9999, items: [] } : page2
     ) }));
@@ -505,7 +500,7 @@ describe("feed control regressions", () => {
     await screen.findByText("Fiscal Policy in Europe");
     expect(screen.queryByText(/No updates match/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Previous/ })).toBeInTheDocument();
-    expect(mockReplace).toHaveBeenLastCalledWith("/?tab=all&page=2", { scroll: false });
+    expect(mockReplace).toHaveBeenLastCalledWith("/?tab=all&page=2");
   });
 
   it("keeps closed filters out of keyboard navigation and traps/restores focus when open", async () => {

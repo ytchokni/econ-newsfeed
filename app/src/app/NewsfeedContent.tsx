@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent } from "react";
 import Link from "next/link";
-import { useSearchParams, useRouter, usePathname } from "next/navigation";
+import { useSearchParams, usePathname } from "next/navigation";
 import { usePublications, useJelCodes, useFilterOptions, useResearcherOptions, useFollowing } from "@/lib/api";
 import { useAuth, useLoginModal } from "@/lib/auth";
 import { formatDate, formatDayUTC } from "@/lib/publication-utils";
@@ -179,7 +179,6 @@ export default function NewsfeedContent() {
   const { isAuthenticated, isLoading: authLoading, accessToken } = useAuth();
   const { openLoginModal } = useLoginModal();
   const searchParams = useSearchParams();
-  const router = useRouter();
   const pathname = usePathname();
 
   const [activeTab, setActiveTab] = useState<TabValue>(() =>
@@ -209,9 +208,9 @@ export default function NewsfeedContent() {
   // State is read from the URL on mount and written back to it below. When
   // the URL changes for another reason (the header logo or Feed tab going to
   // a bare "/", Back and Forward, a link to another feed view), the feed
-  // follows it. The echo of our own router.replace describes the view the
-  // state already shows, so it changes nothing. (An older echo that lands
-  // after a newer change briefly shows the older view; the newer echo follows.)
+  // follows it. Our own writes (history.replaceState below, which Next syncs
+  // into useSearchParams at once) describe the view the state already shows,
+  // so they change nothing.
   const urlQuery = searchParams.toString();
   const [previousUrlQuery, setPreviousUrlQuery] = useState(urlQuery);
   if (urlQuery !== previousUrlQuery) {
@@ -245,8 +244,10 @@ export default function NewsfeedContent() {
     if (qs === urlView.current) return;
     urlView.current = qs;
     const next = qs ? `${pathname}?${qs}` : pathname;
-    router.replace(next, { scroll: false });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Not router.replace: the feed fetches on the client, so a server round
+    // trip per filter change buys nothing, and a late reply could land after
+    // a newer change and revert it (e.g. text typed into search meanwhile).
+    window.history.replaceState(null, "", next);
   }, [filters, activeTab, page, feedView, pathname]);
 
   const hydrated = useHydrated();
