@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from backend.database import log_llm_usage
 from backend.database.papers import compute_title_hash, has_title_identity
+from backend.llm import throttle
 from backend.llm.client import get_model, extract_json
 from backend.publication_rules import is_working_paper_series
 from pydantic import BaseModel, field_validator
@@ -158,6 +159,22 @@ def _fold_to_ascii(text: str) -> tuple[str, list[int]]:
     return ''.join(out), origin
 
 
+def _mostly_non_latin(text: str) -> bool:
+    """True when most non-ASCII letters of text are not Latin (Cyrillic,
+    Greek, CJK, ...): folding to ASCII would leave them as they are, so an
+    ASCII retry cannot break a loop on them.
+    """
+    latin = other = 0
+    for ch in text:
+        if ord(ch) < 128 or not ch.isalpha():
+            continue
+        if _fold_to_ascii(ch)[0].isascii():
+            latin += 1
+        else:
+            other += 1
+    return other > latin
+
+
 def _restore_spelling(value: str, folded: str, origin: list[int], original: str) -> str:
     """The page's own spelling of a string the model copied from folded text.
 
@@ -276,6 +293,8 @@ class ExtractionLLMResult:
     provider_error: bool = False
     # The text was split because an answer was cut off or timed out.
     split: bool = False
+    # The prompt alone was larger than the key's per-minute input quota.
+    oversized: bool = False
 
 
 VALID_STATUSES = frozenset({
@@ -888,7 +907,8 @@ If no changes were detected, return an empty changes list."""
         """
         prompts = Publication._diff_prompts(old_text, new_text, url)
         if prompts is None:
-            logging.info("Rewritten long page %s: extracting the new version in chunks", url)
+            logging.info("Rewritten page %s too large to compare in one call: "
+                         "extracting the new version in chunks", url)
             return ExtractionLLMResult(pubs=None, needs_full_extraction=True)
         model = get_model()
         logging.info("Diff-extracting changes from %s using LLM (%s, %d call(s))", url, model, len(prompts))
@@ -914,6 +934,11 @@ If no changes were detected, return an empty changes list."""
                 # The change list does not fit the output budget: re-extract
                 # the new page in (smaller) parts instead of looping on it.
                 logging.warning("Diff extraction output cut off for %s; extracting the page instead", url)
+                return ExtractionLLMResult(pubs=None, needs_full_extraction=True)
+            if result.parsed is None and getattr(result, "oversized", False):
+                # Old + new text exceed the per-minute input quota: this
+                # prompt is refused every time, so read the new page in chunks.
+                logging.warning("Diff prompt for %s is over the input quota; extracting the page instead", url)
                 return ExtractionLLMResult(pubs=None, needs_full_extraction=True)
             if result.parsed is None:
                 logging.warning("Diff extraction returned no parsed result for %s", url)
@@ -1002,17 +1027,27 @@ If no changes were detected, return an empty changes list."""
         longer page only the changed sections are sent: the compact diff,
         split between hunks if needed. Returns None when the page was
         rewritten (diff larger than the page) and old + new do not fit one
-        call; extract_one_url then extracts the new page in chunks.
+        call, or when a prompt is over the per-minute input-token budget;
+        extract_one_url then extracts the new page in chunks.
         """
         if len(old_text) <= CONTENT_MAX_CHARS and len(new_text) <= CONTENT_MAX_CHARS:
-            return [Publication.build_diff_extraction_prompt(old_text, new_text, url)]
-        diff_text = Publication._compute_compact_diff(old_text, new_text)
-        if diff_text is None:
+            prompts = [Publication.build_diff_extraction_prompt(old_text, new_text, url)]
+        else:
+            diff_text = Publication._compute_compact_diff(old_text, new_text)
+            if diff_text is None:
+                return None
+            if diff_text == "":
+                return [Publication.build_diff_extraction_prompt(old_text, new_text, url)]
+            prompts = [Publication._build_compact_diff_prompt(part, url)
+                       for part in Publication._split_diff(diff_text, CONTENT_MAX_CHARS)]
+        # Old + new text of a rewritten page in a script that takes more
+        # tokens per character (Cyrillic, CJK) can exceed the key's input
+        # tokens per minute: the provider refuses such a prompt every time.
+        if any(throttle.exceeds_minute_budget(throttle.estimate_prompt_tokens([{"content": p}]))
+               for p in prompts):
+            logging.info("Diff prompt for %s exceeds the per-minute input budget", url)
             return None
-        if diff_text == "":
-            return [Publication.build_diff_extraction_prompt(old_text, new_text, url)]
-        return [Publication._build_compact_diff_prompt(part, url)
-                for part in Publication._split_diff(diff_text, CONTENT_MAX_CHARS)]
+        return prompts
 
     @staticmethod
     def try_extract_publications(text_content: str, url: str, scrape_log_id: int | None = None,
@@ -1076,12 +1111,16 @@ If no changes were detected, return an empty changes list."""
 
         A timeout on short text is a degenerate loop rather than a long
         answer (see _LOOP_SUSPECT_MAX_CHARS): the text is first retried once
-        with its letters folded to ASCII.
+        with its letters folded to ASCII, unless most of its non-ASCII
+        letters are not Latin (folding leaves Cyrillic or CJK as it is).
+        A prompt refused as larger than the per-minute input quota is split
+        the same way.
         """
         result = Publication._extract_publications_call(text, url, scrape_log_id, part=part)
-        if not result.truncated:
+        if not (result.truncated or getattr(result, "oversized", False)):
             return result
-        if not folded and len(text) <= _LOOP_SUSPECT_MAX_CHARS:
+        if (result.truncated and not folded and len(text) <= _LOOP_SUSPECT_MAX_CHARS
+                and not _mostly_non_latin(text)):
             ascii_text, origin = _fold_to_ascii(text)
             if ascii_text != text:
                 logging.info("Output cut off for %s (%d chars), too short to be a long answer; "
@@ -1156,7 +1195,8 @@ If no changes were detected, return an empty changes list."""
             logging.warning(f"Publication extraction returned no parsed result for {url}")
             return ExtractionLLMResult(pubs=None, retry_after=result.retry_after,
                                        truncated=result.truncated,
-                                       provider_error=result.provider_error)
+                                       provider_error=result.provider_error,
+                                       oversized=getattr(result, "oversized", False))
 
         validated = []
         norm_html = _normalize_for_token_match(text_content)

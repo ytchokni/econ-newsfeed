@@ -63,13 +63,15 @@ def _throttle_completions(client: OpenAI) -> None:
     def throttled_create(*args, **kwargs):
         _warn_if_connection_held()
         share, lane = throttle.current_share()
-        reservation = throttle.limiter.acquire(
-            throttle.estimate_prompt_tokens(kwargs.get("messages")), share, lane,
-        )
+        tokens = throttle.estimate_prompt_tokens(kwargs.get("messages"))
+        reservation = throttle.limiter.acquire(tokens, share, lane)
         try:
             response = create(*args, **kwargs)
         except RateLimitError as e:
-            throttle.limiter.pause(_parse_retry_after(e))
+            # A prompt larger than the whole minute's quota is refused however
+            # long everyone waits: don't hold the other callers back for it.
+            if not throttle.exceeds_minute_budget(tokens, _input_token_limit(e)):
+                throttle.limiter.pause(_parse_retry_after(e))
             raise
         usage = getattr(response, "usage", None)
         prompt_tokens = getattr(usage, "prompt_tokens", None)
@@ -133,6 +135,10 @@ class StructuredResponse(Generic[T]):
     provider_error: bool = False
     # The request hit its timeout (also sets truncated).
     timed_out: bool = False
+    # Refused (429) because the prompt alone is larger than the key's
+    # per-minute input-token quota: it can never succeed as it is, so the
+    # caller should send less input (retry_after stays None).
+    oversized: bool = False
 
 
 _SCHEMA_METADATA_KEYS = {"$defs", "title", "description", "default"}
@@ -170,6 +176,17 @@ def build_json_schema_format(model_class: type[BaseModel]) -> dict:
             "strict": False,
         },
     }
+
+
+def _input_token_limit(error: RateLimitError) -> int | None:
+    """The per-minute input-token limit a Google 429 names, if it names one.
+
+    The body says e.g. "Quota exceeded for metric:
+    generativelanguage.googleapis.com/generate_content_paid_tier_input_token_count,
+    limit: 16000".
+    """
+    match = re.search(r"input_token_count\b[^0-9]{0,40}?limit:\s*(\d+)", str(error))
+    return int(match.group(1)) if match else None
 
 
 def _parse_retry_after(error: RateLimitError) -> float:
@@ -255,6 +272,13 @@ def extract_json(
                     **extra,
                 )
         except RateLimitError as e:
+            prompt_tokens = throttle.estimate_prompt_tokens([{"content": message_content}])
+            limit = _input_token_limit(e)
+            if throttle.exceeds_minute_budget(prompt_tokens, limit):
+                logging.warning("LLM refused a prompt of ~%d input tokens, more than the per-minute "
+                                "limit of %d: a failure of this prompt, not a quota to wait out",
+                                prompt_tokens, limit or throttle.limiter.tokens_per_minute)
+                return StructuredResponse(parsed=None, usage=None, oversized=True)
             retry_delay = _parse_retry_after(e)
             logging.warning("LLM rate limited, retry after %.0fs: %s", retry_delay, e)
             return StructuredResponse(parsed=None, usage=None, retry_after=retry_delay)

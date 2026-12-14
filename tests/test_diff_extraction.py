@@ -239,6 +239,28 @@ class TestTryExtractChanges:
         assert len(result.pubs) == 1
         assert result.pubs[0]["change_type"] == "removed"
 
+    def test_rewritten_cyrillic_page_over_the_input_quota_is_read_in_chunks(self):
+        """nifi.ru (13 Dec 2026): old + new text of a ~18k-character Cyrillic
+        page made a 22k-token diff prompt, over the key's 16k input tokens per
+        minute, refused with a 429 every time. Such a page is extracted in
+        chunks instead of sending the prompt."""
+        old = "Отдел макроэкономики, сотрудники и публикации. " * 380
+        new = "Лаборатория финансов, исследования и доклады. " * 380
+        assert len(old) < 20000 and len(new) < 20000
+        with patch("backend.pipeline.publication.extract_json") as mock_extract, \
+             patch("backend.pipeline.publication.log_llm_usage"):
+            result = Publication.try_extract_changes(old, new, "https://www.nifi.ru/ru/about/structure")
+        mock_extract.assert_not_called()
+        assert result.pubs is None and result.needs_full_extraction
+
+    def test_prompt_refused_as_over_the_quota_falls_back_to_chunks(self):
+        refused = StructuredResponse(parsed=None, usage=None, oversized=True)
+        with patch("backend.pipeline.publication.extract_json", return_value=refused), \
+             patch("backend.pipeline.publication.log_llm_usage"):
+            result = Publication.try_extract_changes("old", "new", "https://x.com")
+        assert result.pubs is None and result.needs_full_extraction
+        assert result.retry_after is None
+
     def test_logs_usage_as_diff_extraction(self):
         parsed = PublicationChangeList(changes=[])
         usage = MagicMock()
