@@ -43,11 +43,13 @@ def test_names_match_all_terms_and_results_are_capped(monkeypatch):
     db.create_function("CONCAT_WS", -1, lambda sep, *parts: sep.join(part for part in parts if part is not None))
     db.executescript("""
         CREATE TABLE researchers (id INTEGER, first_name TEXT, last_name TEXT, affiliation TEXT,
-                                  openalex_author_id TEXT, hidden INTEGER NOT NULL DEFAULT 0);
+                                  openalex_author_id TEXT, hidden INTEGER NOT NULL DEFAULT 0,
+                                  institution_id INTEGER);
+        CREATE TABLE institutions (id INTEGER PRIMARY KEY, name TEXT, name_key TEXT);
         CREATE TABLE researcher_urls (researcher_id INTEGER);
         CREATE TABLE authorship (publication_id INTEGER, researcher_id INTEGER);
     """)
-    db.executemany("INSERT INTO researchers VALUES (?, ?, ?, NULL, NULL, 0)", [(1, "Youngjin", "Yun"), (2, "Yun", "Liu"), (3, "Youngjin", "Kim")] + [(i, "Jane", f"Smith {i}") for i in range(4, 40)])
+    db.executemany("INSERT INTO researchers VALUES (?, ?, ?, NULL, NULL, 0, NULL)", [(1, "Youngjin", "Yun"), (2, "Yun", "Liu"), (3, "Youngjin", "Kim")] + [(i, "Jane", f"Smith {i}") for i in range(4, 40)])
     monkeypatch.setattr(researchers, "fetch_all", lambda sql, params: [dict(row) for row in db.execute(sql.replace("%s", "?").replace("ESCAPE '\\\\'", "ESCAPE '\\'"), params)])
     assert [row["id"] for row in researchers.search_researcher_options(search="Youngjin Yun")] == [1]
     assert len(researchers.search_researcher_options(search="Jane")) == 20

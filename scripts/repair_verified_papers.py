@@ -279,6 +279,8 @@ def mutate(cursor, plans):
                 cursor.execute('INSERT INTO researchers (first_name, last_name, affiliation) VALUES (%s, %s, %s)',
                                tuple(WEBB.values()))
                 researcher_id = cursor.lastrowid
+                from backend.database.institutions import sync_researcher_institution
+                sync_researcher_institution(researcher_id, cursor=cursor)
             cursor.execute('UPDATE authorship SET researcher_id = %s, author_order = %s WHERE id = %s',
                            (researcher_id, 0, plan['id']))
         require(cursor.rowcount == 1, f'Unexpected affected row count for {plan}.')

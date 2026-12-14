@@ -402,3 +402,17 @@ class TestEffectiveStatusBaseline:
 
         sqls = _sql_statements(mock_cursor)
         assert any("FROM papers" in s and "FOR UPDATE" in s for s in sqls)
+
+
+def test_researcher_snapshot_moves_the_institution_with_the_affiliation():
+    """A new affiliation also repoints researchers.institution_id (Harvard -> MIT)."""
+    mock_conn, mock_cursor = _make_mock_conn()
+    # previous snapshot lookup: none; institution lookup by key: id 42
+    mock_cursor.fetchone.side_effect = [None, {"id": 42}]
+    with patch("backend.database.snapshots.get_connection", return_value=mock_conn):
+        assert append_researcher_snapshot(1, None, "Massachusetts Institute of Technology", None) is True
+    update = next(c for c in mock_cursor.execute.call_args_list if "UPDATE researchers" in c.args[0])
+    assert "institution_id = %s" in update.args[0]
+    assert update.args[1][:3] == (None, "Massachusetts Institute of Technology", 42)
+    lookup = next(c for c in mock_cursor.execute.call_args_list if "FROM institutions" in c.args[0])
+    assert lookup.args[1] == ("massachusetts institute of technology",)
