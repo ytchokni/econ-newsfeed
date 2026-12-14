@@ -203,7 +203,7 @@ class TestGetResearcherDetail:
             get_researcher_detail(7)
 
         sql, params = mock_fetch.call_args[0]
-        assert "WHERE id = %s" in sql
+        assert "WHERE r.id = %s" in sql
         assert params == (7,)
 
 

@@ -1,0 +1,441 @@
+"""One name per institution: "DIW", "DIW Berlin (Deutsches Institut für
+Wirtschaftsforschung)" and "German Institute for Economic Research" all show
+and filter as "DIW Berlin".
+
+Researchers' ``affiliation`` strings come from RePEc (often in the local
+language: "Universität Zürich"), OpenAlex ("University of Zurich") and ORCID
+free text ("Department of Economics, Harvard University, Boston, MA, USA").
+:func:`canonical_institution` maps one to a display name and a match key; the
+database keeps one ``institutions`` row per key (``backend/database/institutions.py``).
+
+The rules are conservative, because merging two institutions is worse than
+showing one twice:
+
+* Automatic: case, accents, punctuation and dashes, a leading "The", "&" for
+  "and", "at" ("University of Illinois at Urbana-Champaign"), and a trailing
+  acronym in brackets ("(NBER)"; "(Chile)" is not an acronym and stays).
+* A department in front of the institution, and a tail of departments, US
+  states and countries after it, are dropped ("Department of Economics,
+  Harvard University, Boston, MA, USA" -> "Harvard University"). A tail with
+  none of those ("Monash University, Melbourne") is kept as it is, and a
+  campus is never dropped from a multi-campus system ("University of
+  California, Berkeley").
+* Word order never changes: "University of York" and "York University"
+  (Toronto) are different places. Only the curated :data:`CURATED` list joins
+  names across word order or languages ("Universität Mannheim" = "University
+  of Mannheim").
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from backend.config import fix_encoding
+
+# ---------------------------------------------------------------------------
+# Curated names: canonical display name -> other names it goes by. Matching is
+# on the whole key (see institution_key), never a substring, so a bare acronym
+# such as "IZA" only matches an affiliation that is exactly "IZA".
+# ---------------------------------------------------------------------------
+
+CURATED: dict[str, tuple[str, ...]] = {
+    # German research institutes
+    "DIW Berlin": (
+        "DIW", "DIW Berlin", "German Institute for Economic Research",
+        "Deutsches Institut für Wirtschaftsforschung", "Deutsches Institut für Wirtschaftsforschung Berlin",
+        "DIW Berlin (Deutsches Institut für Wirtschaftsforschung)",
+        "DIW Berlin - Deutsches Institut für Wirtschaftsforschung",
+        "DIW Berlin – German Institute for Economic Research",
+        "German Institute for Economic Research (DIW Berlin)",
+    ),
+    "ifo Institute": (
+        "ifo", "ifo Institut", "Ifo Institute for Economic Research", "ifo Institute Munich",
+        "ifo Institut - Leibniz-Institut für Wirtschaftsforschung an der Universität München e.V.",
+        "ifo Institut - Leibniz-Institut für Wirtschaftsforschung an der Universität München",
+        "Leibniz Institute for Economic Research at the University of Munich",
+        "ifo Institute - Leibniz Institute for Economic Research at the University of Munich",
+    ),
+    "CESifo": ("CESifo", "CESifo Group", "CESifo Network", "CESifo Group Munich"),
+    "IZA Institute of Labor Economics": (
+        "IZA", "IZA Bonn", "IZA - Institute of Labor Economics", "IZA Institute of Labor Economics",
+        "Institute of Labor Economics", "Institute for the Study of Labor",
+        "Forschungsinstitut zur Zukunft der Arbeit",
+    ),
+    "ZEW Mannheim": (
+        "ZEW", "ZEW Mannheim", "Leibniz-Zentrum für Europäische Wirtschaftsforschung",
+        "Zentrum für Europäische Wirtschaftsforschung", "ZEW - Leibniz Centre for European Economic Research",
+        "Leibniz Centre for European Economic Research", "Centre for European Economic Research",
+        "ZEW – Leibniz Centre for European Economic Research",
+    ),
+    "Kiel Institute for the World Economy (IfW Kiel)": (
+        "IfW", "IfW Kiel", "Kiel Institute", "Kiel Institute for the World Economy", "Institut für Weltwirtschaft",
+        "Institut für Weltwirtschaft an der Universität Kiel",
+        "Kiel Institut für Weltwirtschaft",
+        "Kiel Institut für Weltwirtschaft - Leibniz Zentrum zur Erforschung globaler ökonomischer Herausforderungen",
+    ),
+    "Halle Institute for Economic Research (IWH)": (
+        "IWH", "Halle Institute for Economic Research", "Leibniz-Institut für Wirtschaftsforschung Halle",
+        "Leibniz Institute for Economic Research Halle", "Institut für Wirtschaftsforschung Halle",
+    ),
+    "RWI – Leibniz Institute for Economic Research": (
+        "RWI", "RWI Essen", "RWI - Leibniz-Institut für Wirtschaftsforschung", "RWI Leibniz Institute for Economic Research",
+        "Rheinisch-Westfälisches Institut für Wirtschaftsforschung",
+    ),
+    "WZB Berlin Social Science Center": (
+        "WZB", "WZB Berlin", "Berlin Social Science Center", "WZB Berlin Social Science Center",
+        "Wissenschaftszentrum Berlin für Sozialforschung",
+    ),
+    "Deutsche Bundesbank": ("Bundesbank", "Deutsche Bundesbank", "German Central Bank"),
+    # International organisations and central banks
+    "National Bureau of Economic Research (NBER)": ("NBER", "National Bureau of Economic Research"),
+    "Centre for Economic Policy Research (CEPR)": (
+        "CEPR", "Centre for Economic Policy Research",
+    ),
+    "International Monetary Fund (IMF)": ("IMF", "International Monetary Fund"),
+    "World Bank": ("World Bank", "World Bank Group", "The World Bank", "The World Bank Group"),
+    "European Central Bank": ("ECB", "European Central Bank"),
+    "Bank for International Settlements (BIS)": ("BIS", "Bank for International Settlements"),
+    "OECD": (
+        "OECD", "OCDE", "Organisation for Economic Co-operation and Development",
+        "Organization for Economic Cooperation and Development",
+        "Organisation for Economic Cooperation and Development",
+        "Organisation de Coopération et de Développement Économiques",
+    ),
+    "Federal Reserve Board": (
+        "Federal Reserve Board", "Federal Reserve Board of Governors", "FRB",
+        "Board of Governors of the Federal Reserve System", "Board of Governors of the Federal Reserve",
+        "Federal Reserve Board (Board of Governors of the Federal Reserve System)",
+        "Federal Reserve System Board of Governors",
+    ),
+    "Federal Reserve Bank of New York": ("New York Fed", "FRBNY", "Federal Reserve Bank of New York"),
+    "Federal Reserve Bank of St. Louis": (
+        "St. Louis Fed", "Federal Reserve Bank of St. Louis", "Federal Reserve Bank of Saint Louis",
+    ),
+    "Bank of England": ("Bank of England", "BoE"),
+    "Banca d'Italia": ("Banca d'Italia", "Bank of Italy"),
+    "Banco de España": ("Banco de España", "Bank of Spain"),
+    "Banque de France": ("Banque de France", "Bank of France"),
+    # Universities and schools
+    "London School of Economics (LSE)": (
+        "LSE", "London School of Economics", "London School of Economics and Political Science",
+    ),
+    "University College London (UCL)": ("UCL", "University College London"),
+    "Massachusetts Institute of Technology (MIT)": ("MIT", "Massachusetts Institute of Technology"),
+    "New York University (NYU)": ("NYU", "New York University"),
+    "University of Oxford": ("University of Oxford", "Oxford University"),
+    "University of Cambridge": ("University of Cambridge", "Cambridge University"),
+    "Imperial College London": ("Imperial College London", "Imperial College"),
+    "University of California, Berkeley": (
+        "UC Berkeley", "University of California Berkeley", "University of California-Berkeley",
+    ),
+    "University of California, Los Angeles (UCLA)": (
+        "UCLA", "University of California Los Angeles", "UC Los Angeles",
+    ),
+    "University of California, San Diego (UCSD)": ("UCSD", "UC San Diego", "University of California San Diego"),
+    "University of California, Santa Barbara (UCSB)": (
+        "UCSB", "UC Santa Barbara", "University of California Santa Barbara",
+    ),
+    "University of California, Davis": ("UC Davis", "University of California Davis"),
+    "University of California, Irvine": ("UC Irvine", "University of California Irvine"),
+    "University of California, Santa Cruz": ("UC Santa Cruz", "University of California Santa Cruz"),
+    "University of California, Riverside": ("UC Riverside", "University of California Riverside"),
+    "University of Illinois Urbana-Champaign": (
+        "UIUC", "University of Illinois Urbana-Champaign", "University of Illinois at Urbana Champaign",
+    ),
+    "University of Wisconsin–Madison": ("UW Madison", "University of Wisconsin Madison"),
+    "University of Michigan": ("University of Michigan", "University of Michigan Ann Arbor"),
+    "University of Pennsylvania": ("UPenn", "University of Pennsylvania"),
+    "Toulouse School of Economics (TSE)": ("TSE", "Toulouse School of Economics"),
+    "Paris School of Economics (PSE)": ("PSE", "Paris School of Economics"),
+    "Sciences Po": ("Sciences Po", "Sciences Po Paris", "Institut d'Études Politiques de Paris"),
+    "European University Institute": ("EUI", "European University Institute"),
+    "Barcelona School of Economics (BSE)": (
+        "BSE", "Barcelona School of Economics", "Barcelona GSE", "Barcelona Graduate School of Economics",
+    ),
+    "CEMFI": ("CEMFI", "Centro de Estudios Monetarios y Financieros"),
+    "Institute for Fiscal Studies (IFS)": ("IFS", "Institute for Fiscal Studies"),
+    "ETH Zurich": (
+        "ETH Zurich", "ETH Zürich", "ETHZ", "Eidgenössische Technische Hochschule Zürich",
+        "Swiss Federal Institute of Technology Zurich",
+    ),
+    "University of Zurich": ("University of Zurich", "Universität Zürich", "UZH"),
+    "University of Mannheim": ("University of Mannheim", "Universität Mannheim"),
+    "University of Bonn": (
+        "University of Bonn", "Universität Bonn", "Rheinische Friedrich-Wilhelms-Universität Bonn",
+    ),
+    "LMU Munich": (
+        "LMU Munich", "LMU München", "LMU", "Ludwig-Maximilians-Universität München",
+        "Ludwig Maximilian University of Munich", "University of Munich",
+    ),
+    "Technical University of Munich": ("Technical University of Munich", "Technische Universität München", "TUM"),
+    "Goethe University Frankfurt": (
+        "Goethe University Frankfurt", "Goethe Universität Frankfurt am Main", "Goethe University Frankfurt am Main",
+        "Goethe-Universität Frankfurt", "Johann Wolfgang Goethe-Universität Frankfurt am Main",
+        "Goethe University",
+    ),
+    "Humboldt University of Berlin": (
+        "Humboldt University of Berlin", "Humboldt-Universität zu Berlin", "Humboldt-Universität Berlin",
+        "Humboldt University Berlin",
+    ),
+    "Free University of Berlin": ("Free University of Berlin", "Freie Universität Berlin", "FU Berlin"),
+    "Technical University of Berlin": ("Technical University of Berlin", "Technische Universität Berlin", "TU Berlin"),
+    "University of Cologne": ("University of Cologne", "Universität zu Köln"),
+    "University of Hamburg": ("University of Hamburg", "Universität Hamburg"),
+    "Kiel University": ("Kiel University", "Christian-Albrechts-Universität Kiel", "Christian-Albrechts-Universität zu Kiel"),
+    "University of Vienna": ("University of Vienna", "Universität Wien"),
+    "Vienna University of Economics and Business (WU)": (
+        "Vienna University of Economics and Business", "WU Wirtschaftsuniversität Wien", "Wirtschaftsuniversität Wien",
+        "WU Vienna",
+    ),
+    "TU Wien": ("TU Wien", "Technische Universität Wien", "Vienna University of Technology"),
+    "Tilburg University": ("Tilburg University", "Universiteit van Tilburg"),
+    "University of Amsterdam": ("University of Amsterdam", "Universiteit van Amsterdam"),
+    "Vrije Universiteit Amsterdam": ("Vrije Universiteit Amsterdam", "VU Amsterdam", "VU University Amsterdam"),
+    "Erasmus University Rotterdam": ("Erasmus University Rotterdam", "Erasmus Universiteit Rotterdam"),
+    "Utrecht University": ("Utrecht University", "Universiteit Utrecht"),
+    "University of Groningen": ("University of Groningen", "Rijksuniversiteit Groningen"),
+    "University of Copenhagen": ("University of Copenhagen", "Københavns Universitet"),
+    "Aarhus University": ("Aarhus University", "Aarhus Universitet"),
+    "Stockholm University": ("Stockholm University", "Stockholms Universitet"),
+    "University of Oslo": ("University of Oslo", "Universitetet i Oslo"),
+    "NHH Norwegian School of Economics": (
+        "NHH", "Norwegian School of Economics", "Norges Handelshøyskole", "NHH Norwegian School of Economics",
+    ),
+    "Pompeu Fabra University": ("Pompeu Fabra University", "Universitat Pompeu Fabra", "UPF"),
+    "Bocconi University": ("Bocconi University", "Università Commerciale Luigi Bocconi", "Università Bocconi"),
+    "University of Bologna": ("University of Bologna", "Alma Mater Studiorum - Università di Bologna", "Università di Bologna"),
+    "KU Leuven": ("KU Leuven", "Katholieke Universiteit Leuven"),
+}
+
+# Systems whose campuses are different institutions: the segment after the
+# name is kept ("University of California, Berkeley" is not "University of
+# California").
+_MULTI_CAMPUS = (
+    "university of california", "university of massachusetts", "university of texas", "university of north carolina",
+    "university of wisconsin", "university of illinois", "university of maryland", "university of michigan",
+    "university of minnesota", "university of colorado", "university of missouri", "university of nebraska",
+    "university of tennessee", "university of hawaii", "university of alabama", "university of london",
+    "university of south florida", "california state university", "state university of new york",
+    "city university of new york", "purdue university", "indiana university", "pennsylvania state university",
+    "penn state university", "rutgers university", "university of houston", "arizona state university",
+    "universite paris", "universidad nacional", "university of washington",
+)
+
+# Names shared by unrelated places in different countries: a country segment
+# is kept, in brackets, so "Universidad de los Andes, Chile" becomes
+# "Universidad de los Andes (Chile)" and joins that university.
+_NEEDS_COUNTRY = ("universidad de los andes", "queens university")
+
+# Leading sub-units dropped when a parent institution follows them.
+_SUBUNIT = re.compile(
+    r"^(the )?(department|dept|dep|dipartimento|departamento|departement|departament|faculty|faculdade|facultad"
+    r"|faculte|fakultat|school of|division|chair|lehrstuhl|unit|programme|program|graduate school of|institute of"
+    r"|institut fur|centre for|center for|research group|laboratory|lab|group|cluster|section|area)\b"
+)
+_PARENT = re.compile(
+    r"universi|college|hochschule|ecole|politecnico|polytechnic|institute of technology|school of economics"
+    r"|business school|school of management|school of business"
+)
+
+_COUNTRIES = frozenset("""
+usa us uk germany deutschland france italy italia spain espana portugal netherlands holland belgium luxembourg
+switzerland schweiz suisse austria osterreich denmark sweden norway finland iceland poland czechia slovakia
+hungary romania bulgaria greece turkey turkiye cyprus malta croatia slovenia serbia estonia latvia lithuania
+ukraine russia israel canada mexico brazil brasil argentina chile colombia peru venezuela ecuador uruguay
+paraguay bolivia china prc japan korea taiwan singapore india pakistan bangladesh nepal indonesia malaysia
+thailand vietnam philippines australia nigeria kenya ghana ethiopia egypt morocco tunisia algeria uganda
+tanzania rwanda uae qatar kuwait iran lebanon jordan ireland england scotland wales
+""".split()) | frozenset((
+    "united states", "united states of america", "united kingdom", "northern ireland", "czech republic",
+    "russian federation", "new zealand", "south africa", "south korea", "republic of korea", "hong kong",
+    "sri lanka", "saudi arabia", "united arab emirates", "viet nam", "the netherlands", "u s a", "u s", "u k",
+    "p r china", "pr china",
+))
+_US_STATES = frozenset("""
+alabama alaska arizona arkansas california colorado connecticut delaware florida georgia hawaii idaho illinois
+indiana iowa kansas kentucky louisiana maine maryland massachusetts michigan minnesota mississippi missouri
+montana nebraska nevada ohio oklahoma oregon pennsylvania tennessee texas utah vermont virginia washington
+wisconsin wyoming al ak az ar ca co ct de dc fl ga hi id il in ia ks ky la me md ma mi mn ms mo mt ne nv nh nj
+nm ny nc nd oh ok or pa ri sc sd tn tx ut vt va wa wv wi wy
+""".split())
+_MULTIWORD_STATES = (
+    "new hampshire", "new jersey", "new mexico", "new york", "north carolina", "north dakota", "rhode island",
+    "south carolina", "south dakota", "west virginia", "washington dc", "washington d c", "district of columbia",
+)
+
+_DASHES = re.compile(r"[‐-―−]")
+_ACRONYM_TAIL = re.compile(r"\s*\(([^()]*)\)\s*$")
+_FOLD = str.maketrans({"ß": "ss", "æ": "ae", "Æ": "ae", "ø": "o", "Ø": "o", "ł": "l", "Ł": "l", "đ": "d", "ı": "i"})
+
+
+def _fold(text: str) -> str:
+    """Lower-case ASCII words: accents off, punctuation and "&" to spaces."""
+    text = unicodedata.normalize("NFKD", text.translate(_FOLD))
+    text = "".join(ch for ch in text if not unicodedata.combining(ch)).casefold()
+    text = text.replace("&", " and ").replace("'", "").replace("’", "")
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", text).split())
+
+
+def _is_acronym(text: str) -> bool:
+    """"NBER", "LISER, CEPS/INSTEAD", "IfW", "DIW Berlin": a word with two capitals."""
+    return any(sum(ch.isupper() for ch in word) >= 2 for word in re.split(r"[\s,/;-]+", text))
+
+
+def institution_key(name: str | None) -> str:
+    """Match key: folded, no leading "the", no "at", no trailing acronym in brackets."""
+    if not name:
+        return ""
+    text = name.strip()
+    tail = _ACRONYM_TAIL.search(text)
+    if tail and tail.start() > 0 and _is_acronym(tail.group(1)):
+        text = text[:tail.start()]
+    words = _fold(text).split()
+    if words and words[0] == "the":
+        words = words[1:]
+    words = ["st" if w == "saint" else w for w in words if w != "at"]
+    return " ".join(words)
+
+
+def _clean(raw: str) -> str:
+    text, _ = fix_encoding(raw)
+    text = unicodedata.normalize("NFC", text)
+    text = _DASHES.sub("-", text)
+    text = " ".join(text.replace(" ", " ").split())
+    text = text.strip(" ,;")
+    if text.lower().startswith("the "):
+        text = text[4:]
+    return text
+
+
+def _split_segments(text: str) -> list[str]:
+    """Split on commas outside brackets."""
+    parts, depth, current = [], 0, []
+    for ch in text:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]" and depth:
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append("".join(current).strip())
+            current = []
+        else:
+            current.append(ch)
+    parts.append("".join(current).strip())
+    return [p for p in parts if p]
+
+
+def _is_country(folded: str) -> bool:
+    return folded in _COUNTRIES
+
+
+def _is_place_tag(folded: str) -> bool:
+    """A country, a US state or its code, a postcode-like segment."""
+    if not folded:
+        return True
+    if _is_country(folded) or folded in _US_STATES or folded in _MULTIWORD_STATES:
+        return True
+    words = folded.split()
+    # "Boston MA", "Stanford CA 94305", "New York NY"
+    if len(words) >= 2 and words[-1] in _US_STATES and len(words[-1]) == 2 and len(words) <= 4:
+        return True
+    return bool(re.search(r"\d", folded))
+
+
+def _is_subunit(folded: str) -> bool:
+    return bool(_SUBUNIT.match(folded))
+
+
+def _head(text: str) -> str:
+    """The institution part of "Department of X, Some University, City, Country"."""
+    segments = _split_segments(text)
+    if len(segments) <= 1:
+        return text
+    folded = [_fold(s) for s in segments]
+    start = 0
+    if _is_subunit(folded[0]):
+        for i in range(1, len(segments)):
+            if _PARENT.search(folded[i]) and not _is_subunit(folded[i]):
+                start = i
+                break
+        else:
+            return text
+    head, tail, tail_folded = segments[start], segments[start + 1:], folded[start + 1:]
+    head_key = folded[start]
+    if any(head_key == m for m in _MULTI_CAMPUS) and tail and not (
+        _is_subunit(tail_folded[0]) or _is_place_tag(tail_folded[0])
+    ):
+        head = f"{head}, {tail[0]}"
+        tail, tail_folded = tail[1:], tail_folded[1:]
+    if not tail:
+        return head
+    # Drop the tail only when it is made of sub-units and places, with at least
+    # one of them recognised as such; a city alone ("Melbourne") could be a
+    # campus, so the string is then kept whole.
+    if not any(_is_subunit(f) or _is_place_tag(f) for f in tail_folded):
+        return text if start == 0 else ", ".join(segments[start:])
+    head_folded = _fold(head)
+    if head_folded in _NEEDS_COUNTRY:
+        country = next((s for s, f in zip(tail, tail_folded) if _is_country(f)), None)
+        if country:
+            return f"{head} ({country})"
+    return head
+
+
+def _curated_index() -> dict[str, str]:
+    index: dict[str, str] = {}
+    for canonical, aliases in CURATED.items():
+        for name in (canonical, *aliases):
+            key = institution_key(name)
+            existing = index.get(key)
+            if existing and existing != canonical:
+                raise ValueError(f"Institution alias {name!r} maps to both {existing!r} and {canonical!r}")
+            index[key] = canonical
+    return index
+
+
+_CURATED_BY_KEY = _curated_index()
+
+
+def canonical_institution(raw: str | None) -> tuple[str, str] | None:
+    """(display name, match key) for an affiliation string, or None when empty.
+
+    Variants of one institution get the same key. The display name is the
+    curated name when there is one, otherwise the cleaned affiliation; the
+    database keeps the first display name it sees for a key.
+    """
+    if not raw or not raw.strip():
+        return None
+    text = _clean(raw)
+    if not text:
+        return None
+    for candidate in (text, _head(text)):
+        curated = _CURATED_BY_KEY.get(institution_key(candidate))
+        if curated:
+            return curated, institution_key(curated)
+    head = _head(text)
+    key = institution_key(head)
+    if not key:
+        return None
+    return head[:255], key[:255]
+
+
+def split_institution_list(value: str | None) -> list[str]:
+    """Split the ``institution`` query parameter: names joined by commas, a
+    comma inside a name written as "\\," (frontend ``joinInstitutions``)."""
+    if not value:
+        return []
+    out, current, i = [], [], 0
+    while i < len(value):
+        ch = value[i]
+        if ch == "\\" and i + 1 < len(value):
+            current.append(value[i + 1])
+            i += 2
+            continue
+        if ch == ",":
+            out.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+        i += 1
+    out.append("".join(current))
+    return [s.strip() for s in out if s.strip()]

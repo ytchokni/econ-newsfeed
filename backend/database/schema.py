@@ -74,13 +74,14 @@ REQUIRED_SCHEMA_QUERY = """SELECT (
             (TABLE_NAME = 'html_content' AND COLUMN_NAME = 'has_stored_content') OR
             (TABLE_NAME = 'html_content' AND COLUMN_NAME = 'extraction_retry_at') OR
             (TABLE_NAME = 'html_content' AND COLUMN_NAME = 'extracted_untruncated') OR
-            (TABLE_NAME = 'researchers' AND COLUMN_NAME = 'hidden'))) = 5
+            (TABLE_NAME = 'researchers' AND COLUMN_NAME = 'hidden') OR
+            (TABLE_NAME = 'researchers' AND COLUMN_NAME = 'institution_id'))) = 6
     AND (SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'html_content'
            AND INDEX_NAME IN ('idx_extraction_state', 'idx_extracted_at')) = 2
     AND (SELECT COUNT(*) FROM information_schema.TABLES
          WHERE TABLE_SCHEMA = DATABASE()
-           AND TABLE_NAME IN ('digest_deliveries', 'enrichment_daily_budget')) = 2
+           AND TABLE_NAME IN ('digest_deliveries', 'enrichment_daily_budget', 'institutions')) = 3
 ) AS schema_ready"""
 
 
@@ -166,8 +167,26 @@ _TABLE_DEFINITIONS = {
             description TEXT,
             description_updated_at DATETIME DEFAULT NULL,
             hidden BOOLEAN NOT NULL DEFAULT FALSE,
+            institution_id INT DEFAULT NULL,
             INDEX idx_name (last_name, first_name),
-            INDEX idx_affiliation (affiliation)
+            INDEX idx_affiliation (affiliation),
+            INDEX idx_institution (institution_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """,
+    # One row per institution (backend/institutions.py): researchers.affiliation
+    # keeps the string as found, researchers.institution_id points here. No
+    # foreign key: deleting an institution must never cascade to researchers.
+    "institutions": """
+        CREATE TABLE IF NOT EXISTS institutions (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            name VARCHAR(255) NOT NULL,
+            name_key VARCHAR(255) NOT NULL,
+            curated BOOLEAN NOT NULL DEFAULT FALSE,
+            ror_id VARCHAR(64) DEFAULT NULL,
+            openalex_id VARCHAR(64) DEFAULT NULL,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uq_name_key (name_key),
+            INDEX idx_name (name)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,
     "researcher_urls": """
@@ -1183,6 +1202,32 @@ def create_tables() -> None:
                             # column: fail startup (and retry) instead of
                             # serving errors. A lock-wait timeout is 1205.
                             logging.error("Migration: researchers.hidden: %s", e)
+                            raise
+
+                    # Canonical institution per researcher (backend/institutions.py);
+                    # filled on write and by scripts/harmonize_institutions.py.
+                    try:
+                        cursor.execute(
+                            "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+                            "AND TABLE_NAME = 'researchers' AND COLUMN_NAME = 'institution_id'")
+                        if cursor.fetchone()[0] == 0:
+                            cursor.execute("SELECT @@SESSION.lock_wait_timeout")
+                            previous_wait = cursor.fetchone()[0]
+                            cursor.execute("SET SESSION lock_wait_timeout = 30")
+                            try:
+                                # No ALGORITHM=INSTANT: researchers has a FULLTEXT
+                                # index (ft_name), see the hidden column above.
+                                cursor.execute("ALTER TABLE researchers ADD COLUMN institution_id INT "
+                                               "DEFAULT NULL, ADD INDEX idx_institution (institution_id)")
+                            finally:
+                                cursor.execute("SET SESSION lock_wait_timeout = %s", (previous_wait,))
+                            conn.commit()
+                            logging.info("Migration: added researchers.institution_id column")
+                    except Exception as e:
+                        if getattr(e, 'errno', None) not in (1060, 1061):
+                            # Researcher queries join on the column: fail startup
+                            # (and retry) instead of serving errors.
+                            logging.error("Migration: researchers.institution_id: %s", e)
                             raise
 
                     # Backfill has_top5_pub from existing data

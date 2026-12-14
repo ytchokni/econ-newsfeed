@@ -8,6 +8,7 @@ import { usePublications, useJelCodes, useFilterOptions, useResearcherOptions, u
 import { useAuth, useLoginModal } from "@/lib/auth";
 import { formatDate, formatDayUTC } from "@/lib/publication-utils";
 import type { FeedFilters, Publication } from "@/lib/types";
+import { joinInstitutions, splitInstitutions } from "@/lib/institution-list";
 import {
   FEED_PAGE_SIZE,
   FEED_VIEW_PARAM,
@@ -278,7 +279,7 @@ export default function NewsfeedContent() {
 
   /* ---------- filter data ---------- */
 
-  const selectedInstitutions = filters.institution ? filters.institution.split(",") : [];
+  const selectedInstitutions = splitInstitutions(filters.institution);
   const selectedJelCodes = filters.jel_code ? filters.jel_code.split(",") : [];
   const selectedResearchers = filters.researcher_id ? filters.researcher_id.split(",") : [];
 
@@ -318,7 +319,7 @@ export default function NewsfeedContent() {
     (selected: string[]) => {
       handleFilterChange({
         ...filters,
-        institution: selected.length > 0 ? selected.join(",") : undefined,
+        institution: selected.length > 0 ? joinInstitutions(selected) : undefined,
       });
     },
     [filters, handleFilterChange]
@@ -411,7 +412,7 @@ export default function NewsfeedContent() {
           const remaining = selectedInstitutions.filter((i) => i !== inst);
           handleFilterChange({
             ...filters,
-            institution: remaining.length > 0 ? remaining.join(",") : undefined,
+            institution: remaining.length > 0 ? joinInstitutions(remaining) : undefined,
           });
         },
       });

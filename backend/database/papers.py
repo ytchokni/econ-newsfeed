@@ -171,6 +171,7 @@ from backend.database.search_helpers import (
     name_search_words as _name_search_words,
     name_words_clause as _name_words_clause,
 )
+from backend.database.institutions import institution_filter as _institution_filter
 from backend.database.top_presets import (
     top5_venue_clause as _top5_venue_clause,
     top20_affiliation_clause as _top20_affiliation_clause,
@@ -210,9 +211,11 @@ def get_authors_for_papers(paper_ids: list[int]) -> dict[int, list[dict]]:
     placeholders = ",".join(["%s"] * len(paper_ids))
     rows = fetch_all(
         f"""
-        SELECT a.publication_id, r.id AS researcher_id, r.first_name, r.last_name, r.affiliation
+        SELECT a.publication_id, r.id AS researcher_id, r.first_name, r.last_name,
+               COALESCE(i.name, r.affiliation) AS affiliation
         FROM authorship a
         JOIN researchers r ON r.id = a.researcher_id AND r.hidden = FALSE
+        LEFT JOIN institutions i ON i.id = r.institution_id
         WHERE a.publication_id IN ({placeholders})
         ORDER BY a.publication_id, a.author_order
         """,
@@ -388,21 +391,13 @@ def search_feed_events(
     if institution_list and (not preset or preset in {
         "top5_rr_accepted", "top5_journals", "top5_and_field", "top100_repec",
     }):
-        if len(institution_list) == 1:
-            conditions.append(
-                "EXISTS (SELECT 1 FROM authorship a "
-                "JOIN researchers r ON r.id = a.researcher_id "
-                "WHERE a.publication_id = p.id AND r.affiliation LIKE %s)"
-            )
-            params.append(f"%{_escape_like(institution_list[0])}%")
-        else:
-            inst_likes = " OR ".join(["r.affiliation LIKE %s"] * len(institution_list))
-            conditions.append(
-                f"EXISTS (SELECT 1 FROM authorship a "
-                f"JOIN researchers r ON r.id = a.researcher_id "
-                f"WHERE a.publication_id = p.id AND ({inst_likes}))"
-            )
-            params.extend(f"%{_escape_like(i)}%" for i in institution_list)
+        inst_clause, inst_params = _institution_filter(institution_list)
+        conditions.append(
+            f"EXISTS (SELECT 1 FROM authorship a "
+            f"JOIN researchers r ON r.id = a.researcher_id "
+            f"WHERE a.publication_id = p.id AND {inst_clause})"
+        )
+        params.extend(inst_params)
 
     if preset == "top20":
         dept_clause, dept_params = _top20_affiliation_clause("r.affiliation")
