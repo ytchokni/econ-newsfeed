@@ -41,7 +41,7 @@ function setup() {
 async function reachCodeStep(user: ReturnType<typeof userEvent.setup>) {
   requestCode.mockResolvedValueOnce({ expires_in: 600, resend_after: 60 });
   await user.type(screen.getByLabelText("Email address"), "  Alice@Example.com ");
-  await user.click(screen.getByRole("button", { name: "Email me a sign-in code" }));
+  await user.click(screen.getByRole("button", { name: "Sign up" }));
   await screen.findByLabelText("Sign-in code");
 }
 
@@ -123,7 +123,7 @@ it("shows request errors and stays on the email step", async () => {
     new EmailLoginRequestError("Enter a valid email address.", "invalid_email", null),
   );
   await user.type(screen.getByLabelText("Email address"), "nope");
-  await user.click(screen.getByRole("button", { name: "Email me a sign-in code" }));
+  await user.click(screen.getByRole("button", { name: "Sign up" }));
 
   expect(await screen.findByRole("alert")).toHaveTextContent("Enter a valid email address.");
   expect(screen.queryByLabelText("Sign-in code")).not.toBeInTheDocument();

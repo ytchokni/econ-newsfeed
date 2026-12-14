@@ -106,12 +106,13 @@ export default function Header() {
       {/* Title section */}
       <div className="border-b-2 border-[var(--ink)]">
         <div className="max-w-[800px] mx-auto px-6 py-6 flex items-end justify-between gap-7">
-          <div className="flex items-center gap-[13px]">
+          {/* Back to the plain homepage: "/" with no query, so the feed's filters reset. */}
+          <Link href="/" aria-label="Econ Newsfeed home" className="flex items-center gap-[13px]">
             <span className="w-[13px] h-[13px] bg-[var(--accent)] inline-block mb-[5px]" />
             <h1 className="m-0 text-[35px] font-bold tracking-[-0.015em] leading-none">
               Econ Newsfeed
             </h1>
-          </div>
+          </Link>
           <p className="m-0 mb-[3px] font-serif italic text-sm leading-snug text-[var(--muted)] max-w-[250px] text-right">
             Stay up to date with new work from economists, the day it appears.
           </p>

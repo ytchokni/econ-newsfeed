@@ -139,7 +139,7 @@ export function EmailCodeLogin({ onSignedIn }: { onSignedIn: () => void }) {
         />
         {errorLine}
         <button type="submit" disabled={busy || !email.trim()} className={primaryButtonClass}>
-          {busy ? "Sending…" : "Email me a sign-in code"}
+          {busy ? "Sending…" : "Sign up"}
         </button>
         <p className="text-xs text-[var(--text-muted)]">
           No password needed. We&apos;ll create your account the first time you sign in.

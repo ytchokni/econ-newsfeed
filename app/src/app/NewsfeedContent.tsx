@@ -75,6 +75,18 @@ function filtersToParams(
   return params;
 }
 
+function parsePage(params: URLSearchParams): number {
+  const requested = Number(params.get("page"));
+  return Number.isSafeInteger(requested) && requested > 0 ? requested : 1;
+}
+
+/** The view a URL opens, written the way filtersToParams writes it. */
+function viewQueryFromUrl(params: URLSearchParams): string {
+  return filtersToParams(
+    filtersFromParams(params), parseTab(params.get("tab")), parsePage(params), parseFeedView(params),
+  ).toString();
+}
+
 function toLocalDate(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
@@ -173,10 +185,7 @@ export default function NewsfeedContent() {
   const [activeTab, setActiveTab] = useState<TabValue>(() =>
     parseTab(searchParams.get("tab"))
   );
-  const [page, setPage] = useState(() => {
-    const requested = Number(searchParams.get("page"));
-    return Number.isSafeInteger(requested) && requested > 0 ? requested : 1;
-  });
+  const [page, setPage] = useState(() => parsePage(searchParams));
   const [filters, setFilters] = useState<FeedFilters>(() => filtersFromParams(searchParams));
   const [feedView, setFeedView] = useState<FeedView>(() => parseFeedView(searchParams));
   // Signed-out visitors have only For You. While the session loads we can't
@@ -197,6 +206,32 @@ export default function NewsfeedContent() {
   const [datePreset, setDatePreset] = useState<DatePresetKey | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
+  // A link to the bare homepage (the header logo, the Feed tab) resets the
+  // feed to its default view: state is read from the URL only on mount, so
+  // without this the old filters would stay on screen under a clean URL. The
+  // URL writes below always carry ?tab=, so only a navigation lands on "".
+  const urlQuery = searchParams.toString();
+  const [previousUrlQuery, setPreviousUrlQuery] = useState(urlQuery);
+  if (urlQuery !== previousUrlQuery) {
+    setPreviousUrlQuery(urlQuery);
+    if (urlQuery === "") {
+      const home = new URLSearchParams();
+      setActiveTab(parseTab(null));
+      setPage(parsePage(home));
+      setFilters(filtersFromParams(home));
+      setFeedView(parseFeedView(home));
+      setDatePreset(null);
+      setDrawerOpen(false);
+    }
+  }
+
+  // The view the address bar describes, so a view it already shows (the
+  // default view at a bare "/" after a homepage link) keeps its clean URL.
+  const urlView = useRef<string | null>(null);
+  useEffect(() => {
+    urlView.current = viewQueryFromUrl(new URLSearchParams(urlQuery));
+  }, [urlQuery]);
+
   const isInitialMount = useRef(true);
   useEffect(() => {
     if (isInitialMount.current) {
@@ -205,6 +240,8 @@ export default function NewsfeedContent() {
     }
     const params = filtersToParams(filters, activeTab, page, feedView);
     const qs = params.toString();
+    if (qs === urlView.current) return;
+    urlView.current = qs;
     const next = qs ? `${pathname}?${qs}` : pathname;
     router.replace(next, { scroll: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps

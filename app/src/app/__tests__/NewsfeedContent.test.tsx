@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { SWRConfig } from "swr";
 import NewsfeedContent from "../NewsfeedContent";
 import type { PaginatedResponse, Publication } from "@/lib/types";
+import { defaultFeedUrl } from "@/lib/feed-params";
 
 const mockReplace = jest.fn();
 
@@ -312,6 +313,30 @@ describe("NewsfeedContent", () => {
       .map(([url]: [string]) => url)
       .filter((url: string) => url.includes("/api/publications"));
     expect(pubCalls.every((url: string) => !url.includes("preset="))).toBe(true);
+  });
+
+  it("resets to the default view when a link (the header logo) goes to the bare homepage", async () => {
+    window.history.replaceState({}, "", "?tab=all&search=trade");
+    mockFetch(page1);
+    const view = renderWithSWR(<NewsfeedContent />);
+    expect(await screen.findByRole("button", { name: "Remove Search: trade" })).toBeInTheDocument();
+
+    // A <Link href="/"> navigation: same mounted component, new URL.
+    window.history.replaceState({}, "", "/");
+    mockReplace.mockClear();
+    view.rerender(
+      <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>
+        <NewsfeedContent />
+      </SWRConfig>
+    );
+
+    expect(await screen.findByRole("button", { name: "Remove Top-5 & Top Field Journals" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove Search: trade" })).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(global.fetch).toHaveBeenCalledWith(defaultFeedUrl());
+    });
+    // The URL stays a clean "/".
+    expect(mockReplace).not.toHaveBeenCalled();
   });
 
   it("writes the All tab explicitly so it survives reopening the URL", async () => {
