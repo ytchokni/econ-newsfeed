@@ -39,6 +39,7 @@ def parse_rdf(path: str) -> dict | None:
         "login": None,
         "deceased": False,
     }
+    workplaces: list[dict] = []
     with open(path, encoding="utf-8", errors="ignore") as f:
         for line in f:
             if line.startswith("Name-First:"):
@@ -49,15 +50,31 @@ def parse_rdf(path: str) -> dict | None:
                 data["last_name"] = line.split(":", 1)[1].strip()
             elif line.startswith("Homepage:"):
                 data["homepage"] = line.split(":", 1)[1].strip()
-            elif line.startswith("Workplace-Name:") and not data["workplace"]:
-                data["workplace"] = line.split(":", 1)[1].strip()
-            elif line.startswith("Workplace-Location:") and not data["workplace_location"]:
-                data["workplace_location"] = line.split(":", 1)[1].strip()
+            elif line.startswith("Workplace-Name:"):
+                workplaces.append({"name": line.split(":", 1)[1].strip(), "homepage": None, "location": None})
+            elif line.startswith("Workplace-Homepage:") and workplaces:
+                workplaces[-1]["homepage"] = line.split(":", 1)[1].strip()
+            elif line.startswith("Workplace-Location:") and workplaces:
+                workplaces[-1]["location"] = line.split(":", 1)[1].strip()
             elif line.startswith("Last-Login-Date:"):
                 data["login"] = line.split(":", 1)[1].strip()
             elif line.startswith("Deceased:"):
                 data["deceased"] = True
+    # The first listed workplace is often a fellowship; with several, only
+    # the author's homepage domain decides, otherwise none is stored.
+    chosen = primary_workplace(workplaces, data["homepage"])
+    for place in workplaces:
+        if place["name"] == chosen:
+            data["workplace"], data["workplace_location"] = place["name"], place["location"]
+            break
     return data
+
+
+def primary_workplace(workplaces: list[dict], homepage: str | None) -> str | None:
+    from backend.enrichment.affiliation import Workplace, choose_primary
+    places = [Workplace(label=w["name"], lines=(w["name"],), share=None, homepage=w["homepage"])
+              for w in workplaces if w.get("name")]
+    return choose_primary(places, [homepage] if homepage else []).label
 
 
 def main():

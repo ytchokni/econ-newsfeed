@@ -35,6 +35,10 @@ def fetch_author_affiliation(openalex_author_id: str) -> str | None:
         resp.raise_for_status()
         data = resp.json()
         institution = data.get("last_known_institutions") or []
+        if len(institution) > 1:
+            # Several current institutions in no particular order: the first
+            # is no more the main one than the others, so store none.
+            return None
         if institution:
             return institution[0].get("display_name")
         # Fallback to legacy field
