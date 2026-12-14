@@ -26,9 +26,11 @@ registered homepage is one of the researcher's URLs or the stored
 affiliation is one of its workplaces. A value is replaced only when it is
 itself one of the profile's workplaces but not the main one (the import's
 signature); a stored value the profile does not list came from elsewhere or
-predates a move and is reported as ``kept_other_source`` (``--include-moved``
-replaces those too when the profile is confirmed by homepage). Apply and undo
-set ``institution_id`` with the affiliation (#354).
+predates a move and is reported as ``kept_other_source``, never replaced
+(a homepage-confirmed profile is the researcher's, not proof that RePEc is
+more current than that value). Apply and undo set ``institution_id`` with the
+affiliation (#354); undo recomputes it from the restored text rather than
+restoring ``institution_id_before`` from the backup.
 """
 from __future__ import annotations
 
@@ -99,7 +101,7 @@ def confirmation(person: dict, urls: list[str], author: dict, workplaces) -> str
 
 
 def decide(person: dict, own_pages: list[str], profile_url: str, author: dict, workplaces,
-           confirmed_by: str, include_moved: bool = False) -> dict:
+           confirmed_by: str) -> dict:
     """The state-file row for a researcher with a confirmed IDEAS profile."""
     homepages = list(own_pages) + ([author["homepage"]] if author.get("homepage") else [])
     choice = choose_primary(workplaces, homepages)
@@ -109,7 +111,7 @@ def decide(person: dict, own_pages: list[str], profile_url: str, author: dict, w
         outcome = "no_workplace" if not workplaces else "tie"
     elif same_institution(before, choice.label):
         outcome = "unchanged"
-    elif on_profile or (include_moved and confirmed_by == "homepage"):
+    elif on_profile:
         outcome = CHANGE
     else:
         outcome = "kept_other_source"
@@ -128,8 +130,7 @@ def skipped(person: dict, outcome: str, **extra) -> dict:
             "outcome": outcome, **extra}
 
 
-def resolve(person: dict, urls: list[str], by_last: dict, fetch, own_pages: list[str] | None = None,
-            include_moved: bool = False) -> dict:
+def resolve(person: dict, urls: list[str], by_last: dict, fetch, own_pages: list[str] | None = None) -> dict:
     """Find, confirm and evaluate one researcher's IDEAS profile.
 
     ``urls``: every tracked URL (confirms a profile's registered homepage);
@@ -154,8 +155,7 @@ def resolve(person: dict, urls: list[str], by_last: dict, fetch, own_pages: list
     if len(confirmed) != 1:
         return skipped(person, "unconfirmed" if not confirmed else "ambiguous_profile",
                        candidates=len(candidates))
-    return decide(person, urls if own_pages is None else own_pages, *confirmed[0],
-                  include_moved=include_moved)
+    return decide(person, urls if own_pages is None else own_pages, *confirmed[0])
 
 
 # ---------------------------------------------------------------- DB access
@@ -235,7 +235,7 @@ def cmd_scan(args) -> int:
                 by_last = build_index(parse_ideas_index(page["html"], page["url"]))
                 for person in group:
                     row = resolve(person, urls.get(person["id"], []), by_last, fetcher.fetch,
-                                  own_pages=own.get(person["id"], []), include_moved=args.include_moved)
+                                  own_pages=own.get(person["id"], []))
                     if row["outcome"] == "fetch_error":
                         counts["fetch_error"] += 1  # not recorded: retried next run
                         continue
@@ -281,8 +281,9 @@ def _write(pairs: list[tuple[int, str | None, str | None]], apply: bool, backup:
            undo_of: str | None = None) -> Counter:
     """Set affiliation from ``old`` to ``new`` where it still is ``old``.
 
-    ``institution_id`` follows the new value in the same UPDATE (#354), for
-    undo too. Writes the backup line before each UPDATE, inside the same
+    ``institution_id`` follows the new value in the same UPDATE (#354); for
+    undo that means it is recomputed from the restored text, not copied from
+    the backup's ``institution_id_before``. Writes the backup line before each UPDATE, inside the same
     transaction.
     """
     counts = Counter()
@@ -362,8 +363,6 @@ def main(argv=None) -> int:
     scan.add_argument("--ids", type=_ids)
     scan.add_argument("--limit", type=int, default=0)
     scan.add_argument("--all-tracked", action="store_true")
-    scan.add_argument("--include-moved", action="store_true",
-                      help="also replace values the profile does not list (homepage-confirmed only)")
     scan.add_argument("--delay", type=float, default=2.0, help="seconds between IDEAS requests")
     scan.add_argument("--max-requests", type=int, default=20000)
     scan.add_argument("--max-hours", type=float, default=14.0)

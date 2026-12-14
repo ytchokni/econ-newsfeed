@@ -136,12 +136,12 @@ def test_minority_share_is_replaced_by_the_main_workplace():
 def test_value_the_profile_does_not_list_is_kept():
     # Confirmed by homepage, but the stored value is not one of the profile's
     # workplaces: it came from elsewhere (or the person moved), not from the
-    # import's first-workplace bug, so it stays unless --include-moved.
+    # import's first-workplace bug, so it stays.
     urls = ["https://sites.google.com/view/ingridsandberg/home"]
     row = repair.resolve(person("Old College"), urls, INDEX, fetch_fixture("ideas_author.html"))
     assert (row["outcome"], row["confirmed_by"], row["after"]) == ("kept_other_source", "homepage", "Old College")
-    row = repair.resolve(person("Old College"), urls, INDEX, fetch_fixture("ideas_author.html"), include_moved=True)
-    assert (row["outcome"], row["after"]) == ("change", "Example University")
+    with pytest.raises(SystemExit):
+        repair.main(["scan", "--state", "x", "--include-moved"])
 
 
 def test_stale_profile_never_replaces_a_value_it_does_not_list():
