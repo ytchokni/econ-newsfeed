@@ -45,6 +45,8 @@ docs/
 *.png
 # Committed site assets (the Open Graph card referenced by app/src/lib/seo.ts).
 !app/public/og-image.png
+# Browser-tab and home-screen icons (app/src/app/icon.svg is the source).
+!app/src/app/apple-icon.png
 *.pem
 client_secret*.json
 
