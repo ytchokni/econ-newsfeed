@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useSyncExternalStore, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import PublicationCard from "@/components/PublicationCard";
 import EmptyState from "@/components/EmptyState";
 import type { Publication } from "@/lib/types";
@@ -67,10 +67,33 @@ export default function PublicationTabs({
 }) {
   const urlTab = useSyncExternalStore(subscribe, getUrlTab, getServerUrlTab);
   const tabRefs = useRef<Partial<Record<PublicationTabKey, HTMLButtonElement | null>>>({});
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  // On narrow screens the strip scrolls sideways; fade the edge that hides tabs.
+  const [overflow, setOverflow] = useState({ left: false, right: false });
+  const measure = useCallback(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 1;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setOverflow((o) => (o.left === left && o.right === right ? o : { left, right }));
+  }, []);
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [measure]);
 
   const visible = groups.filter((g) => g.publications.length > 0);
   // An unknown or empty tab in the URL falls back to the first non-empty one.
   const active = visible.find((g) => g.key === urlTab) ?? visible[0];
+  const activeKey = active?.key;
+
+  // Keep the selected tab in view, e.g. Early Stage opened from a link on a phone.
+  useEffect(() => {
+    if (activeKey) tabRefs.current[activeKey]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activeKey]);
 
   const select = useCallback((key: PublicationTabKey) => {
     const url = new URL(window.location.href);
@@ -106,38 +129,48 @@ export default function PublicationTabs({
 
   return (
     <div>
-      <div
-        role="tablist"
-        aria-label="Papers"
-        onKeyDown={onKeyDown}
-        className="flex overflow-x-auto [scrollbar-width:none] shadow-[inset_0_-1px_0_var(--line)] mb-5"
-      >
-        {visible.map((g) => {
-          const selected = g.key === active.key;
-          return (
-            <button
-              key={g.key}
-              ref={(el) => {
-                tabRefs.current[g.key] = el;
-              }}
-              type="button"
-              id={`papers-tab-${g.key}`}
-              role="tab"
-              aria-selected={selected}
-              aria-controls={`papers-panel-${g.key}`}
-              tabIndex={selected ? 0 : -1}
-              onClick={() => select(g.key)}
-              className={`shrink-0 whitespace-nowrap font-sans text-[15px] px-4 py-3 border-b-2 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)] ${
-                selected
-                  ? "text-[var(--ink)] font-semibold border-[var(--accent)]"
-                  : "text-[var(--muted)] font-medium border-transparent hover:text-[var(--ink)] hover:bg-[var(--line)]/30"
-              }`}
-            >
-              {g.label}{" "}
-              <span className="tabular-nums font-normal">({g.publications.length})</span>
-            </button>
-          );
-        })}
+      <div className="relative mb-5">
+        <div
+          ref={stripRef}
+          role="tablist"
+          aria-label="Papers"
+          onKeyDown={onKeyDown}
+          onScroll={measure}
+          className="flex overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden shadow-[inset_0_-1px_0_var(--line)]"
+        >
+          {visible.map((g) => {
+            const selected = g.key === active.key;
+            return (
+              <button
+                key={g.key}
+                ref={(el) => {
+                  tabRefs.current[g.key] = el;
+                }}
+                type="button"
+                id={`papers-tab-${g.key}`}
+                role="tab"
+                aria-selected={selected}
+                aria-controls={`papers-panel-${g.key}`}
+                tabIndex={selected ? 0 : -1}
+                onClick={() => select(g.key)}
+                className={`shrink-0 whitespace-nowrap font-sans text-sm sm:text-[15px] px-3 sm:px-4 py-3 border-b-2 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)] ${
+                  selected
+                    ? "text-[var(--ink)] font-semibold border-[var(--accent)]"
+                    : "text-[var(--muted)] font-medium border-transparent hover:text-[var(--ink)] hover:bg-[var(--line)]/30"
+                }`}
+              >
+                {g.label}{" "}
+                <span className="tabular-nums font-normal">({g.publications.length})</span>
+              </button>
+            );
+          })}
+        </div>
+        {overflow.left && (
+          <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 w-8 bg-linear-to-r from-[var(--bg)] to-transparent" />
+        )}
+        {overflow.right && (
+          <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-linear-to-l from-[var(--bg)] to-transparent" />
+        )}
       </div>
 
       {/* Every panel is rendered (inactive ones hidden), so crawlers see all papers. */}

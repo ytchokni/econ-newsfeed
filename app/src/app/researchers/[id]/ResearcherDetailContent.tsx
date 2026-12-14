@@ -66,7 +66,7 @@ export default function ResearcherDetailContent({
 
       {/* Hero card */}
       <div className="rounded-lg bg-[var(--bg-card)] shadow-card p-6 mb-8">
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
           <h1 className="font-serif text-2xl font-bold text-[var(--text-primary)]">
             {researcher.first_name} {researcher.last_name}
           </h1>
