@@ -77,6 +77,12 @@ def test_variants_share_one_institution(variants, expected):
     ("Indian Institute of Management, India, Ahmedabad", "Indian Institute of Management, India, Bangalore"),
     ("Federal Reserve Bank, USA, Dallas", "Federal Reserve Bank, USA, Boston"),
     ("Federal Reserve Bank, USA, Dallas", "Federal Reserve Bank"),
+    ("IIT, India, Delhi", "IIT, India, Bombay"),
+    ("Indian Institute of Technology (IIT), India, Delhi", "Indian Institute of Technology (IIT), India, Bombay"),
+    ("University of California (UC), USA, Berkeley", "University of California (UC), USA, Davis"),
+    ("UC, USA, Davis", "UC, USA, Irvine"),
+    ("Federal Reserve, USA, Dallas", "Federal Reserve, USA, Boston"),
+    ("Federal Reserve System, USA, Dallas", "Federal Reserve System, USA, Boston"),
     # Names in other scripts keep their letters in the key.
     ("京都情報大学院大学, Japan, Kyoto", "芝浦工業大学, Japan, Saitama"),
     ("Самарский университет, Russia, Samara", "Высшая школа экономики, Russia, Moscow"),
@@ -92,13 +98,15 @@ def test_distinct_institutions_stay_apart(a, b):
     ("Harvard University, Boston, MA, USA", "Harvard University, Boston (USA)"),
     ("Federal Reserve Bank, Dallas, TX", "Federal Reserve Bank, Dallas"),
     ("Ministry of Finance, Germany", "Ministry of Finance (Germany)"),
-    ("University of Essex, Department of Government, United Kingdom, Colchester", "University of Essex (UK)"),
-    ("Université Cote d'Azur, france, nice", "Université Cote d'Azur (France)"),
+    ("University of Essex, Department of Government, United Kingdom, Colchester", "University of Essex, Colchester (UK)"),
+    ("Université Cote d'Azur, france, nice", "Université Cote d'Azur, Nice (France)"),
     ("University of California, USA, Berkeley", "University of California, Berkeley"),
     ("Indian Institute of Technology, India, Delhi", "Indian Institute of Technology, Delhi (India)"),
     ("Federal Reserve Bank, USA, Dallas", "Federal Reserve Bank, Dallas (USA)"),
-    # A specific head's city after the country is only where it is.
-    ("Complexity Science Hub Vienna, Austria, Linz", "Complexity Science Hub Vienna (Austria)"),
+    ("IIT, India, Delhi", "IIT, Delhi (India)"),
+    # The city is kept for any uncurated name (a few needless splits, no list to maintain).
+    ("Complexity Science Hub Vienna, Austria, Linz", "Complexity Science Hub Vienna, Linz (Austria)"),
+    ("LMU, Germany, München", "LMU Munich"),
     # ... unless the rest is a curated name.
     ("Oxford University, UK, Oxford", "University of Oxford"),
     ("International Monetary Fund (IMF), United Kingdom, Cambridge", "International Monetary Fund (IMF)"),

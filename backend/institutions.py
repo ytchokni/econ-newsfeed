@@ -209,22 +209,6 @@ CURATED: dict[str, tuple[str, ...]] = {
     "KU Leuven": ("KU Leuven", "Katholieke Universiteit Leuven"),
 }
 
-# Generic heads whose city is the campus or branch: in ORCID order ("University
-# of California, USA, Berkeley") the city after the country is kept for these.
-_MULTI_CAMPUS = frozenset((
-    "university of california", "university of texas", "university of wisconsin", "university of illinois",
-    "university of michigan", "university of london", "university of massachusetts", "university of north carolina",
-    "university of maryland", "university of minnesota", "university of colorado", "university of missouri",
-    "university of nebraska", "university of tennessee", "university of hawaii", "university of alabama",
-    "university of washington", "university of houston", "state university of new york", "suny",
-    "city university of new york", "cuny", "california state university", "pennsylvania state university",
-    "penn state university", "purdue university", "indiana university", "rutgers university",
-    "arizona state university", "indian institute of technology", "indian institute of management",
-    "national institute of technology", "federal reserve bank", "universidad nacional", "universidad catolica",
-    "universite paris", "university of economics", "max planck institute", "central bank", "ministry of finance",
-    "national university", "state university", "technical university", "university of applied sciences",
-))
-
 # Names shared by unrelated places in different countries: their bracketed
 # acronym is part of the key ("(UANDES)" Chile, "(UNIANDES)" Colombia).
 _NEEDS_COUNTRY = ("universidad de los andes", "queens university")
@@ -368,8 +352,9 @@ def _country_name(segment: str) -> str:
     return segment.title() if segment.islower() else segment
 
 
-def _head(text: str) -> tuple[str, str | None]:
-    """(institution part, country) of "Department of X, Some University, City, Country".
+def _head(text: str) -> tuple[str, str, str | None]:
+    """(institution part, same without an ORCID-order city, country) of
+    "Department of X, Some University, City, Country".
 
     From the end, segments are dropped only while each is a recognised
     sub-unit or place: a country, a US state, a postcode, or a city right
@@ -378,10 +363,12 @@ def _head(text: str) -> tuple[str, str | None]:
     Dallas, TX" -> "Federal Reserve Bank, Dallas"), minus sub-units in between.
     A dropped country is returned so the caller can keep it: "Ministry of
     Finance, Germany" and "Ministry of Finance, Italy" stay two institutions.
+    A city after its country is kept too ("IIT, India, Delhi" is not "IIT,
+    India, Bombay"); the caller drops it only when the rest is a curated name.
     """
     segments = _split_segments(text)
     if len(segments) <= 1:
-        return text, None
+        return text, text, None
     folded = [_fold(s) for s in segments]
     start = 0
     if _is_subunit(folded[0]):
@@ -390,7 +377,7 @@ def _head(text: str) -> tuple[str, str | None]:
                 start = i
                 break
         else:
-            return text, None
+            return text, text, None
     head = segments[start]
     tail, tail_folded = segments[start + 1:], folded[start + 1:]
     country = campus = None
@@ -400,9 +387,9 @@ def _head(text: str) -> tuple[str, str | None]:
             if _is_country(last):
                 country = country or tail[-1]
         elif len(tail) >= 2 and _is_country(tail_folded[-2]):
-            # A city after its country; for a generic head it is the campus.
-            if folded[start] in _MULTI_CAMPUS and campus is None:
-                campus = tail[-1]
+            # A city after its country (ORCID order): may be the campus.
+            if campus is None:
+                campus = tail[-1].title() if tail[-1].islower() else tail[-1]
         else:
             break
         tail, tail_folded = tail[:-1], tail_folded[:-1]
@@ -412,10 +399,9 @@ def _head(text: str) -> tuple[str, str | None]:
         if not _is_subunit(f) and f not in seen:
             kept.append(seg)
             seen.add(f)
-    if campus and _fold(campus) not in seen:
-        kept.append(campus)
-    head = ", ".join([head, *kept])
-    return head, (_country_name(country) if country else None)
+    core = ", ".join([head, *kept])
+    full = ", ".join([core, campus]) if campus and _fold(campus) not in seen else core
+    return full, core, (_country_name(country) if country else None)
 
 
 def _curated_index() -> dict[str, str]:
@@ -445,8 +431,8 @@ def canonical_institution(raw: str | None) -> tuple[str, str] | None:
     text = _clean(raw)
     if not text:
         return None
-    head, country = _head(text)
-    for candidate in (text, head):
+    head, core, country = _head(text)
+    for candidate in (text, head, core):
         curated = _CURATED_BY_KEY.get(institution_key(candidate))
         if curated:
             return curated, institution_key(curated)
