@@ -209,6 +209,22 @@ CURATED: dict[str, tuple[str, ...]] = {
     "KU Leuven": ("KU Leuven", "Katholieke Universiteit Leuven"),
 }
 
+# Generic heads whose city is the campus or branch: in ORCID order ("University
+# of California, USA, Berkeley") the city after the country is kept for these.
+_MULTI_CAMPUS = frozenset((
+    "university of california", "university of texas", "university of wisconsin", "university of illinois",
+    "university of michigan", "university of london", "university of massachusetts", "university of north carolina",
+    "university of maryland", "university of minnesota", "university of colorado", "university of missouri",
+    "university of nebraska", "university of tennessee", "university of hawaii", "university of alabama",
+    "university of washington", "university of houston", "state university of new york", "suny",
+    "city university of new york", "cuny", "california state university", "pennsylvania state university",
+    "penn state university", "purdue university", "indiana university", "rutgers university",
+    "arizona state university", "indian institute of technology", "indian institute of management",
+    "national institute of technology", "federal reserve bank", "universidad nacional", "universidad catolica",
+    "universite paris", "university of economics", "max planck institute", "central bank", "ministry of finance",
+    "national university", "state university", "technical university", "university of applied sciences",
+))
+
 # Names shared by unrelated places in different countries: their bracketed
 # acronym is part of the key ("(UANDES)" Chile, "(UNIANDES)" Colombia).
 _NEEDS_COUNTRY = ("universidad de los andes", "queens university")
@@ -377,14 +393,16 @@ def _head(text: str) -> tuple[str, str | None]:
             return text, None
     head = segments[start]
     tail, tail_folded = segments[start + 1:], folded[start + 1:]
-    country = None
+    country = campus = None
     while tail:
         last = tail_folded[-1]
         if _is_subunit(last) or _is_place_tag(last):
             if _is_country(last):
                 country = country or tail[-1]
         elif len(tail) >= 2 and _is_country(tail_folded[-2]):
-            pass  # a city after its country
+            # A city after its country; for a generic head it is the campus.
+            if folded[start] in _MULTI_CAMPUS and campus is None:
+                campus = tail[-1]
         else:
             break
         tail, tail_folded = tail[:-1], tail_folded[:-1]
@@ -394,6 +412,8 @@ def _head(text: str) -> tuple[str, str | None]:
         if not _is_subunit(f) and f not in seen:
             kept.append(seg)
             seen.add(f)
+    if campus and _fold(campus) not in seen:
+        kept.append(campus)
     head = ", ".join([head, *kept])
     return head, (_country_name(country) if country else None)
 
@@ -451,7 +471,9 @@ def split_institution_list(value: str | None) -> InstitutionList:
     result = InstitutionList()
     if not value:
         return result
-    if "," in value and "\\" not in value:
+    # The frontend joins names with "," and never ", ", so only a list with
+    # ", " and no escapes can be an old link holding one comma name.
+    if ", " in value and "\\" not in value:
         result.whole = value.strip()
     out, current, i = [], [], 0
     while i < len(value):

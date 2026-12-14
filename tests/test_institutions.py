@@ -71,6 +71,12 @@ def test_variants_share_one_institution(variants, expected):
     ("Universidad Católica, Chile", "Universidad Católica"),
     ("Universidad Católica, Chile", "Universidad Católica, Argentina"),
     ("Universidad de los Andes (UANDES)", "Universidad de los Andes (UNIANDES)"),
+    # ORCID order ("Name, Country, City"): the city of a generic head is its campus.
+    ("University of California, USA, Berkeley", "University of California, USA, Los Angeles"),
+    ("Indian Institute of Technology, India, Delhi", "Indian Institute of Technology, India, Bombay"),
+    ("Indian Institute of Management, India, Ahmedabad", "Indian Institute of Management, India, Bangalore"),
+    ("Federal Reserve Bank, USA, Dallas", "Federal Reserve Bank, USA, Boston"),
+    ("Federal Reserve Bank, USA, Dallas", "Federal Reserve Bank"),
     # Names in other scripts keep their letters in the key.
     ("京都情報大学院大学, Japan, Kyoto", "芝浦工業大学, Japan, Saitama"),
     ("Самарский университет, Russia, Samara", "Высшая школа экономики, Russia, Moscow"),
@@ -88,6 +94,11 @@ def test_distinct_institutions_stay_apart(a, b):
     ("Ministry of Finance, Germany", "Ministry of Finance (Germany)"),
     ("University of Essex, Department of Government, United Kingdom, Colchester", "University of Essex (UK)"),
     ("Université Cote d'Azur, france, nice", "Université Cote d'Azur (France)"),
+    ("University of California, USA, Berkeley", "University of California, Berkeley"),
+    ("Indian Institute of Technology, India, Delhi", "Indian Institute of Technology, Delhi (India)"),
+    ("Federal Reserve Bank, USA, Dallas", "Federal Reserve Bank, Dallas (USA)"),
+    # A specific head's city after the country is only where it is.
+    ("Complexity Science Hub Vienna, Austria, Linz", "Complexity Science Hub Vienna (Austria)"),
     # ... unless the rest is a curated name.
     ("Oxford University, UK, Oxford", "University of Oxford"),
     ("International Monetary Fund (IMF), United Kingdom, Cambridge", "International Monetary Fund (IMF)"),
@@ -185,3 +196,4 @@ def test_old_unescaped_link_is_tried_as_one_name_first():
     assert sql.count("%s") == len(params)
     assert split_institution_list("University of California\\, Berkeley").whole is None
     assert split_institution_list("DIW Berlin").whole is None
+    assert split_institution_list("Harvard University,DIW Berlin").whole is None  # new-style list
