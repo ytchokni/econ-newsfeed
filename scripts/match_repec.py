@@ -9,6 +9,20 @@ from collections import defaultdict
 from urllib.parse import urlparse
 
 
+def primary_workplace(workplaces: list[dict], homepage: str | None) -> str | None:
+    """Main workplace of a ReDIF person record, or None when it is unclear.
+
+    Person records carry no shares, so several workplaces are decided only by
+    the author's homepage domain (``choose_primary``); the first listed one is
+    often a fellowship, not the employer.
+    """
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from backend.enrichment.affiliation import Workplace, choose_primary
+    places = [Workplace(label=w["name"], lines=(w["name"],), share=None, homepage=w["homepage"])
+              for w in workplaces if w.get("name")]
+    return choose_primary(places, [homepage] if homepage else []).label
+
+
 def parse_rdf_file(path: str) -> dict | None:
     """Parse a single ReDIF .rdf file into a dict.
 
@@ -16,6 +30,7 @@ def parse_rdf_file(path: str) -> dict | None:
     Extracts: name_first, name_last, name_full, workplace, homepage, handle.
     """
     fields: dict[str, str] = {}
+    workplaces: list[dict] = []
     current_key: str | None = None
 
     with open(path, encoding="utf-8-sig", errors="replace") as f:
@@ -39,8 +54,11 @@ def parse_rdf_file(path: str) -> dict | None:
                     fields["name_full"] = value
                     current_key = "name_full"
                 elif key == "Workplace-Name":
-                    fields["workplace"] = value
+                    workplaces.append({"name": value, "homepage": None})
                     current_key = "workplace"
+                elif key == "Workplace-Homepage" and workplaces:
+                    workplaces[-1]["homepage"] = value
+                    current_key = None
                 elif key == "Homepage":
                     fields["homepage"] = value
                     current_key = "homepage"
@@ -58,7 +76,7 @@ def parse_rdf_file(path: str) -> dict | None:
         return None
 
     fields.setdefault("name_full", f"{fields['name_first']} {fields['name_last']}")
-    fields.setdefault("workplace", "")
+    fields["workplace"] = primary_workplace(workplaces, fields["homepage"]) or ""
     fields.setdefault("handle", "")
 
     return fields
