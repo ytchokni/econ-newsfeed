@@ -315,28 +315,86 @@ describe("NewsfeedContent", () => {
     expect(pubCalls.every((url: string) => !url.includes("preset="))).toBe(true);
   });
 
-  it("resets to the default view when a link (the header logo) goes to the bare homepage", async () => {
-    window.history.replaceState({}, "", "?tab=all&search=trade");
-    mockFetch(page1);
-    const view = renderWithSWR(<NewsfeedContent />);
-    expect(await screen.findByRole("button", { name: "Remove Search: trade" })).toBeInTheDocument();
+  describe("follows URL changes it did not make", () => {
+    // A client navigation (a <Link>, Back, Forward) keeps the feed mounted
+    // and changes only the URL.
+    function navigate(view: ReturnType<typeof renderWithSWR>, url: string) {
+      window.history.pushState({}, "", url);
+      view.rerender(
+        <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>
+          <NewsfeedContent />
+        </SWRConfig>
+      );
+    }
 
-    // A <Link href="/"> navigation: same mounted component, new URL.
-    window.history.replaceState({}, "", "/");
-    mockReplace.mockClear();
-    view.rerender(
-      <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>
-        <NewsfeedContent />
-      </SWRConfig>
-    );
+    async function expectFiltered() {
+      expect(await screen.findByRole("button", { name: "Remove Search: trade" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Remove Top-5 & Top Field Journals" })).not.toBeInTheDocument();
+    }
 
-    expect(await screen.findByRole("button", { name: "Remove Top-5 & Top Field Journals" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Remove Search: trade" })).not.toBeInTheDocument();
-    await waitFor(() => {
-      expect(global.fetch).toHaveBeenCalledWith(defaultFeedUrl());
+    async function expectDefault() {
+      expect(await screen.findByRole("button", { name: "Remove Top-5 & Top Field Journals" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Remove Search: trade" })).not.toBeInTheDocument();
+    }
+
+    it("resets to the default view when the header logo goes to the bare homepage", async () => {
+      window.history.replaceState({}, "", "?tab=all&search=trade");
+      mockFetch(page1);
+      const view = renderWithSWR(<NewsfeedContent />);
+      await expectFiltered();
+
+      mockReplace.mockClear();
+      navigate(view, "/");
+
+      await expectDefault();
+      await waitFor(() => {
+        expect(global.fetch).toHaveBeenCalledWith(defaultFeedUrl());
+      });
+      // The URL stays a clean "/".
+      expect(mockReplace).not.toHaveBeenCalled();
     });
-    // The URL stays a clean "/".
-    expect(mockReplace).not.toHaveBeenCalled();
+
+    it("restores the filtered view on Back after the logo, and the default on Forward", async () => {
+      window.history.replaceState({}, "", "?tab=all&search=trade");
+      mockFetch(page1);
+      const view = renderWithSWR(<NewsfeedContent />);
+      await expectFiltered();
+
+      navigate(view, "/");
+      await expectDefault();
+
+      mockReplace.mockClear();
+      navigate(view, "/?tab=all&search=trade"); // Back
+      await expectFiltered();
+
+      navigate(view, "/"); // Forward
+      await expectDefault();
+      // Each URL already described its view: nothing was written back.
+      expect(mockReplace).not.toHaveBeenCalled();
+    });
+
+    it("follows a link to another feed view while mounted", async () => {
+      mockFetch(page1);
+      const view = renderWithSWR(<NewsfeedContent />);
+      await expectDefault();
+
+      navigate(view, "/?tab=all&search=trade");
+      await expectFiltered();
+    });
+
+    it("ignores the echo of its own URL write", async () => {
+      mockFetch(page1);
+      const user = userEvent.setup();
+      const view = renderWithSWR(<NewsfeedContent />);
+      await user.click(screen.getByRole("button", { name: "Remove Top-5 & Top Field Journals" }));
+      expect(mockReplace).toHaveBeenLastCalledWith("/?tab=publications", { scroll: false });
+
+      mockReplace.mockClear();
+      navigate(view, "/?tab=publications");
+
+      expect(screen.queryByRole("region", { name: "Applied filters" })).not.toBeInTheDocument();
+      expect(mockReplace).not.toHaveBeenCalled();
+    });
   });
 
   it("writes the All tab explicitly so it survives reopening the URL", async () => {

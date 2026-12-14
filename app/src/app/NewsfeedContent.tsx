@@ -206,22 +206,24 @@ export default function NewsfeedContent() {
   const [datePreset, setDatePreset] = useState<DatePresetKey | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  // A link to the bare homepage (the header logo, the Feed tab) resets the
-  // feed to its default view: state is read from the URL only on mount, so
-  // without this the old filters would stay on screen under a clean URL. The
-  // URL writes below always carry ?tab=, so only a navigation lands on "".
+  // State is read from the URL on mount and written back to it below. When
+  // the URL changes for another reason (the header logo or Feed tab going to
+  // a bare "/", Back and Forward, a link to another feed view), the feed
+  // follows it. The echo of our own router.replace describes the view the
+  // state already shows, so it changes nothing. (An older echo that lands
+  // after a newer change briefly shows the older view; the newer echo follows.)
   const urlQuery = searchParams.toString();
   const [previousUrlQuery, setPreviousUrlQuery] = useState(urlQuery);
   if (urlQuery !== previousUrlQuery) {
     setPreviousUrlQuery(urlQuery);
-    if (urlQuery === "") {
-      const home = new URLSearchParams();
-      setActiveTab(parseTab(null));
-      setPage(parsePage(home));
-      setFilters(filtersFromParams(home));
-      setFeedView(parseFeedView(home));
-      setDatePreset(null);
-      setDrawerOpen(false);
+    const url = new URLSearchParams(urlQuery);
+    if (viewQueryFromUrl(url) !== filtersToParams(filters, activeTab, page, feedView).toString()) {
+      const next = filtersFromParams(url);
+      setActiveTab(parseTab(url.get("tab")));
+      setPage(parsePage(url));
+      setFilters(next);
+      setFeedView(parseFeedView(url));
+      if (next.since !== filters.since || next.until !== filters.until) setDatePreset(null);
     }
   }
 
