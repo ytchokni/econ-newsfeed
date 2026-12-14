@@ -77,11 +77,20 @@ def append_researcher_snapshot(researcher_id: int, position: str | None, affilia
                    VALUES (%s, %s, %s, %s, %s, %s, %s)""",
                 (researcher_id, position, affiliation, description, now, source_url, content_hash),
             )
+            # The institution follows the affiliation (a move from Harvard to
+            # MIT must not keep showing and filtering as Harvard).
+            from backend.database.institutions import cursor_institution_id
+            try:
+                institution_id = cursor_institution_id(cursor, affiliation)
+            except Exception as e:  # grouping only; the snapshot still saves
+                logging.warning("Could not resolve institution for researcher %s: %s", researcher_id, e)
+                institution_id = None
             cursor.execute(
                 """UPDATE researchers
-                   SET position = %s, affiliation = %s, description = %s, description_updated_at = %s
+                   SET position = %s, affiliation = %s, institution_id = %s,
+                       description = %s, description_updated_at = %s
                    WHERE id = %s""",
-                (position, affiliation, description, now, researcher_id),
+                (position, affiliation, institution_id, description, now, researcher_id),
             )
             conn.commit()
     logging.info(f"Researcher snapshot appended for id={researcher_id}")

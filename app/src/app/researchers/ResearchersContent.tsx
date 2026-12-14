@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { useFilterOptions, useResearchersPage } from "@/lib/api";
 import type { ResearcherFilters } from "@/lib/types";
+import { joinInstitutions, splitInstitutions } from "@/lib/institution-list";
 import ResearcherCard from "@/components/ResearcherCard";
 import ResearcherCardSkeleton from "@/components/ResearcherCardSkeleton";
 import ErrorMessage from "@/components/ErrorMessage";
@@ -105,7 +106,7 @@ export default function ResearchersContent() {
     value: f.slug,
   }));
 
-  const selectedInstitutions = filters.institution ? filters.institution.split(",") : [];
+  const selectedInstitutions = splitInstitutions(filters.institution);
   const selectedPositions = filters.position ? filters.position.split(",") : [];
   const selectedFields = filters.field ? filters.field.split(",") : [];
 
@@ -113,7 +114,7 @@ export default function ResearchersContent() {
     setPage(1);
     setFilters((prev) => ({
       ...prev,
-      institution: selected.length > 0 ? selected.join(",") : undefined,
+      institution: selected.length > 0 ? joinInstitutions(selected) : undefined,
     }));
   }, []);
 
@@ -156,7 +157,7 @@ export default function ResearchersContent() {
           const remaining = selectedInstitutions.filter((i) => i !== inst);
           handleFilterChange({
             ...filters,
-            institution: remaining.length > 0 ? remaining.join(",") : undefined,
+            institution: remaining.length > 0 ? joinInstitutions(remaining) : undefined,
           });
         },
       });

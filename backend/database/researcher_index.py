@@ -634,12 +634,14 @@ def suggest_query(query: str, corrections: dict[str, str], display_name: str) ->
 # ---------------------------------------------------------------------------
 
 INDEX_SQL = """
-    SELECT r.id, r.first_name, r.last_name, r.affiliation,
+    SELECT r.id, r.first_name, r.last_name,
+           CONCAT_WS(' ', i.name, r.affiliation) AS affiliation,
            COALESCE(pc.cnt, 0) AS pubs,
            CASE WHEN r.openalex_author_id IS NOT NULL OR EXISTS
                 (SELECT 1 FROM researcher_urls ru WHERE ru.researcher_id = r.id)
            THEN 1 ELSE 0 END AS validated
     FROM researchers r
+    LEFT JOIN institutions i ON i.id = r.institution_id
     LEFT JOIN (SELECT researcher_id, COUNT(*) AS cnt FROM authorship GROUP BY researcher_id) pc
       ON pc.researcher_id = r.id
     WHERE r.hidden = FALSE

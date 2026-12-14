@@ -25,6 +25,9 @@ from backend.database.search_helpers import (
     escape_like as _escape_like,
 )
 from backend.database import researcher_index as _researcher_index
+from backend.database.institutions import institution_filter as _institution_filter
+from backend.database.institutions import institution_id_for as _institution_id_for
+from backend.institutions import split_institution_list
 from backend.database.top_presets import (
     top5_publication_clause as _top5_publication_clause,
     top5_venue_clause as _top5_venue_clause,
@@ -732,9 +735,16 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
     if _fetch_one(*name_optout_query(first_name, last_name)):
         logging.info("Not re-creating opted-out researcher (name matches a removal request)")
         return None
+    institution_id = None
+    if affiliation:
+        try:
+            institution_id = _institution_id_for(affiliation, fetch_one_fn=_fetch_one, execute_fn=_execute)
+        except Exception as e:  # grouping only; never block creating the researcher
+            logging.warning("Could not resolve institution for %r: %s", affiliation, e)
     new_id = _execute(
-        "INSERT INTO researchers (first_name, last_name, position, affiliation, openalex_author_id) VALUES (%s, %s, %s, %s, %s)",
-        (first_name, last_name, position, affiliation, openalex_author_id),
+        "INSERT INTO researchers (first_name, last_name, position, affiliation, institution_id, openalex_author_id) "
+        "VALUES (%s, %s, %s, %s, %s, %s)",
+        (first_name, last_name, position, affiliation, institution_id, openalex_author_id),
     )
     return new_id
 
@@ -1223,8 +1233,10 @@ def get_researcher_detail(researcher_id: int) -> dict | None:
     description, openalex_author_id. Returns None if not found or hidden.
     """
     return fetch_one(
-        "SELECT id, first_name, last_name, position, affiliation, description, "
-        "openalex_author_id FROM researchers WHERE id = %s AND hidden = FALSE",
+        "SELECT r.id, r.first_name, r.last_name, r.position, "
+        "COALESCE(i.name, r.affiliation) AS affiliation, r.description, r.openalex_author_id "
+        "FROM researchers r LEFT JOIN institutions i ON i.id = r.institution_id "
+        "WHERE r.id = %s AND r.hidden = FALSE",
         (researcher_id,),
     )
 
@@ -1296,8 +1308,10 @@ def search_researchers(
 
     rows = fetch_all(
         f"""
-        SELECT r.id, r.first_name, r.last_name, r.position, r.affiliation, r.description
+        SELECT r.id, r.first_name, r.last_name, r.position,
+               COALESCE(i.name, r.affiliation) AS affiliation, r.description
         FROM researchers r
+        LEFT JOIN institutions i ON i.id = r.institution_id
         {where}
         ORDER BY r.last_name, r.first_name, r.id
         LIMIT %s OFFSET %s
@@ -1348,8 +1362,9 @@ def _directory_conditions(
     ])
 
     if institution:
-        conditions.append("r.affiliation LIKE %s")
-        params.append(f"%{_escape_like(institution)}%")
+        inst_clause, inst_params = _institution_filter(split_institution_list(institution))
+        conditions.append(inst_clause)
+        params.extend(inst_params)
 
     if position:
         conditions.append("r.position LIKE %s")
@@ -1436,8 +1451,10 @@ def _search_ranked(
     placeholders = ",".join(["%s"] * len(page))
     found = fetch_all(
         f"""
-        SELECT r.id, r.first_name, r.last_name, r.position, r.affiliation, r.description
+        SELECT r.id, r.first_name, r.last_name, r.position,
+               COALESCE(i.name, r.affiliation) AS affiliation, r.description
         FROM researchers r
+        LEFT JOIN institutions i ON i.id = r.institution_id
         WHERE {" AND ".join(conditions)} AND r.id IN ({placeholders})
         """,
         (*params, *[m.researcher_id for m in page]),
@@ -1494,9 +1511,11 @@ def search_researcher_options(*, search: str = "", researcher_ids: list[int] | N
     if researcher_ids:
         placeholders = ",".join(["%s"] * len(researcher_ids))
         return fetch_all(
-            f"SELECT id, CONCAT_WS(' ', first_name, last_name) AS name, affiliation "
-            f"FROM researchers WHERE id IN ({placeholders}) AND hidden = FALSE "
-            f"ORDER BY last_name, first_name LIMIT 50",
+            f"SELECT r.id, CONCAT_WS(' ', r.first_name, r.last_name) AS name, "
+            f"COALESCE(i.name, r.affiliation) AS affiliation "
+            f"FROM researchers r LEFT JOIN institutions i ON i.id = r.institution_id "
+            f"WHERE r.id IN ({placeholders}) AND r.hidden = FALSE "
+            f"ORDER BY r.last_name, r.first_name LIMIT 50",
             tuple(researcher_ids),
         )
     words = _researcher_index.query_words(search)
@@ -1507,8 +1526,10 @@ def search_researcher_options(*, search: str = "", researcher_ids: list[int] | N
         return []
     placeholders = ",".join(["%s"] * len(ids))
     rows = fetch_all(
-        f"SELECT id, CONCAT_WS(' ', first_name, last_name) AS name, affiliation "
-        f"FROM researchers WHERE id IN ({placeholders}) AND hidden = FALSE",
+        f"SELECT r.id, CONCAT_WS(' ', r.first_name, r.last_name) AS name, "
+        f"COALESCE(i.name, r.affiliation) AS affiliation "
+        f"FROM researchers r LEFT JOIN institutions i ON i.id = r.institution_id "
+        f"WHERE r.id IN ({placeholders}) AND r.hidden = FALSE",
         tuple(ids),
     )
     by_id = {row["id"]: row for row in rows}

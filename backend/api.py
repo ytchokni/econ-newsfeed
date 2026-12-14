@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 
+from backend.institutions import split_institution_list
 from backend.database.connection import as_worker
 from backend.database import (
     connection_scope,
@@ -301,7 +302,7 @@ def _parse_feed_filters(
 ) -> tuple[list[str], list[str], datetime | None, datetime | None]:
     """Parse and validate shared filter params. Returns (status_list, institution_list, since_dt, until_dt)."""
     status_list = [s.strip() for s in status.split(",") if s.strip()] if status else []
-    institution_list = [i.strip() for i in institution.split(",") if i.strip()] if institution else []
+    institution_list = split_institution_list(institution)
 
     for s in status_list:
         if s not in FILTER_VALID_STATUSES:
@@ -1314,9 +1315,15 @@ def list_jel_codes(request: Request, response: Response):
 @limiter.limit("30/minute", exempt_when=is_internal)
 def get_filter_options(request: Request, response: Response):
     def _fetch():
+        # One entry per canonical institution; affiliations not resolved yet
+        # (before scripts/harmonize_institutions.py has run) are listed as found.
         institutions = fetch_all(
+            "SELECT DISTINCT i.name AS affiliation FROM institutions i "
+            "JOIN researchers r ON r.institution_id = i.id AND r.hidden = FALSE "
+            "UNION "
             "SELECT DISTINCT affiliation FROM researchers "
-            "WHERE affiliation IS NOT NULL AND affiliation != '' AND hidden = FALSE "
+            "WHERE institution_id IS NULL AND affiliation IS NOT NULL AND affiliation != '' "
+            "AND hidden = FALSE "
             "ORDER BY affiliation"
         )
         positions = fetch_all(

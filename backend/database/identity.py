@@ -522,6 +522,10 @@ def merge_researcher_into(cursor, canonical_id: int, duplicate_id: int) -> bool:
         params.append(bool(duplicate['has_top5_pub']))
     if sets:
         cursor.execute(f"UPDATE researchers SET {', '.join(sets)} WHERE id = %s", (*params, canonical_id))
+    if "affiliation" in present and not canonical['affiliation'] and duplicate['affiliation']:
+        # The survivor took the duplicate's affiliation: give it the institution too.
+        from backend.database.institutions import sync_researcher_institution
+        sync_researcher_institution(canonical_id, cursor=cursor)
 
     logger.info("Merged researcher #%s (%s %s) into #%s (%s %s)",
                 duplicate_id, duplicate['first_name'], duplicate['last_name'],

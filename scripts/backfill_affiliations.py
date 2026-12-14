@@ -14,6 +14,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from backend.database import execute_query, fetch_all
+from backend.database.institutions import sync_researcher_institution
 from backend.enrichment.openalex import OPENALEX_BASE_URL, _get_session, _get_with_retry
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -77,6 +78,7 @@ def main():
                     "UPDATE researchers SET affiliation = %s WHERE id = %s AND affiliation IS NULL",
                     (affiliation, r["id"]),
                 )
+                sync_researcher_institution(r["id"])
             updated += 1
         else:
             logger.info(

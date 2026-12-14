@@ -66,8 +66,10 @@ def _connect():
         CREATE TABLE researchers (
             id INTEGER PRIMARY KEY, first_name TEXT, last_name TEXT, position TEXT,
             affiliation TEXT, description TEXT, openalex_author_id TEXT,
-            has_top5_pub INTEGER DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0
+            has_top5_pub INTEGER DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0,
+            institution_id INTEGER
         );
+        CREATE TABLE institutions (id INTEGER PRIMARY KEY, name TEXT, name_key TEXT);
         CREATE TABLE researcher_urls (researcher_id INTEGER);
         CREATE TABLE authorship (publication_id INTEGER, researcher_id INTEGER);
     """)
@@ -219,6 +221,35 @@ def test_chooser_uses_the_same_normalisation(db):
 def test_institution_filter_still_applies_to_search(db):
     assert ids("Rieger", institution="German Institute") == [1]
     assert ids("Chang", institution="Nowhere") == []
+
+
+def test_institution_filter_uses_the_canonical_institution(db):
+    db.execute("INSERT INTO institutions VALUES (1, 'DIW Berlin', 'diw berlin')")
+    db.execute("UPDATE researchers SET institution_id = 1 WHERE id = 1")
+    # Any name of the institution finds it; the card shows the canonical name.
+    for value in ("DIW Berlin", "DIW", "Deutsches Institut für Wirtschaftsforschung"):
+        assert ids("Rieger", institution=value) == [1]
+    rows, _ = researchers.search_researchers(search="Rieger", institution="DIW", limit=10)
+    assert rows[0]["affiliation"] == "DIW Berlin"
+    # Several institutions, one with a comma in its name.
+    assert ids("Rieger", institution="Nowhere\\, Somewhere,DIW Berlin") == [1]
+
+
+def test_institution_filter_substring_and_old_comma_links(db):
+    db.execute("INSERT INTO institutions VALUES (2, 'Harvard University', 'harvard university')")
+    db.execute("INSERT INTO institutions VALUES (3, 'University of California, Berkeley', "
+               "'university of california berkeley')")
+    db.execute("INSERT INTO institutions VALUES (4, 'University of California', 'university of california')")
+    db.execute("UPDATE researchers SET institution_id = 2 WHERE id = 1")
+    db.execute("UPDATE researchers SET institution_id = 3 WHERE id = 2")
+    db.execute("UPDATE researchers SET institution_id = 4 WHERE id = 4")
+    # No institution is called "Harv": a substring of the canonical name.
+    assert ids("Rieger", institution="Harv") == [1]
+    # An exact name does not also match longer names that contain it.
+    assert ids("Rieger", institution="University of California") == [4]
+    # A link from before escaping: the whole value names one institution.
+    assert ids("Rieger", institution="University of California, Berkeley") == [2]
+    assert ids("Rieger", institution="University of California\\, Berkeley") == [2]
 
 
 def test_pagination_follows_the_ranking(db):

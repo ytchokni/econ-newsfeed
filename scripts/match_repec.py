@@ -290,6 +290,7 @@ def parse_import_csv(path: str) -> list[dict]:
 def import_matches(csv_path: str) -> None:
     """Import approved matches from reviewed CSV into the database."""
     from backend.database.connection import execute_query
+    from backend.database.institutions import sync_researcher_institution
     from backend.database.researchers import add_researcher_url
     rows = parse_import_csv(csv_path)
     urls_added = 0
@@ -307,6 +308,7 @@ def import_matches(csv_path: str) -> None:
                 "UPDATE researchers SET affiliation = %s WHERE id = %s AND affiliation IS NULL",
                 (workplace, rid),
             )
+            sync_researcher_institution(rid)
             affil_updated += 1
             seen_ids.add(rid)
     print(f"Import complete: {urls_added} URLs added, {affil_updated} affiliations backfilled")

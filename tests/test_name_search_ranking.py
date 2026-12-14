@@ -45,8 +45,10 @@ def _connect():
         CREATE TABLE researchers (
             id INTEGER PRIMARY KEY, first_name TEXT, last_name TEXT, position TEXT,
             affiliation TEXT, description TEXT, openalex_author_id TEXT,
-            has_top5_pub INTEGER DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0
+            has_top5_pub INTEGER DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0,
+            institution_id INTEGER
         );
+        CREATE TABLE institutions (id INTEGER PRIMARY KEY, name TEXT, name_key TEXT);
         CREATE TABLE researcher_urls (researcher_id INTEGER);
         CREATE TABLE authorship (publication_id INTEGER, researcher_id INTEGER);
         CREATE TABLE papers (

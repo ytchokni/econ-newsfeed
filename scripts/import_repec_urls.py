@@ -15,6 +15,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from backend.database import execute_query, fetch_all, fetch_one
+from backend.database.institutions import sync_researcher_institution
 from backend.database.optouts import name_optout_query
 from backend.database.researchers import add_researcher_url
 
@@ -182,6 +183,7 @@ def main():
                 (c["full_first_name"], c["last_name"]),
             )
             if row:
+                sync_researcher_institution(row["id"])
                 add_researcher_url(row["id"], "personal", c["homepage"])
         created += 1
 
