@@ -290,3 +290,54 @@ def test_dry_run_reports_without_writing(db):
     db["snap"].assert_not_called()
     db["check"].assert_not_called()
     assert report[0]["before"] == "University of Pittsburgh" and report[0]["after"] == "Johns Hopkins University"
+
+
+# ---------------------------------------------------------------- review round 2: past and other ties
+
+STORED = "University of Mannheim"
+
+
+@pytest.mark.parametrize("value, page", [
+    ("Bundesbank", "Previously, I was a research assistant at the Bundesbank."),
+    ("Boston University", "Before coming here I was an assistant professor at Boston University."),
+    ("Boston University", "From 2015 to 2020 I was Assistant Professor at Boston University."),
+    ("Princeton University", "I was a postdoc at Princeton University (2019-2021)."),
+    ("Princeton University", "My PhD advisor was Professor Smith at Princeton University."),
+    ("Yale University", "I am a professor at Tilburg University. Co-authors: John Smith (Yale University), Ann Lee."),
+    ("IZA", "I am also a member of IZA."),
+    ("IZA", "Research fellow at IZA and CESifo."),
+    ("Boston University", "Assistant Professor, Boston University, 2016-2021."),
+])
+def test_past_and_other_ties_never_replace(value, page):
+    assert not pa.strong_enough_to_replace(value, STORED, page)
+
+
+def test_a_cue_in_the_next_sentence_does_not_reach_back():
+    page = "I am a PhD student at the University of Mannheim. Previously: Deutsche Bundesbank (2018-2020)."
+    assert pa.clean_page_affiliation("University of Mannheim", page) == "University of Mannheim"
+    assert pa.strong_enough_to_replace("University of Mannheim", "Deutsche Bundesbank", page)
+    assert pa.clean_page_affiliation("Deutsche Bundesbank", page) is None
+
+
+def test_job_title_line_above_the_employer_line():
+    page = "Jane Doe\nAssistant Professor of Economics\nUniversity of Mannheim\nResearch | Teaching"
+    assert pa.strong_enough_to_replace("University of Mannheim", "Deutsche Bundesbank", page)
+    old = "Jane Doe\nFormer Assistant Professor\nBoston University\nResearch"
+    assert not pa.strong_enough_to_replace("Boston University", STORED, old)
+
+
+def test_abbreviations_do_not_end_a_sentence():
+    page = "Previously Prof. at Boston University."
+    assert not pa.strong_enough_to_replace("Boston University", STORED, page)
+    assert pa.strong_enough_to_replace("Boston University", STORED, "I am an Asst. Prof. at Boston University.")
+
+
+def test_a_running_appointment_is_current():
+    page = "Assistant Professor at Boston University (2021-present)."
+    assert pa.strong_enough_to_replace("Boston University", STORED, page)
+
+
+def test_iza_fills_an_empty_affiliation_but_never_replaces():
+    page = "I am a research economist at IZA."
+    assert pa.clean_page_affiliation("IZA", page) == "IZA"
+    assert not pa.strong_enough_to_replace("IZA", STORED, page)

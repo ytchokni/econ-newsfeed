@@ -19,10 +19,12 @@ What counts as the page's employer:
   country or US state, and not a single ordinary word ("Mannheim" is as
   likely the city): a single word passes only as an acronym ("NBER") or a
   curated name ("ifo").
-* At least one place on the page where it appears must not follow a cue for
-  another kind of tie ("visiting", "previously", "formerly", a degree such as
-  "B.A." or "PhD from"), whichever cue is nearest before it, nor be followed
-  within three words by "visiting", "formerly", "until" and the like.
+* At least one place on the page where it appears must not be marked as
+  another or a past tie in its own sentence: "visiting", "previously", "was",
+  "advisor", "co-authors", "member of", a degree such as "B.A." or "PhD
+  from" anywhere before it in the sentence, "visiting", "formerly", "until"
+  within three words after it, or an ended year range next to it.
+  Cues never reach across a sentence end or a line break.
 * Only pages that name their owner count (``researcher_urls.ownership_flag``
   is not ``owner_not_named``); the page types are HOME/HOMEPAGE and the
   RePEc-registered ``personal`` homepage.
@@ -33,10 +35,12 @@ What is saved:
 * The same institution (``same_institution`` or the same institution key)
   keeps the stored spelling.
 * A different institution replaces the stored one only on stronger evidence:
-  a place on the page where the nearest cue is employment ("professor",
-  "economist", "PhD candidate", "I am", ...), and the page's value must not
+  a place on the page whose sentence has an employment cue ("professor",
+  "economist", "PhD candidate", "I am", ...) and no past or other-tie cue,
+  or a line with only the name under a short job-title line; and the page's
+  value must not
   be a shorter part of the stored one ("Mannheim" never replaces "University
-  of Mannheim"), nor a research network (NBER, CEPR, CESifo, ...).
+  of Mannheim"), nor a research network (NBER, CEPR, CESifo, IZA, ...).
   Otherwise the stored value stays (outcome ``kept``).
 * The job title is saved with a filled, replaced or confirmed employer.
 
@@ -94,24 +98,30 @@ centre center centro business management studies study science sciences social
 graduate division group lab laboratory program programme unit chair section
 """.split())
 
-# Cues before (or just after) a mention of the employer on the page. The
-# nearest cue before a mention decides what the mention is.
+# Cues in the sentence around a mention of the employer on the page. Cues are
+# only read within the mention's own sentence (or line), never across one.
 _POSITIVE_CUES = (
     "professor", "prof", "lecturer", "reader", "economist", "economists", "researcher",
     "research associate", "research scientist", "scientist", "postdoc", "postdoctoral",
     "post doc", "fellow", "assistant", "associate", "director", "head", "chair", "dean",
     "candidate", "student", "doctoral", "phd candidate", "phd student", "i am", "i m",
     "im", "work at", "working at", "works at", "employed", "joined", "faculty member",
-    "currently", "now at", "presently", "staff", "analyst", "advisor", "adviser",
+    "currently", "now at", "presently", "staff", "analyst",
     "department of", "dept of", "faculty of", "school of", "position",
 )
+# Another kind of tie, or a past one: anywhere before the mention in its
+# sentence, these make the mention negative ("I was a postdoc at X").
 _NEGATIVE_CUES = (
     "visiting", "visitor", "visited", "previously", "formerly", "former", "prior to",
-    "before joining", "until", "alumnus", "alumna", "alumni", "graduated", "graduate of",
+    "before", "before joining", "until", "alumnus", "alumna", "alumni", "graduated", "graduate of",
     "received", "obtained", "earned", "degree", "diploma", "bachelor", "master", "masters",
     "ba", "b a", "bsc", "b sc", "ma", "m a", "msc", "m sc", "mphil", "m phil", "mba",
     "phd from", "ph d from", "phd in", "ph d in", "phd", "ph d", "doctorate", "dphil",
     "affiliate", "affiliated", "research affiliate",
+    "was", "were", "had been", "used to",
+    "advisor", "adviser", "advisors", "advisers", "supervisor", "supervisors", "supervised",
+    "co author", "co authors", "coauthor", "coauthors", "joint with", "joint work",
+    "member of", "members of",
 )
 _CUE_RE = re.compile(
     r"(?<![^ ])(" + "|".join(
@@ -122,14 +132,29 @@ _POSITIVE = frozenset(_POSITIVE_CUES)
 # A cue right after the name that makes it something else ("Université de
 # Montréal (visiting)", "Bundesbank, formerly"): within its next three words.
 _NEGATIVE_RIGHT_AFTER = frozenset({"visiting", "visitor", "previously", "formerly", "former", "until"})
+# A year range (folded: "2019 2021", "2015 to 2020") that ended before this year.
+_YEAR_RANGE = re.compile(r"(?<![^ ])((?:19|20)\d{2}) (?:to |until )?((?:19|20)\d{2})(?![^ ])")
 # Research networks: membership is not employment, so they fill an empty
 # affiliation at most and never replace one.
 _NETWORK_KEYS = frozenset(institution_key(n) for n in (
     "NBER", "National Bureau of Economic Research", "CEPR", "Centre for Economic Policy Research",
     "CESifo", "CESifo Network", "J-PAL", "IPA", "Innovations for Poverty Action", "BREAD", "ECGI",
+    "IZA", "IZA Institute of Labor Economics", "Institute of Labor Economics",
+    "Forschungsinstitut zur Zukunft der Arbeit",
 ))
-_BEFORE_CHARS = 80
-_AFTER_CHARS = 60
+# Sentence ends: ". ", "!", "?", ";", "•" and line breaks or " | ". A "." after
+# an abbreviation or initial ("Prof.", "Ph.D.", "M.") does not end one.
+_LINE_SPLIT = re.compile(r"\s*\n\s*|\s+\|\s+")
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?;•])\s+")
+_ABBREVIATIONS = frozenset({
+    "prof", "dr", "mr", "mrs", "ms", "st", "jr", "sr", "assoc", "asst", "dept", "univ", "inc", "co",
+    "no", "vol", "e.g", "i.e", "ph.d", "u.s", "u.k", "b.a", "m.a", "b.sc", "m.sc", "m.phil", "d.phil",
+    "vs", "etc", "approx",
+})
+# A short line just above a line that is only the employer ("Assistant
+# Professor of Economics" / "University of X") speaks for it.
+_TITLE_LINE_WORDS = 10
+_LEAD_WORDS = {"the", "at", "of", "and"}
 
 # Outcomes stored in researcher_affiliation_checks.outcome.
 SET = "set"            # the page's employer was saved (replaced or filled)
@@ -171,36 +196,88 @@ def _fold_words(text: str) -> str:
     return _fold(_APOSTROPHES.sub(" ", text))
 
 
-def _mentions(value: str, page_text: str) -> list[tuple[str, str]]:
-    """(text before, text after) each whole-word mention of ``value`` on the folded page."""
+def _ends_with_abbreviation(piece: str) -> bool:
+    if not piece.endswith("."):
+        return False
+    last = piece.rsplit(None, 1)[-1].lower().rstrip(".").lstrip("(\"'")
+    return len(last) <= 1 or last in _ABBREVIATIONS
+
+
+def _segments(page_text: str) -> list[str]:
+    """The page's sentences and lines, folded, in order."""
+    out: list[str] = []
+    for line in _LINE_SPLIT.split(page_text):
+        pieces: list[str] = []
+        for piece in _SENTENCE_SPLIT.split(line):
+            if pieces and _ends_with_abbreviation(pieces[-1]):
+                pieces[-1] += " " + piece
+            else:
+                pieces.append(piece)
+        out.extend(f for f in (_fold_words(p) for p in pieces) if f)
+    return out
+
+
+def _mentions(value: str, page_text: str) -> list[tuple[str, str, str]]:
+    """(before, after, previous sentence) for each whole-word mention of ``value``,
+    within its own folded sentence."""
     folded = _fold_words(value)
     if not folded:
         return []
-    page = _fold_words(page_text)
-    return [(page[max(0, m.start() - _BEFORE_CHARS):m.start()], page[m.end():m.end() + _AFTER_CHARS])
-            for m in re.finditer(r"(?<![^ ])" + re.escape(folded) + r"(?![^ ])", page)]
+    pattern = re.compile(r"(?<![^ ])" + re.escape(folded) + r"(?![^ ])")
+    found = []
+    segments = _segments(page_text)
+    for i, seg in enumerate(segments):
+        for m in pattern.finditer(seg):
+            found.append((seg[:m.start()].strip(), seg[m.end():].strip(), segments[i - 1] if i else ""))
+    return found
 
 
 def on_page(value: str, page_text: str) -> bool:
     """True when ``value`` appears as whole words in ``page_text``."""
-    return bool(_mentions(value, page_text))
+    folded = _fold_words(value)
+    return bool(folded) and f" {folded} " in f" {_fold_words(page_text)} "
 
 
-def _nearest_cue_before(before: str) -> str | None:
-    cues = list(_CUE_RE.finditer(before))
-    return cues[-1].group(1) if cues else None
+def _ended_range(text: str, year: int | None = None) -> bool:
+    year = year or datetime.now(timezone.utc).year
+    return any(int(m.group(2)) < year for m in _YEAR_RANGE.finditer(text))
 
 
-def _mention_kind(before: str, after: str) -> str:
-    """'positive', 'negative' or 'plain' for one mention, by its nearest cue."""
-    if _NEGATIVE_RIGHT_AFTER.intersection(after.split()[:3]):
+def _cue_kinds(text: str) -> set[str]:
+    kinds = {"positive" if m.group(1) in _POSITIVE else "negative" for m in _CUE_RE.finditer(text)}
+    if _ended_range(text):
+        kinds.add("negative")
+    return kinds
+
+
+def _mention_kind(before: str, after: str, previous: str = "") -> str:
+    """'positive', 'negative' or 'plain' for one mention, from its own sentence.
+
+    Negative: a cue for another or a past tie anywhere before it in the
+    sentence ("I was a postdoc at X", "Co-authors: ... (X)"), "visiting",
+    "formerly" and the like within three words after it, or a year range that
+    has ended next to it ("X (2019-2021)"). Positive: otherwise an employment
+    cue before it, or the first cue after it; or, for a line that is only the
+    name, a short line above it with an employment cue and nothing past.
+    """
+    after_words = after.split()
+    if _NEGATIVE_RIGHT_AFTER.intersection(after_words[:3]) or _ended_range(" ".join(after_words[:6])):
         return "negative"
-    cue = _nearest_cue_before(before)
-    if cue is not None:
-        return "positive" if cue in _POSITIVE else "negative"
+    kinds = _cue_kinds(before)
+    if "negative" in kinds:
+        return "negative"
+    if "positive" in kinds:
+        return "positive"
     first_after = _CUE_RE.search(after)
     if first_after and first_after.group(1) in _POSITIVE:
         return "positive"
+    if set(before.split()) <= _LEAD_WORDS and not after_words and previous \
+            and len(previous.split()) <= _TITLE_LINE_WORDS:
+        above = _cue_kinds(previous)
+        if "negative" in above:
+            return "negative"
+        if "positive" in above:
+            return "positive"
     return "plain"
 
 
@@ -229,7 +306,7 @@ def clean_page_affiliation(value, page_text: str) -> str | None:
     if not _names_a_place(text) or canonical_institution(text) is None:
         return None
     mentions = _mentions(text, page_text)
-    if not mentions or all(_mention_kind(b, a) == "negative" for b, a in mentions):
+    if not mentions or all(_mention_kind(*m) == "negative" for m in mentions):
         return None
     return text
 
@@ -242,7 +319,7 @@ def strong_enough_to_replace(page_value: str, stored: str | None, page_text: str
         page_folded, stored_folded = _fold(page_value), _fold(stored)
         if page_folded and f" {page_folded} " in f" {stored_folded} ":
             return False  # "Mannheim" is part of "University of Mannheim"
-    return any(_mention_kind(b, a) == "positive" for b, a in _mentions(page_value, page_text))
+    return any(_mention_kind(*m) == "positive" for m in _mentions(page_value, page_text))
 
 
 def clean_page_position(value, page_text: str) -> str | None:

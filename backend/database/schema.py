@@ -397,7 +397,8 @@ _TABLE_DEFINITIONS = {
     """,
     # Append-only: every affiliation/job-title change made from a homepage,
     # with the values before, so scripts/undo_page_affiliations.py can
-    # restore them. undone_at marks rows already restored.
+    # restore them. undone_at closes a row: undo_outcome 'restored', or
+    # 'drifted' when the values had changed since and were left alone.
     "researcher_affiliation_changes": """
         CREATE TABLE IF NOT EXISTS researcher_affiliation_changes (
             id INT AUTO_INCREMENT PRIMARY KEY,
@@ -410,6 +411,7 @@ _TABLE_DEFINITIONS = {
             new_position VARCHAR(255) DEFAULT NULL,
             changed_at DATETIME NOT NULL,
             undone_at DATETIME DEFAULT NULL,
+            undo_outcome VARCHAR(16) DEFAULT NULL,
             INDEX idx_researcher (researcher_id, id),
             INDEX idx_changed_at (changed_at),
             FOREIGN KEY (researcher_id) REFERENCES researchers(id) ON DELETE CASCADE

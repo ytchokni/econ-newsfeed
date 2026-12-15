@@ -9,8 +9,9 @@ the values before, newest change first, one change per researcher per run:
   another source is never overwritten (reported as ``drifted``);
 * restoring goes through ``append_researcher_snapshot``, so the profile
   history records it and ``institution_id`` follows the restored text;
-* the change row gets ``undone_at``; running again undoes the next older
-  change, if any.
+* the change row is closed (``undone_at``, ``undo_outcome`` 'restored'); a
+  drifted row is closed too (``undo_outcome`` 'drifted'), so it never blocks
+  the older changes; running again undoes the next older change, if any.
 
 Turn ``PAGE_AFFILIATION_ENABLED`` off first if the homepage values should not
 come back: the next read of a changed page would set them again.
@@ -82,13 +83,15 @@ def run(*, apply: bool, since: datetime | None = None, ids: list[int] | None = N
         counts[step["action"]] += 1
         out(f"[{row['researcher_id']}] {step['action']:8} affiliation {row['affiliation']!r} -> "
             f"{step['affiliation']!r}; position {row['position']!r} -> {step['position']!r}")
-        if step["action"] != RESTORE or not apply:
+        if not apply:
             continue
-        append_researcher_snapshot(row["researcher_id"], step["position"], step["affiliation"],
-                                   row["description"], source_url=None)
-        execute_query("UPDATE researcher_affiliation_changes SET undone_at = %s WHERE id = %s",
-                      (now, row["id"]))
-        counts["restored"] += 1
+        if step["action"] == RESTORE:
+            append_researcher_snapshot(row["researcher_id"], step["position"], step["affiliation"],
+                                       row["description"], source_url=None)
+            counts["restored"] += 1
+        execute_query("UPDATE researcher_affiliation_changes SET undone_at = %s, undo_outcome = %s "
+                      "WHERE id = %s",
+                      (now, "restored" if step["action"] == RESTORE else DRIFTED, row["id"]))
     return counts
 
 
