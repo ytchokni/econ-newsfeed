@@ -90,9 +90,17 @@ export default function PublicationTabs({
   const active = visible.find((g) => g.key === urlTab) ?? visible[0];
   const activeKey = active?.key;
 
-  // Keep the selected tab in view, e.g. Early Stage opened from a link on a phone.
+  // Keep the selected tab in view, e.g. Early Stage opened from a link on a
+  // phone. Only the strip scrolls sideways: scrollIntoView would also scroll
+  // the page down to a strip below the fold on every load.
   useEffect(() => {
-    if (activeKey) tabRefs.current[activeKey]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    const strip = stripRef.current;
+    const tab = activeKey ? tabRefs.current[activeKey] : null;
+    if (!strip || !tab) return;
+    const s = strip.getBoundingClientRect();
+    const t = tab.getBoundingClientRect();
+    if (t.left < s.left) strip.scrollLeft += t.left - s.left;
+    else if (t.right > s.right) strip.scrollLeft += t.right - s.right;
   }, [activeKey]);
 
   const select = useCallback((key: PublicationTabKey) => {
@@ -184,6 +192,8 @@ export default function PublicationTabs({
           tabIndex={0}
           className="focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--accent)] rounded-sm"
         >
+          {/* Keeps the document outline (h1, then one h2 per category) for screen readers. */}
+          <h2 className="sr-only">{g.label}</h2>
           <div className="space-y-3 animate-stagger">
             {g.publications.map((pub) => (
               <PublicationCard key={pub.id} publication={pub} primaryAuthorId={researcherId} />

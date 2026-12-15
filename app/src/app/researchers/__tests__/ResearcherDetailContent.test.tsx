@@ -304,6 +304,30 @@ describe("ResearcherDetailContent", () => {
       expect(html).toMatch(/id="papers-panel-publications"[^>]*hidden/);
     });
 
+    it("does not scroll the page on load or when switching tabs", () => {
+      const scrollIntoView = jest.fn();
+      Element.prototype.scrollIntoView = scrollIntoView;
+      const scrollTo = jest.spyOn(window, "scrollTo").mockImplementation(() => {});
+      try {
+        window.history.replaceState(null, "", "/researchers/1?tab=publications");
+        renderTabbed();
+        fireEvent.click(screen.getByRole("tab", { name: "Working Papers (3)" }));
+        expect(scrollIntoView).not.toHaveBeenCalled();
+        expect(scrollTo).not.toHaveBeenCalled();
+      } finally {
+        scrollTo.mockRestore();
+        delete (Element.prototype as Partial<Element>).scrollIntoView;
+      }
+    });
+
+    it("gives each panel a heading under the h1", () => {
+      renderTabbed();
+      const headings = screen.getAllByRole("heading", { level: 2, hidden: true });
+      expect(headings.map((h) => h.textContent)).toEqual(
+        expect.arrayContaining(["Working Papers", "Publications"]),
+      );
+    });
+
     it("shows the empty state and no tabs when there are no papers", () => {
       renderTabbed({ ...tabbed, publications: [] });
       expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
