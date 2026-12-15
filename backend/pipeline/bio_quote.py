@@ -67,7 +67,7 @@ _I_SUBJECT = re.compile(
 )
 # The owner's own news rather than an introduction (on folded text).
 _ANNOUNCEMENT = re.compile(
-    r"^(?:\S+ ){0,3}?i (?:am|m) (?:so |very |really |most )?(?:happy|pleased|excited|thrilled|delighted"
+    r"^(?:\S+ ){0,3}?i (?:am|m) (?:\S+ )?(?:happy|pleased|excited|thrilled|delighted"
     r"|honored|honoured|proud|glad|grateful) to\b"
 )
 # News verbs in the first sentence. "received" only when not a degree
@@ -77,6 +77,14 @@ _NEWS_VERB = re.compile(
     r"|have been accepted|is accepted|got accepted|will present|will be presenting|is forthcoming"
     r"|are forthcoming|received (?!(?:\S+ ){0,2}(?:phd|ph d|doctorate|doctoral|degree|ba|b a|bsc|b sc|ma|m a"
     r"|msc|m sc|mphil|m phil|master|masters|bachelor|diploma|habilitation)\b))"
+)
+# After "received <degree>", the rest of its clause must not add an award
+# ("I received my PhD from MIT in 2019 and the best paper award ...").
+_HONOUR = re.compile(r"\b(?:award|awards|awarded|prize|prizes|grant|grants|medal|medals|fellowship|honou?rs?)\b")
+# A paper's status, in any sentence.
+_PAPER_NEWS = re.compile(
+    r"\b(?:was|were|has been|have been|is|are|got|just been|will be) (?:\S+ )?(?:accepted|published)\b"
+    r"|\b(?:is|are) (?:now )?forthcoming\b"
 )
 # A list of papers, anywhere in the passage (on folded text).
 _PAPER_ENTRY = re.compile(r"\b(?:joint with|forthcoming|r r|r and r|revise and resubmit|published in)\b")
@@ -201,8 +209,9 @@ def about_owner(text: str, first_name: str | None = None, last_name: str | None 
     owner's own news or papers: "I am happy to ...", the owner sharing the
     subject ("Xi Li and John Smith study", "Xi Li (with ...)"), a news verb
     in the first sentence (won, was awarded, was accepted, will present, is
-    forthcoming, received other than a degree), or "Joint with",
-    "Forthcoming", "R&R", "Published in" anywhere.
+    forthcoming, received other than a degree, or a degree with an award in
+    the same clause), a paper accepted or published in any sentence, or
+    "Joint with", "Forthcoming", "R&R", "Published in" anywhere.
     """
     sentences = _sentences(text)
     while sentences and len(_words(sentences[0])) <= 6 and _GREETING.match(" ".join(_words(sentences[0]))):
@@ -217,7 +226,11 @@ def about_owner(text: str, first_name: str | None = None, last_name: str | None 
     # The owner's news or paper entries, not an introduction.
     if _ANNOUNCEMENT.match(folded) or _NEWS_VERB.search(folded) or _SHARED_SUBJECT.match(first):
         return False
-    if _PAPER_ENTRY.search(" ".join(_words(text))):
+    received = re.search(r"(?i)\breceived\b([^,;:]*)", first)
+    if received and _HONOUR.search(" ".join(_words(received.group(1)))):
+        return False
+    if _PAPER_ENTRY.search(" ".join(_words(text))) or \
+            any(_PAPER_NEWS.search(" ".join(_words(sentence))) for sentence in sentences):
         return False
     named = _NAMED_SUBJECT.match(first)
     if named and named.group(1) != "I":
