@@ -19,10 +19,31 @@ Steps (DIR holds every file; nothing is written to the database before apply --a
   fetch   --dir DIR                download finished output and error files
   apply   --dir DIR [--apply]      dry run: count usable answers; --apply saves them
 
-Needs OPENAI_API_KEY for compare/submit/status/fetch/apply --apply. In production:
+Needs OPENAI_API_KEY for compare/submit/status/fetch/apply --apply. Never put
+it in the server .env or on a command line: pipe it in and pass it by name to a
+one-off container, e.g. (production; /root/openai-batch holds the files):
 
-  docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm \\
-      -v /root/openai-batch:/batch api python scripts/openai_batch_extract.py plan --dir /batch
+  ... | ssh SERVER 'cd /opt/econ-newsfeed && read -r K && OPENAI_API_KEY="$K" \
+      docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm -T \
+      -e OPENAI_API_KEY -v /root/openai-batch/run1:/batch api \
+      python scripts/openai_batch_extract.py submit --dir /batch'
+
+with plan, status, fetch, apply and compare in place of submit (plan needs no key).
+
+Before apply --apply, pause the Gemma extraction worker: set
+EXTRACTION_WORKER_ENABLED=false in the server .env, run
+`FORCE_BACKEND=1 ./scripts/deploy.sh`, and turn it back on the same way once
+apply has finished. There is no per-page lock between the two processes: the
+worker holds up to 200 queued pages in memory, and a page saved here would be
+read again there as a changed (non-seed) page. apply --apply refuses to start
+while the container's EXTRACTION_WORKER_ENABLED is true or Gemma extraction
+calls were logged in the last 15 minutes (--allow-worker skips the check).
+
+Every page in the batch is a first read (seed): it saves papers, links and
+snapshots but emits no feed events, so the feed and the digest are unchanged.
+A HOME page's AI bio is written by the same OpenAI model during apply (still
+labelled as AI). Batch answers are logged in llm_usage as "<model>-batch"
+(batch price), the live calls as the model itself.
 
 During apply --apply, the save path's own model calls (co-author disambiguation,
 home-page bios) go to the same OpenAI model live, so they don't compete with
@@ -319,7 +340,7 @@ def answers_from_batch(answers_by_sha: dict[str, dict], model: str):
     from backend.pipeline import publication
     saved = publication.extract_json, publication.get_model
     publication.extract_json = make_answer_hook(answers_by_sha)
-    publication.get_model = lambda: model
+    publication.get_model = lambda: f"{model}-batch"  # logged at batch price
     try:
         yield
     finally:
@@ -334,6 +355,25 @@ def _current_state(url_id: int) -> dict | None:
         " FROM researcher_urls ru JOIN html_content hc ON hc.url_id = ru.id WHERE ru.id = %s",
         (url_id,),
     )
+
+
+WORKER_QUIET_MINUTES = 15
+
+
+def worker_activity() -> str | None:
+    """Why the Gemma extraction worker looks active, or None when it is paused."""
+    from backend.database.connection import fetch_one
+    if os.environ.get("EXTRACTION_WORKER_ENABLED", "").strip().lower() in ("1", "true", "yes"):
+        return "EXTRACTION_WORKER_ENABLED is true in this container's environment (the server .env)"
+    row = fetch_one(
+        "SELECT COUNT(*) AS n, MAX(called_at) AS last FROM llm_usage"
+        " WHERE call_type IN ('publication_extraction', 'diff_extraction')"
+        " AND model NOT LIKE 'gpt-%%' AND called_at >= UTC_TIMESTAMP() - INTERVAL %s MINUTE",
+        (WORKER_QUIET_MINUTES,))
+    if row and row["n"]:
+        return (f"{row['n']} extraction call(s) by the worker in the last {WORKER_QUIET_MINUTES} minutes "
+                f"(latest {row['last']} UTC)")
+    return None
 
 
 def cmd_apply(args) -> None:
@@ -363,6 +403,11 @@ def cmd_apply(args) -> None:
         print(f"dry run: --apply saves {len(usable)} page(s) through extract_one_url")
         return
 
+    active = None if args.allow_worker else worker_activity()
+    if active:
+        sys.exit(f"The Gemma extraction worker looks active: {active}. Pause it first "
+                 "(EXTRACTION_WORKER_ENABLED=false, FORCE_BACKEND=1 ./scripts/deploy.sh), "
+                 "or pass --allow-worker.")
     from backend.pipeline.extraction import extract_one_url
     route_live_calls_to_openai(args.model, args.effort)
     answers_by_sha = {m["prompt_sha"]: a for m, a in usable}
@@ -527,6 +572,8 @@ def main(argv=None) -> None:
             p.add_argument("--force", action="store_true")
         if name == "apply":
             p.add_argument("--apply", action="store_true", help="save the answers (default: dry run)")
+            p.add_argument("--allow-worker", action="store_true",
+                           help="skip the check that the extraction worker is paused")
         if name == "compare":
             p.add_argument("--pages", type=int, default=50)
             p.add_argument("--seed", type=int, default=1)

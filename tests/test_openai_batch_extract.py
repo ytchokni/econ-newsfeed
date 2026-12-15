@@ -78,7 +78,7 @@ def test_apply_saves_the_batch_answer_through_the_pipeline_without_a_model_call(
     assert pubs[0]["title"] == "The Price of Patience"
     assert persist.call_args.kwargs["is_seed"] is True
     mark.assert_called_once_with(7, "h7")
-    assert usage.call_args.args[:2] == ("publication_extraction", "gpt-6-luna")
+    assert usage.call_args.args[:2] == ("publication_extraction", "gpt-6-luna-batch")
 
 
 def test_a_prompt_without_a_batch_answer_fails_without_a_model_call():
@@ -129,3 +129,32 @@ def test_live_calls_are_translated_for_a_reasoning_model():
                                  "messages": []}, "gpt-6-luna", "none")
     assert out == {"model": "gpt-6-luna", "max_completion_tokens": 256, "messages": [],
                    "reasoning_effort": "none"}
+
+
+def test_batch_and_live_calls_are_priced():
+    from backend.database.llm import _LLM_PRICING
+    assert _LLM_PRICING["gpt-6-luna"] == (0.10, 0.50)
+    assert _LLM_PRICING["gpt-6-luna-batch"] == (0.05, 0.25)
+
+
+def test_apply_refuses_while_the_worker_is_enabled(monkeypatch):
+    monkeypatch.setenv("EXTRACTION_WORKER_ENABLED", "true")
+    assert "EXTRACTION_WORKER_ENABLED" in obx.worker_activity()
+
+
+def test_apply_refuses_after_recent_worker_calls(monkeypatch):
+    monkeypatch.setenv("EXTRACTION_WORKER_ENABLED", "false")
+    with patch("backend.database.connection.fetch_one", return_value={"n": 3, "last": "2026-12-15 15:00"}):
+        assert "3 extraction call(s)" in obx.worker_activity()
+    with patch("backend.database.connection.fetch_one", return_value={"n": 0, "last": None}):
+        assert obx.worker_activity() is None
+
+
+def test_apply_stops_before_saving_when_the_worker_is_active(tmp_path, monkeypatch):
+    (tmp_path / "manifest.jsonl").write_text("")
+    monkeypatch.setenv("EXTRACTION_WORKER_ENABLED", "true")
+    args = obx.argparse.Namespace(dir=str(tmp_path), apply=True, allow_worker=False, limit=None,
+                                  model="gpt-6-luna", effort="none")
+    with patch.object(obx, "route_live_calls_to_openai") as route, pytest.raises(SystemExit):
+        obx.cmd_apply(args)
+    route.assert_not_called()

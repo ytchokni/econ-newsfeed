@@ -59,7 +59,6 @@ poetry run python scripts/repair_researcher_identity.py  # Merge split researche
 poetry run python scripts/cleanup_spurious_feed_events.py  # Delete stale new_paper / bogus "published" events (dry-run; --apply backs up first; --undo RUN)
 poetry run python scripts/recheck_too_large_urls.py   # Queue response_too_large URLs for a recheck on the next scrape (dry-run; --apply)
 poetry run python scripts/backfill_lost_status_events.py  # Status changes the #283 long-page backfill swallowed (dry-run; --apply --backup F; --undo F)
-poetry run python scripts/openai_batch_extract.py compare|plan|submit|status|fetch|apply --dir D  # One-off: never-extracted one-call pages via OpenAI's Batch API (gpt-6-luna, half price); apply saves answers through extract_one_url (dry run; --apply); needs OPENAI_API_KEY (pass with `run --rm -e OPENAI_API_KEY`)
 poetry run python scripts/harmonize_institutions.py  # #354: point researchers at canonical institutions (dry-run; --apply --backup NEW_FILE; --undo F [--apply])
 
 # Docker

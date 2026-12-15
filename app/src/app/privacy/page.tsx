@@ -114,7 +114,7 @@ export default function PrivacyPage() {
           <li><strong>Google</strong> (USA/EU): Google sign-in; Google AI Studio (Gemini) reads the text of researchers&rsquo; pages to extract publication lists; Gmail receives working-paper newsletters.</li>
           <li><strong>OpenAlex</strong> (OurResearch, USA) and <strong>Crossref</strong>: lookups of paper titles, DOIs and author identifiers. No data about site users is sent.</li>
           <li><strong>Searlo</strong>: web search for researchers&rsquo; websites (researcher name and affiliation).</li>
-          <li><strong>OpenAI</strong> (USA): optional automated quality checks of feed entries (paper titles and changes).</li>
+          <li><strong>OpenAI</strong> (USA): read the text of researchers&rsquo; pages to extract publication lists and write short researcher bios (a one-off catch-up in December 2026); optional automated quality checks of feed entries (paper titles and changes).</li>
         </ul>
         <p>
           Transfers to the USA rely on the EU-U.S. Data Privacy Framework or the EU Standard
