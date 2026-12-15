@@ -637,3 +637,33 @@ def test_orcid_targets_need_an_author_id_confirmed_by_a_checked_paper(monkeypatc
 def test_verified_since_matches_reverification_cutoff():
     from backend.enrichment.identifier_verification import CUTOFF
     assert module.OPENALEX_VERIFIED_SINCE == CUTOFF
+
+
+def test_registry_and_own_site_candidates_get_a_head_start_but_still_age():
+    now = module._utcnow()
+
+    def row(identifier, kind, waited_hours):
+        return {"id": identifier, "source_kind": kind, "next_attempt_at": now - timedelta(hours=waited_hours)}
+
+    rows = [row(1, "cached_link", 100), row(2, "repec", 0), row(3, "known_site", 0),
+            row(4, "cached_link", 400), row(5, "directory_profile", 100)]
+    order = [r["id"] for r in sorted(rows, key=module.candidate_order_key)]
+    # A cached link waiting longer than the repec head start still goes first.
+    assert order == [4, 2, 3, 1, 5]
+
+
+def test_due_candidates_sql_orders_by_the_same_head_starts(db):
+    with MiningStore(apply=True) as store:
+        store.due_candidates(5)
+    sql = next(q for q, _ in db.calls if "status in ('pending','retry')" in q)
+    for kind, hours in module.CANDIDATE_HEAD_START_HOURS.items():
+        assert f"when '{kind}' then {hours}" in sql
+    assert "order by next_attempt_at - interval (case source_kind" in sql
+
+
+def test_dry_run_due_candidates_follow_the_head_starts(db):
+    with MiningStore(apply=False) as store:
+        assert store.enqueue(candidate("cached_link"))
+        assert store.enqueue(dict(candidate("repec"), url="https://alice-registry.example/"))
+        kinds = [r["source_kind"] for r in store.due_candidates(5)]
+    assert kinds == ["repec", "cached_link"]
