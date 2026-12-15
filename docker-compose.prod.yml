@@ -157,16 +157,26 @@ services:
     # base docker-compose.yml.
 
   # Cookie-free, self-hosted page-view counter (GoatCounter, SQLite in the
-  # stats_data volume: no database server). Caddy proxies
-  # www.econnewsfeed.org/stats/* to it, so the count endpoint and the
-  # dashboard share the site's origin and need no DNS record. GoatCounter
-  # picks the site by Host header: create it once with
-  #   docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile stats \
-  #     exec stats goatcounter db create site -vhost=www.econnewsfeed.org -user.email=YOU
-  # (it asks for the dashboard password; never put it in .env or a command line).
-  # Opt-in like the scraper: add `stats` to COMPOSE_PROFILES and start it once
-  # with `... --profile stats up -d stats`; deploy.sh never creates it, and
-  # afterwards only applies changes to this block (e.g. a new image tag).
+  # stats_data volume: no database server, and not in the MySQL backups).
+  # Caddy proxies www.econnewsfeed.org/stats/* to it, so the count endpoint and
+  # the dashboard share the site's origin and need no DNS record. Opt-in like
+  # the scraper: deploy.sh never creates it, and afterwards only applies changes
+  # to this block (e.g. a new image tag). First setup, in this order (while no
+  # site exists GoatCounter offers a setup wizard to whoever reaches it, so
+  # Caddy must not route /stats/ to it before step 2):
+  #   1. Add `stats` to COMPOSE_PROFILES; `... --profile stats up -d stats`.
+  #   2. `... --profile stats exec stats goatcounter db create site
+  #        -vhost=www.econnewsfeed.org -user.email=YOU`
+  #      (asks for the dashboard password; never put it in .env or a command line).
+  #   3. `curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' http://127.0.0.1:8081/stats/`
+  #      answers 303 to /stats/user/new (the login), and
+  #      `... exec stats goatcounter db query "select settings from sites"` shows
+  #      "public":"private" and "collect":190 (the default: no individual
+  #      pageviews, which the privacy page relies on; keep Settings → "Individual
+  #      pageviews" and "Language" off and "Dashboard viewable by" on "Only
+  #      logged in users").
+  #   4. Apply the Caddyfile and reload Caddy.
+  #   5. NEXT_PUBLIC_STATS_ENDPOINT=/stats/count in .env; RESTART_FRONTEND=1 ./scripts/deploy.sh
   stats:
     profiles: [stats]
     image: arp242/goatcounter:2.7.0

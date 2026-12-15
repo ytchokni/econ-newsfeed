@@ -117,10 +117,19 @@ export default function PrivacyPage() {
           the &ldquo;?&rdquo;), the page title and, for the first page of a visit, the address
           of the page that linked to us. From the request, GoatCounter determines your browser,
           operating system and country. It stores only counts: how often each page was viewed
-          per hour, and totals per referring site, browser, operating system and country. Your
-          IP address and full browser identification are not stored. To avoid counting a
-          reload as a new visit, a random identifier linked to your IP address and browser is
-          kept in the server&rsquo;s memory for up to 8 hours.
+          per hour, and totals per referring site, browser, operating system and country. It
+          keeps no record of individual page views, and your IP address is not stored with
+          these counts.
+        </p>
+        <p>
+          So that a reload or a second page is not counted as a new visit, GoatCounter links
+          your IP address and browser identification (user agent) to a random visit
+          identifier. This link is kept in the server&rsquo;s memory and deleted 8 hours after
+          your last page view. If the counter is restarted in the meantime, it is held in the
+          counter&rsquo;s database until it runs again and then removed; it is never included in
+          backups. Requests that GoatCounter recognises as coming from bots are not counted;
+          they are logged with the page, the time and the user agent, and deleted after 30
+          days.
         </p>
         <p>
           No cookies or similar storage are used, and nothing else is read from your device.
@@ -154,7 +163,7 @@ export default function PrivacyPage() {
         <ul className={list}>
           <li>Accounts, follows and digest settings: until you ask us to delete your account.</li>
           <li>Email sign-in codes: about a day (stored as hashes only).</li>
-          <li>Visitor statistics: aggregate counts only, kept for as long as the site runs; the visit identifier in memory for at most 8 hours.</li>
+          <li>Visitor statistics: counts per page, hour, referring site, browser, operating system and country, kept for as long as the site runs; the link between IP address, user agent and visit identifier, 8 hours after the last page view; bot requests, 30 days.</li>
           <li>Researcher profiles and papers: while the researcher is listed; deleted on objection as described above.</li>
           <li>Cached website copies: the latest copy and its change history, deleted with the profile.</li>
           <li>Backups: daily database backups; only the newest three are kept, so deleted data disappears from backups within a few days.</li>
