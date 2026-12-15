@@ -365,8 +365,8 @@ def evaluate_pipeline(stats: dict) -> list[dict]:
         check("enrichment_active", enrich_age is not None and enrich_age <= ENRICHMENT_MAX_AGE_HOURS,
               f"last enrichment attempt {enrich_age}h ago" if enrich_age is not None
               else "no enrichment attempt recorded"),
-        # The daily data-quality check uses a SELECT-only user, which MySQL
-        # does not show triggers to, so the trigger is checked here as root.
+        # Checked here as root: MySQL hides triggers from SELECT-only users,
+        # so tests_data_quality may skip this check.
         check("snapshot_guard_trigger", stats["snapshot_guard"] == 1,
               "feed_events snapshot-guard trigger "
               + (f"{SNAPSHOT_GUARD_TRIGGER} exists" if stats["snapshot_guard"] == 1
