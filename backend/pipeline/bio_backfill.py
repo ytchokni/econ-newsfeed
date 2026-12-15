@@ -8,7 +8,9 @@ they are. One call per researcher answers both. Each run:
 
 1. picks researchers whose active own page (HOME/HOMEPAGE, else the
    RePEc-registered ``personal`` page) has stored text and is due: no bio
-   and not tried at this content hash, or, when ``PAGE_AFFILIATION_ENABLED``
+   (or, when ``BIO_QUOTES_ENABLED`` is on or in a dry run, an AI-written bio
+   that a quote from the page could replace) and not tried at this content
+   hash, or, when ``PAGE_AFFILIATION_ENABLED``
    is on (or in a dry run), its employer not yet read at this content hash
    (``researcher_affiliation_checks``; not for pages flagged
    ``owner_not_named``). A page is not asked again until it changes; failed
@@ -27,7 +29,9 @@ they are. One call per researcher answers both. Each run:
    uses quota once the extraction backlog is cleared.
 
 Bios are only written while the researcher still has none, so a bio that
-normal extraction saved in the meantime is never replaced. The employer is
+normal extraction saved in the meantime is never replaced, except that a
+passage quoted from the page (``backend.pipeline.bio_quote``) replaces an
+AI-written bio. The employer is
 saved by the rules of ``backend.pipeline.page_affiliation`` and only while
 ``PAGE_AFFILIATION_ENABLED`` is on. A dry run (``--dry-run``) makes the LLM
 calls (logged in ``llm_usage`` like any call) but writes no researcher data
@@ -49,6 +53,7 @@ import mysql.connector
 from backend.config import db_config
 from backend.database import execute_query, fetch_all, fetch_one
 from backend.database.llm import count_extraction_backlog, get_last_llm_quota_limit
+from backend.pipeline.bio_quote import IS_QUOTE_SQL, quotes_enabled
 from backend.pipeline.page_affiliation import (
     FAILED, KEPT, NONE, OWNER_NOT_NAMED, SAME, SET, employer_writes_enabled, record_check,
     save_page_profile,
@@ -103,6 +108,7 @@ class BioBackfillStats:
     affiliation_set: int = 0
     affiliation_same: int = 0
     affiliation_kept: int = 0
+    quoted: int = 0
     dry_run: bool = False
     employers: list = field(default_factory=list)  # dry runs: what each page said
     calls_today_before: int = 0
@@ -166,16 +172,20 @@ def _extraction_refused_recently() -> bool:
     return last is not None and last > _utcnow() - timedelta(minutes=YIELD_AFTER_QUOTA_MINUTES)
 
 
-def get_backfill_candidates(limit: int, now: datetime, include_employer: bool = True) -> list[dict]:
+def get_backfill_candidates(limit: int, now: datetime, include_employer: bool = True,
+                            requote: bool = False) -> list[dict]:
     """Researchers whose own page is due for a read (see the module docstring).
 
     One row per researcher, for one page: their first HOME page if they have
     one, else their first ``personal`` page (always the same page, so a
     second page never makes the first due again). Without
-    ``include_employer`` only missing bios make a researcher due.
+    ``include_employer`` only missing bios make a researcher due; with
+    ``requote`` so does an AI-written bio (not a quote) not yet read at this
+    page version.
     """
     retry_before = now - timedelta(hours=RETRY_FAILED_AFTER_HOURS)
     employer_due = "" if include_employer else "FALSE AND "
+    bio_due = f"(r.description IS NULL OR NOT {IS_QUOTE_SQL})" if requote else "r.description IS NULL"
     rows = fetch_all(
         f"""SELECT r.id AS researcher_id, u.id AS url_id, u.url, h.content_hash,
                   u.ownership_flag, (r.description IS NULL) AS needs_bio,
@@ -192,7 +202,7 @@ def get_backfill_candidates(limit: int, now: datetime, include_employer: bool = 
            LEFT JOIN researcher_bio_backfill b ON b.researcher_id = r.id
            LEFT JOIN researcher_affiliation_checks c ON c.researcher_id = r.id
            WHERE r.hidden = 0
-             AND ((r.description IS NULL
+             AND (({bio_due}
                    AND (b.researcher_id IS NULL
                         OR NOT (b.content_hash <=> h.content_hash)
                         OR (b.outcome = 'failed' AND b.attempted_at < %s)))
@@ -287,7 +297,9 @@ def _run(stats: BioBackfillStats, max_calls: int, daily_limit: int, delay_second
             return
 
     employer = employer_writes_enabled()
-    candidates = get_backfill_candidates(budget, now, include_employer=employer or stats.dry_run)
+    quotes = quotes_enabled()
+    candidates = get_backfill_candidates(budget, now, include_employer=employer or stats.dry_run,
+                                         requote=quotes or stats.dry_run)
     if not candidates:
         stats.stopped = "nothing_due"
         return
@@ -316,7 +328,7 @@ def _run(stats: BioBackfillStats, max_calls: int, daily_limit: int, delay_second
             continue
 
         page_text = text[:CONTENT_MAX_CHARS]
-        result = request_description(page_text, url)
+        result = request_description(page_text, url, want_quote=quotes or stats.dry_run)
         if result.retry_after is not None:
             # Quota/account refusal: hand the shared key back to extraction.
             stats.stopped = "rate_limited"
@@ -335,23 +347,28 @@ def _run(stats: BioBackfillStats, max_calls: int, daily_limit: int, delay_second
                 record_check(rid, url_id, content_hash, FAILED, now=now)
         else:
             consecutive_failures = 0
-            had_bio = (fetch_one("SELECT description FROM researchers WHERE id = %s", (rid,))
-                       or {}).get("description") is not None
+            seen: list[dict] = []
             employer_outcome = save_page_profile(
                 rid, url=url, url_id=url_id, content_hash=content_hash, page_text=page_text,
                 result=result, owner_named=cand.get("ownership_flag") != OWNER_NOT_NAMED,
-                keep_description=True, dry_run=stats.dry_run,
-                report=stats.employers if stats.dry_run else None, employer=employer,
+                keep_description=True, dry_run=stats.dry_run, report=seen, employer=employer,
+                quotes=quotes,
             )
+            if stats.dry_run:
+                stats.employers.extend(seen)
+            bio = seen[-1]["bio"] if seen else None
             stats.affiliation_set += employer_outcome == SET
             stats.affiliation_same += employer_outcome == SAME
             stats.affiliation_kept += employer_outcome == KEPT
-            if result.description:
+            if bio == "quote":
+                outcome = "quoted"
+                stats.quoted += 1
+            elif bio == "ai":
                 outcome = "saved"
-                if had_bio:
-                    stats.skipped_has_bio += 1
-                else:
-                    stats.saved += 1
+                stats.saved += 1
+            elif result.description:
+                outcome = "saved"
+                stats.skipped_has_bio += 1
             elif result.rejected:
                 outcome = "rejected"
                 stats.rejected += 1

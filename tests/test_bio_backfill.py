@@ -234,6 +234,34 @@ def test_stops_mid_run_when_extraction_is_refused(env):
     assert env["req"].call_count == 1
 
 
+def test_candidates_requote_ai_bios_only_when_asked():
+    from datetime import datetime
+    with patch.object(bio_backfill, "fetch_all", return_value=[]) as fetch_all:
+        bio_backfill.get_backfill_candidates(5, datetime(2026, 11, 27), requote=True)
+        bio_backfill.get_backfill_candidates(5, datetime(2026, 11, 27))
+    with_requote, without = (c.args[0] for c in fetch_all.call_args_list)
+    assert "OR NOT EXISTS (SELECT 1 FROM researcher_bio_quotes" in with_requote
+    assert "researcher_bio_quotes" not in without
+
+
+def test_quote_replaces_an_ai_bio(env, monkeypatch):
+    monkeypatch.setenv("BIO_QUOTES_ENABLED", "true")
+    intro = ("I am an assistant professor of economics at Johns Hopkins University and I work on "
+             "labor markets and migration.")
+    env["cands"].return_value = [_cand(1)]
+    env["results"].append(DescriptionResult(description=BIO, quote=intro))
+    env["fetch_one"].side_effect = lambda sql, params: (
+        {"content": "Jane Doe. " + intro, "content_hash": "h1"} if "FROM html_content" in sql
+        else {"position": None, "affiliation": "MIT", "description": "Old AI bio.", "last_name": "Doe"})
+    with patch("backend.pipeline.bio_quote.record_quote") as rec, \
+         patch("backend.pipeline.bio_quote.is_quote", return_value=False):
+        stats = _run(max_calls=5, daily_limit=100, delay_seconds=0)
+    assert env["cands"].call_args.kwargs["requote"] is True
+    env["snap"].assert_called_once_with(1, None, "MIT", intro, source_url="https://r1.org")
+    rec.assert_called_once_with(1, intro, "https://r1.org")
+    assert stats["quoted"] == 1 and env["record"].call_args.args[3] == "quoted"
+
+
 def test_dry_run_caps_its_calls(env):
     env["cands"].return_value = []
     _run(max_calls=500, daily_limit=1000, delay_seconds=0, dry_run=True)
@@ -256,4 +284,4 @@ def test_dry_run_writes_nothing_and_lists_employers(env, monkeypatch):
     env["record"].assert_not_called()
     assert stats["employers"] == [{"id": 1, "url": "https://r1.org", "outcome": "set",
                                    "before": "University of Pittsburgh", "page": "Johns Hopkins University",
-                                   "after": "Johns Hopkins University"}]
+                                   "after": "Johns Hopkins University", "bio": "ai", "bio_text": BIO}]

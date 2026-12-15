@@ -28,6 +28,7 @@ from backend.database import (
 from backend.pipeline.change_filter import is_insignificant_change
 from backend.pipeline.feed_events import FeedEventEmitter
 from backend.database.identity import OWNER_NOT_NAMED, SHARED_PAGE, page_ownership_problem
+from backend.pipeline.bio_quote import quotes_enabled
 from backend.pipeline.description import request_description
 from backend.pipeline.page_affiliation import save_page_profile
 from backend.database.researchers import deactivate_unowned_url, flag_url_ownership, page_owners
@@ -848,7 +849,8 @@ def _update_home_description(researcher_id: int, text: str, url: str,
     """
     try:
         page_text = text[:CONTENT_MAX_CHARS]
-        result = request_description(page_text, url, scrape_log_id=scrape_log_id)
+        result = request_description(page_text, url, scrape_log_id=scrape_log_id,
+                                     want_quote=quotes_enabled())
         save_page_profile(researcher_id, url=url, url_id=url_id, content_hash=content_hash,
                           page_text=page_text, result=result, owner_named=owner_named)
     except Exception as e:

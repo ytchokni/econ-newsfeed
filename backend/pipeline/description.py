@@ -108,6 +108,15 @@ class ResearcherDescription(BaseModel):
     )
 
 
+class ResearcherDescriptionWithQuote(ResearcherDescription):
+    """The bio call's answer when quoted bios are on (BIO_QUOTES_ENABLED)."""
+    quote: str | None = Field(
+        default=None,
+        description="The passage where the person introduces themselves, copied word for word "
+                    "from the page, or null.",
+    )
+
+
 def strip_thought_blocks(text: str) -> str:
     """Remove closed <thought>/<think> blocks and surrounding whitespace."""
     return _THOUGHT_BLOCK_RE.sub(" ", text).strip()
@@ -217,7 +226,17 @@ def salvage_description(stored: str | None) -> str | None:
     return trimmed if len(trimmed.split()) >= MIN_DESCRIPTION_WORDS else None
 
 
-def _build_prompt(text_content: str, url: str) -> str:
+def _build_prompt(text_content: str, url: str, want_quote: bool = False) -> str:
+    """The bio call's prompt; ``want_quote`` adds the word-for-word self-introduction
+    (asked only while quoted bios are on, so the answer is not longer for nothing)."""
+    quote_ask = (
+        "Also copy, word for word, the passage on the page where the person introduces "
+        "themselves (an About, Bio or welcome paragraph about who they are and what they "
+        "work on), at most 150 words: do not change, shorten, join or reorder anything. "
+        "Not a paper abstract, a news item, a list of papers, a CV entry or text about "
+        "someone else. Use null if there is no such passage. "
+    ) if want_quote else ""
+    quote_key = ', "quote": "<passage>"' if want_quote else ""
     return (
         f"From the following text from a researcher's homepage at {url}, "
         "write a short professional bio in the third person (at most "
@@ -229,8 +248,9 @@ def _build_prompt(text_content: str, url: str) -> str:
         "page writes it, and their current job title, also copied exactly. Not a "
         "past employer, the place of a degree, a visiting post or a research "
         "network they are affiliated with. Use null when the page does not say. "
+        + quote_ask +
         'Respond with a JSON object {"description": "<bio>", '
-        '"affiliation": "<employer>", "position": "<job title>"}. '
+        '"affiliation": "<employer>", "position": "<job title>"' + quote_key + '}. '
         'If the text has no bio, use "description": null. '
         "Do not include notes, reasoning or a draft in the JSON.\n\n"
         f"Content:\n{text_content}"
@@ -254,15 +274,24 @@ class DescriptionResult:
     # unchecked: backend.pipeline.page_affiliation validates them.
     affiliation: str | None = None
     position: str | None = None
+    # The self-introduction as the model copied it, unchecked:
+    # backend.pipeline.bio_quote finds it on the page.
+    quote: str | None = None
 
 
-def request_description(text_content: str, url: str, scrape_log_id=None) -> DescriptionResult:
-    """Ask the LLM for a researcher bio and validate the answer."""
+def request_description(text_content: str, url: str, scrape_log_id=None,
+                        want_quote: bool = False) -> DescriptionResult:
+    """Ask the LLM for a researcher bio and validate the answer.
+
+    ``want_quote`` also asks for the self-introduction passage
+    (backend.pipeline.bio_quote checks it)."""
     from backend.llm.client import extract_json, get_model
 
     try:
         result = extract_json(
-            _build_prompt(text_content, url), ResearcherDescription, max_tokens=_MAX_TOKENS,
+            _build_prompt(text_content, url, want_quote),
+            ResearcherDescriptionWithQuote if want_quote else ResearcherDescription,
+            max_tokens=_MAX_TOKENS,
         )
     except Exception as e:  # best-effort: never break extraction over a bio
         logger.error("Error extracting description from %s: %s: %s", url, type(e).__name__, e)
@@ -281,7 +310,8 @@ def request_description(text_content: str, url: str, scrape_log_id=None) -> Desc
         return DescriptionResult(retry_after=result.retry_after, failed=True)
     raw = result.parsed.description
     desc = clean_description(raw)
-    employer = {"affiliation": result.parsed.affiliation, "position": result.parsed.position}
+    employer = {"affiliation": result.parsed.affiliation, "position": result.parsed.position,
+                "quote": getattr(result.parsed, "quote", None)}
     if raw and desc is None:
         logger.warning("Rejected description for %s (not a bio): %.120r", url, raw)
         return DescriptionResult(rejected=True)  # a confused answer: trust none of it

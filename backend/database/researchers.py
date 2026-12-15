@@ -1242,6 +1242,26 @@ def get_researcher_detail(researcher_id: int) -> dict | None:
     )
 
 
+def get_bio_quote_sources(researcher_ids) -> dict[int, dict[str, str | None]]:
+    """{researcher id: {SHA-256 of a quoted bio: its page}} (backend/pipeline/bio_quote.py).
+
+    A bio is a quote when the hash of researchers.description is listed for
+    its researcher; any other bio was written by the LLM.
+    """
+    ids = sorted({int(i) for i in researcher_ids})
+    out: dict[int, dict[str, str | None]] = {}
+    for start in range(0, len(ids), 1000):
+        chunk = ids[start:start + 1000]
+        rows = fetch_all(
+            "SELECT researcher_id, text_hash, source_url FROM researcher_bio_quotes "
+            f"WHERE researcher_id IN ({', '.join(['%s'] * len(chunk))})",
+            tuple(chunk),
+        )
+        for row in rows:
+            out.setdefault(int(row["researcher_id"]), {})[row["text_hash"]] = row["source_url"]
+    return out
+
+
 def get_researcher_papers(researcher_id: int) -> list[dict]:
     """Fetch papers for a researcher via papers JOIN authorship, ordered by discovered_at DESC.
 

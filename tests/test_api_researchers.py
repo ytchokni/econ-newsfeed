@@ -293,3 +293,60 @@ class TestResearcherValidationFilter:
             assert resp.status_code == 200
             # search_researchers was called -- validation filter is built into the function
             mock_search.assert_called_once()
+
+
+class TestBioLabels:
+    """Every bio says whether it is quoted from the homepage or AI-written."""
+
+    QUOTE = "A leading researcher in trade economics."
+
+    def _detail(self, client, quotes, history=None):
+        from backend.pipeline.bio_quote import text_hash
+        sources = {1: {text_hash(self.QUOTE): "https://steinhardt.example.com/about"}} if quotes else {}
+        with (
+            patch("backend.api.get_researcher_detail", return_value=SAMPLE_RESEARCHER_DETAIL),
+            patch("backend.api.get_urls_for_researchers", return_value=URLS_MAP_R1),
+            patch("backend.api.get_pub_counts_for_researchers", return_value=PUB_COUNTS_R1),
+            patch("backend.api.get_fields_for_researchers", return_value=FIELDS_MAP_R1),
+            patch("backend.api.get_jel_codes_for_researcher", return_value=[]),
+            patch("backend.api.get_researcher_papers", return_value=[]),
+            patch("backend.api.get_authors_for_papers", return_value={}),
+            patch("backend.api.get_coauthors_for_papers", return_value={}),
+            patch("backend.api.get_links_for_papers", return_value={}),
+            patch("backend.api.get_researcher_snapshots", return_value=history or []),
+            patch("backend.api.get_bio_quote_sources", return_value=sources),
+        ):
+            return client.get("/api/researchers/1" + ("?include_history=true" if history else "")).json()
+
+    def test_quoted_bio_names_its_page(self, client):
+        body = self._detail(client, quotes=True)
+        assert body["description_source"] == "homepage_quote"
+        assert body["description_source_url"] == "https://steinhardt.example.com/about"
+
+    def test_other_bios_are_ai_summaries(self, client):
+        body = self._detail(client, quotes=False)
+        assert body["description_source"] == "ai_summary" and body["description_source_url"] is None
+
+    def test_history_entries_are_labelled(self, client):
+        history = [
+            {"position": None, "affiliation": None, "description": self.QUOTE,
+             "scraped_at": datetime(2026, 12, 1), "source_url": "https://x"},
+            {"position": None, "affiliation": None, "description": "Older AI bio.",
+             "scraped_at": datetime(2026, 11, 1), "source_url": "https://x"},
+        ]
+        body = self._detail(client, quotes=True, history=history)
+        assert [h["description_source"] for h in body["history"]] == ["homepage_quote", "ai_summary"]
+
+    def test_list_items_are_labelled(self, client):
+        from backend.pipeline.bio_quote import text_hash
+        with (
+            patch("backend.api.search_researchers", return_value=(SAMPLE_RESEARCHERS, 2)),
+            patch("backend.api.get_urls_for_researchers", return_value={}),
+            patch("backend.api.get_pub_counts_for_researchers", return_value={}),
+            patch("backend.api.get_fields_for_researchers", return_value={}),
+            patch("backend.api.get_jel_codes_for_researchers", return_value={}),
+            patch("backend.api.get_bio_quote_sources",
+                  return_value={1: {text_hash(self.QUOTE): "https://steinhardt.example.com"}}),
+        ):
+            items = client.get("/api/researchers").json()["items"]
+        assert [i["description_source"] for i in items] == ["homepage_quote", None]

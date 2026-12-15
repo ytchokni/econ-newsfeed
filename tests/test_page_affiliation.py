@@ -94,7 +94,8 @@ def db():
     with patch.object(pa, "fetch_one", side_effect=lambda sql, params: state["row"]), \
          patch.object(pa, "append_researcher_snapshot") as snap, \
          patch.object(pa, "record_check") as check, \
-         patch.object(pa, "record_change") as change:
+         patch.object(pa, "record_change") as change, \
+         patch.object(pa.bio_quote, "is_quote", return_value=False):
         state["snap"], state["check"], state["change"] = snap, check, change
         yield state
 
@@ -340,3 +341,33 @@ def test_iza_fills_an_empty_affiliation_but_never_replaces():
     page = "I am a research economist at IZA."
     assert pa.clean_page_affiliation("IZA", page) == "IZA"
     assert not pa.strong_enough_to_replace("IZA", STORED, page)
+
+
+# ---------------------------------------------------------------- review round 3
+
+@pytest.mark.parametrize("value, page", [
+    ("Boston University", "Jane Doe\nAssistant Professor\nBoston University\n2015-2020\nResearch"),
+    ("Boston University", "I joined Tilburg University in 2020 after five years at Boston University."),
+    ("Boston University", "I spent two years at Boston University before moving on."),
+    ("Tilburg University", "I am a Professor at the Bundesbank (on leave from Tilburg University)."),
+])
+def test_round3_past_ties_never_replace(value, page):
+    assert not pa.strong_enough_to_replace(value, STORED, page)
+
+
+def test_current_employer_in_the_same_sentence_still_counts():
+    page = "I joined Tilburg University in 2020 after five years at Boston University."
+    assert pa.strong_enough_to_replace("Tilburg University", STORED, page)
+    leave = "I am a Professor at the Bundesbank (on leave from Tilburg University)."
+    assert pa.strong_enough_to_replace("Bundesbank", STORED, leave)
+
+
+def test_a_degree_before_the_title_does_not_hide_the_job():
+    page = "Dr. J. Doe, Ph.D. (MIT), is Professor at Tilburg University."
+    assert pa.strong_enough_to_replace("Tilburg University", STORED, page)
+    assert pa.clean_page_affiliation("MIT", page) is None  # the degree's school
+
+
+def test_title_line_with_a_running_appointment_below_is_current():
+    page = "Jane Doe\nAssistant Professor\nBoston University\n2019-present"
+    assert pa.strong_enough_to_replace("Boston University", STORED, page)

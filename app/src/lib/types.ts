@@ -84,6 +84,9 @@ export interface JelCode {
   name: string;
 }
 
+/** Where a bio comes from: quoted word for word from the homepage, or AI-written. */
+export type DescriptionSource = "homepage_quote" | "ai_summary";
+
 export interface Researcher {
   id: number;
   first_name: string;
@@ -91,6 +94,10 @@ export interface Researcher {
   position: string | null;
   affiliation: string | null;
   description: string | null;
+  /** Null without a bio; absent from older API responses (then treated as AI-written). */
+  description_source?: DescriptionSource | null;
+  /** The page a quoted bio is from. */
+  description_source_url?: string | null;
   urls: ResearcherUrl[];
   website_url: string | null;
   publication_count: number;
