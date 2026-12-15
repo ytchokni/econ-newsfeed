@@ -24,11 +24,12 @@ from datetime import datetime, timezone
 
 from backend.database import (
     fetch_one, fetch_all, compute_title_hash, append_paper_snapshot,
-    append_researcher_snapshot,
 )
 from backend.pipeline.change_filter import is_insignificant_change
 from backend.pipeline.feed_events import FeedEventEmitter
-from backend.database.identity import SHARED_PAGE, page_ownership_problem
+from backend.database.identity import OWNER_NOT_NAMED, SHARED_PAGE, page_ownership_problem
+from backend.pipeline.description import request_description
+from backend.pipeline.page_affiliation import save_page_profile
 from backend.database.researchers import deactivate_unowned_url, flag_url_ownership, page_owners
 from backend.database.papers import find_papers_by_titles
 from backend.pipeline.chunking import chunk_page
@@ -190,7 +191,8 @@ def _extract_one_url(url_row: dict, scrape_log_id: int | None = None) -> Extract
                                 scrape_log_id, fetch_date, raw_html=raw_html)
 
     if outcome.ok and is_home_page(page_type):
-        _update_home_description(researcher_id, text, url, scrape_log_id)
+        _update_home_description(researcher_id, text, url, scrape_log_id, url_id=url_id,
+                                 content_hash=content_hash, owner_named=problem != OWNER_NOT_NAMED)
 
     return outcome
 
@@ -836,20 +838,18 @@ def _apply_title_change(change: dict, source_url: str, event_date, *,
 
 
 def _update_home_description(researcher_id: int, text: str, url: str,
-                             scrape_log_id: int | None = None) -> None:
-    """Best-effort researcher description refresh from a HOME page."""
+                             scrape_log_id: int | None = None, *, url_id: int | None = None,
+                             content_hash: str | None = None, owner_named: bool = True) -> None:
+    """Best-effort refresh of the bio from a HOME page, and of the employer
+    and job title when PAGE_AFFILIATION_ENABLED is on.
+
+    One call; see backend.pipeline.page_affiliation for when the page's
+    employer replaces the stored affiliation.
+    """
     try:
-        description = HTMLFetcher.extract_description(text, url, scrape_log_id=scrape_log_id)
-        if not description:
-            return
-        r_row = fetch_one(
-            "SELECT position, affiliation FROM researchers WHERE id = %s",
-            (researcher_id,),
-        )
-        position = r_row['position'] if r_row else None
-        affiliation = r_row['affiliation'] if r_row else None
-        append_researcher_snapshot(
-            researcher_id, position, affiliation, description, source_url=url,
-        )
+        page_text = text[:CONTENT_MAX_CHARS]
+        result = request_description(page_text, url, scrape_log_id=scrape_log_id)
+        save_page_profile(researcher_id, url=url, url_id=url_id, content_hash=content_hash,
+                          page_text=page_text, result=result, owner_named=owner_named)
     except Exception as e:
         logger.error("Description update failed for %s: %s: %s", url, type(e).__name__, e)

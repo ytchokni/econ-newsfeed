@@ -54,6 +54,12 @@ from backend.enrichment.affiliation import (  # noqa: E402
     choose_primary, listed_on, parse_ideas_affiliations, same_institution,
 )
 
+def homepage_affiliation_ids(researcher_ids) -> set[int]:
+    """Researchers whose stored affiliation their own homepage states."""
+    from backend.pipeline.page_affiliation import homepage_affiliation_ids as from_checks
+    return from_checks(researcher_ids)
+
+
 MAX_CANDIDATES = 3
 CHANGE = "change"
 # Page types that are the researcher's own homepage; only these break ties
@@ -335,7 +341,15 @@ def cmd_apply(args) -> int:
     if args.apply and not args.backup:
         print("--apply needs --backup FILE (a new file)", file=sys.stderr)
         return 2
-    counts = _write([(r["id"], r["before"], r["after"]) for r in rows], args.apply, args.backup)
+    # The researcher's own homepage outranks RePEc (backend.pipeline.page_affiliation).
+    held = homepage_affiliation_ids([r["id"] for r in rows])
+    for r in rows:
+        if r["id"] in held:
+            print(f"homepage value, skip: [{r['id']}] {r['before']} -> {r['after']}")
+    counts = _write([(r["id"], r["before"], r["after"]) for r in rows if r["id"] not in held],
+                    args.apply, args.backup)
+    if held:
+        counts["homepage value, skipped"] = len(held)
     print(f"{'Applied' if args.apply else 'Dry run'}: {dict(counts)}")
     return 0
 

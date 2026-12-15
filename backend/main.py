@@ -210,11 +210,12 @@ def main() -> None:
     jel_parser.add_argument('--force', action='store_true', help='Ignore the due checks: reclassify every selected researcher')
     jel_parser.add_argument('--no-yield', action='store_true', help='Run even if extraction was quota-limited recently or its backlog is large')
     jel_parser.add_argument('--until-done', action='store_true', help='Repeat batches until nothing is due or the daily limit is reached')
-    bio_parser = subparsers.add_parser('backfill-bios', help='Regenerate missing researcher bios from stored HOME pages (paced)')
+    bio_parser = subparsers.add_parser('backfill-bios', help='Read researchers\' own homepages (paced): missing bios and the employer the page states')
     bio_parser.add_argument('--max-calls', type=int, default=None, help='Max LLM calls (default: BIO_BACKFILL_BATCH_CALLS)')
     bio_parser.add_argument('--daily-limit', type=int, default=None, help='Max backfill calls per UTC day (default: BIO_BACKFILL_DAILY_LIMIT)')
     bio_parser.add_argument('--delay', type=float, default=None, help='Seconds between LLM calls (default: BIO_BACKFILL_DELAY_SECONDS)')
     bio_parser.add_argument('--max-backlog', type=int, default=None, help='Skip while more pages wait for extraction (default: BIO_BACKFILL_MAX_BACKLOG; -1 disables)')
+    bio_parser.add_argument('--dry-run', action='store_true', help='Make the calls (logged in llm_usage) but write no researcher data; list what each page says (at most 50 calls)')
     subparsers.add_parser('enrich', help='Enrich publications with OpenAlex metadata')
     subparsers.add_parser('enrich-jel', help='Enrich researcher JEL codes from paper topics via OpenAlex')
     subparsers.add_parser('discover-domains', help='Scan stored HTML for untrusted domains with paper-title links')
@@ -267,8 +268,13 @@ def main() -> None:
     elif args.command == 'backfill-bios':
         create_tables()
         from backend.pipeline.bio_backfill import run_bio_backfill_batch
-        print(run_bio_backfill_batch(max_calls=args.max_calls, daily_limit=args.daily_limit,
-                                     delay_seconds=args.delay, max_backlog=args.max_backlog))
+        stats = run_bio_backfill_batch(max_calls=args.max_calls, daily_limit=args.daily_limit,
+                                       delay_seconds=args.delay, max_backlog=args.max_backlog,
+                                       dry_run=args.dry_run)
+        for row in stats.pop('employers', []):
+            print(f"[{row['id']}] {row['outcome']:8} {row['before']!r} -> {row['after']!r}"
+                  f"  (page: {row['page']!r}; {row['url']})")
+        print(stats)
     elif args.command == 'enrich':
         create_tables()
         from backend.enrichment.openalex import enrich_new_publications

@@ -268,6 +268,7 @@ def fake_db(monkeypatch):
     monkeypatch.setattr(connection, "get_connection", lambda: db)
     ids = {"DIW Berlin": 100, "NTNU": 200}
     monkeypatch.setattr(repair, "cursor_institution_id", lambda cursor, name: ids.get(name))
+    monkeypatch.setattr(repair, "homepage_affiliation_ids", lambda ids: set())
     return db
 
 
@@ -370,3 +371,14 @@ def test_openalex_backfill_skips_several_current_institutions(monkeypatch):
     assert backfill.fetch_author_affiliation("A1") is None
     answer({"last_known_institutions": [{"display_name": "NTNU"}]})
     assert backfill.fetch_author_affiliation("A1") == "NTNU"
+
+
+def test_apply_leaves_homepage_affiliations_alone(tmp_path, fake_db, monkeypatch):
+    # Researcher 1's homepage states "DIW Berlin": RePEc's NTNU does not replace it.
+    monkeypatch.setattr(repair, "homepage_affiliation_ids", lambda ids: {1} & set(ids))
+    state = tmp_path / "scan.jsonl"
+    write_state(state, [{"id": 1, "before": "DIW Berlin", "after": "NTNU", "outcome": "change"}])
+    backup = tmp_path / "backup.jsonl"
+    assert repair.main(["apply", "--state", str(state), "--apply", "--backup", str(backup)]) == 0
+    assert fake_db[1] == "DIW Berlin"
+    assert backup.read_text() == ""
