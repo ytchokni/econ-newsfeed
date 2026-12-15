@@ -84,8 +84,8 @@ describe("privacy page", () => {
       "Art. 6(1)(b)",
       "Art. 21",
       "Art. 77",
-      "Vercel",
       "Hetzner",
+      "GoatCounter",
       "Resend",
       "Google AI Studio",
       "OpenAlex",
@@ -98,6 +98,12 @@ describe("privacy page", () => {
       expect(text).toContain(expected);
     }
     expect(text).not.toMatch(/TO BE COMPLETED|\[|null/);
+    // The site moved off Vercel (Dec 2026); visitor counting is self-hosted.
+    expect(text).not.toContain("Vercel");
+    expect(text).not.toMatch(/Google Analytics|no analytics/i);
+    const statistics = document.getElementById("statistics")!;
+    expect(statistics.textContent).toMatch(/No cookies/);
+    expect(statistics.textContent).toMatch(/Global Privacy Control/);
     const researchers = document.getElementById("researchers")!;
     expect(within(researchers).getByRole("link", { name: "Request removal by email" })).toHaveAttribute(
       "href",

@@ -120,6 +120,11 @@ services:
         SITE_URL: ${SITE_URL:-https://www.econnewsfeed.org}
         GOOGLE_SITE_VERIFICATION: ${GOOGLE_SITE_VERIFICATION:-}
         BING_SITE_VERIFICATION: ${BING_SITE_VERIFICATION:-}
+        # Cookie-free page-view counter (the stats service below): the path
+        # the browser sends page views to, e.g. /stats/count. Empty: no
+        # counting. Inlined into the client bundle, so changing it needs
+        # RESTART_FRONTEND=1 ./scripts/deploy.sh.
+        NEXT_PUBLIC_STATS_ENDPOINT: ${NEXT_PUBLIC_STATS_ENDPOINT:-}
     restart: always
     # Standalone server: ~70 MB idle plus the 64 MB ISR/fetch LRU
     # (cacheMaxMemorySize in next.config.mjs). The heap cap keeps Node's GC
@@ -150,3 +155,37 @@ services:
       BING_SITE_VERIFICATION: ${BING_SITE_VERIFICATION:-}
     # Port 127.0.0.1:3000 (host loopback only) and depends_on come from the
     # base docker-compose.yml.
+
+  # Cookie-free, self-hosted page-view counter (GoatCounter, SQLite in the
+  # stats_data volume: no database server). Caddy proxies
+  # www.econnewsfeed.org/stats/* to it, so the count endpoint and the
+  # dashboard share the site's origin and need no DNS record. GoatCounter
+  # picks the site by Host header: create it once with
+  #   docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile stats \
+  #     exec stats goatcounter db create site -vhost=www.econnewsfeed.org -user.email=YOU
+  # (it asks for the dashboard password; never put it in .env or a command line).
+  # Opt-in like the scraper: add `stats` to COMPOSE_PROFILES and start it once
+  # with `... --profile stats up -d stats`; deploy.sh never creates it, and
+  # afterwards only applies changes to this block (e.g. a new image tag).
+  stats:
+    profiles: [stats]
+    image: arp242/goatcounter:2.7.0
+    command:
+      - serve
+      - -listen=:8080
+      - -tls=http
+      - -automigrate
+      - -base-path=/stats
+      - -db=sqlite+/home/goatcounter/goatcounter-data/db.sqlite3
+    restart: always
+    # A Go binary with an embedded country database; small traffic.
+    mem_limit: 128m
+    cpus: 0.25
+    logging: *logging
+    volumes:
+      - stats_data:/home/goatcounter/goatcounter-data
+    ports:
+      - "127.0.0.1:8081:8080"
+
+volumes:
+  stats_data:

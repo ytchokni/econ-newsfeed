@@ -93,23 +93,51 @@ export default function PrivacyPage() {
         </p>
         <p>
           <strong>Cookies:</strong> we only set cookies needed to keep you signed in (and, for
-          administrators, an admin session). There is no analytics or advertising tracking
-          (§ 25(2) no. 2 TDDDG).
+          administrators, an admin session) (§ 25(2) no. 2 TDDDG). There are no advertising or
+          tracking cookies; the visitor statistics below use none.
         </p>
       </LegalSection>
 
       <LegalSection title="4. Server logs">
         <p>
-          When you visit the site, our hosting providers process your IP address, browser
+          When you visit the site, our hosting provider processes your IP address, browser
           information and the requested page to deliver the site and keep it secure (Art. 6(1)(f)
           GDPR).
         </p>
       </LegalSection>
 
-      <LegalSection title="5. Service providers (processors)">
+      <LegalSection id="statistics" title="5. Visitor statistics">
+        <p>
+          We count page views with GoatCounter, open-source software that runs on our own server
+          at Hetzner in Germany. No data is passed to Google or any other analytics or
+          advertising company.
+        </p>
+        <p>
+          For each page you open, the site sends the page address (without anything after
+          the &ldquo;?&rdquo;), the page title and, for the first page of a visit, the address
+          of the page that linked to us. From the request, GoatCounter determines your browser,
+          operating system and country. It stores only counts: how often each page was viewed
+          per hour, and totals per referring site, browser, operating system and country. Your
+          IP address and full browser identification are not stored. To avoid counting a
+          reload as a new visit, a random identifier linked to your IP address and browser is
+          kept in the server&rsquo;s memory for up to 8 hours.
+        </p>
+        <p>
+          No cookies or similar storage are used, and nothing else is read from your device.
+          If your browser sends a Do Not Track or Global Privacy Control signal, nothing is
+          counted. Pages of the administration area are never counted.
+        </p>
+        <p>
+          <strong>Legal basis:</strong> legitimate interests (Art. 6(1)(f) GDPR) in knowing
+          which pages are read and how visitors find the site, so we can improve it. You can
+          object at any time (Art. 21 GDPR), for example by turning on Global Privacy Control
+          in your browser.
+        </p>
+      </LegalSection>
+
+      <LegalSection title="6. Service providers (processors)">
         <ul className={list}>
-          <li><strong>Vercel Inc.</strong> (USA): hosts the website.</li>
-          <li><strong>Hetzner Online GmbH</strong> (Germany): hosts the backend, database and backups.</li>
+          <li><strong>Hetzner Online GmbH</strong> (Germany): hosts the website, the backend, the database, the visitor statistics and backups.</li>
           <li><strong>Resend</strong> (USA): delivers the weekly digest emails and sign-in codes.</li>
           <li><strong>Google</strong> (USA/EU): Google sign-in; Google AI Studio (Gemini) reads the text of researchers&rsquo; pages to extract publication lists; Gmail receives working-paper newsletters.</li>
           <li><strong>OpenAlex</strong> (OurResearch, USA) and <strong>Crossref</strong>: lookups of paper titles, DOIs and author identifiers. No data about site users is sent.</li>
@@ -122,17 +150,18 @@ export default function PrivacyPage() {
         </p>
       </LegalSection>
 
-      <LegalSection title="6. How long we keep data">
+      <LegalSection title="7. How long we keep data">
         <ul className={list}>
           <li>Accounts, follows and digest settings: until you ask us to delete your account.</li>
           <li>Email sign-in codes: about a day (stored as hashes only).</li>
+          <li>Visitor statistics: aggregate counts only, kept for as long as the site runs; the visit identifier in memory for at most 8 hours.</li>
           <li>Researcher profiles and papers: while the researcher is listed; deleted on objection as described above.</li>
           <li>Cached website copies: the latest copy and its change history, deleted with the profile.</li>
           <li>Backups: daily database backups; only the newest three are kept, so deleted data disappears from backups within a few days.</li>
         </ul>
       </LegalSection>
 
-      <LegalSection title="7. Your rights">
+      <LegalSection title="8. Your rights">
         <p>
           You have the right to access (Art. 15 GDPR), rectification (Art. 16), erasure (Art. 17),
           restriction of processing (Art. 18), data portability (Art. 20) and to object

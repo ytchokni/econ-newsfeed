@@ -1,6 +1,7 @@
 # Caddy reverse proxy on the Hetzner host (systemd, not Docker)
 # econ-newsfeed.duckdns.org -> API container (localhost:8000)
-# www.econnewsfeed.org      -> Next.js frontend container (127.0.0.1:3000)
+# www.econnewsfeed.org      -> Next.js frontend container (127.0.0.1:3000),
+#                              /stats/* -> page-view counter (127.0.0.1:8081)
 # econnewsfeed.org          -> permanent redirect to www
 # Caddy auto-provisions Let's Encrypt certificates once DNS points here.
 #
@@ -89,6 +90,25 @@ www.econnewsfeed.org {
 	# /_next/static/* is content-hashed; Next.js already marks it immutable.
 	@public_assets path /og-image.png /favicon.ico
 	header @public_assets Cache-Control "public, max-age=86400"
+
+	# Cookie-free page-view counter (GoatCounter, the `stats` Compose service,
+	# 127.0.0.1:8081): its count endpoint and login-protected dashboard live
+	# under /stats/ on this origin, so no DNS record is needed. It is started
+	# with -base-path=/stats, so the prefix is passed through, not stripped.
+	# Plain reverse_proxy directives with a path matcher, never `handle`
+	# blocks: Caddy orders `handle` before `respond`, which would let blocked
+	# agents through. A path-matched reverse_proxy sorts before the catch-all
+	# one below. Until the stats service runs, /stats/* answers 502.
+	redir /stats /stats/ permanent
+	reverse_proxy /stats/* 127.0.0.1:8081 {
+		# GoatCounter derives the country and the 8-hour session from the
+		# visitor IP (neither is stored); set it from the connection.
+		header_up X-Real-IP {remote_host}
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 30s
+		}
+	}
 
 	reverse_proxy 127.0.0.1:3000 {
 		# The frontend takes the visitor IP from X-Real-IP; set it from the
