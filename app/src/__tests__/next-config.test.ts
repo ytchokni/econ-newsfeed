@@ -3,8 +3,8 @@
  *
  * These verify:
  * - API rewrite defaults to localhost (not Docker service name)
- * - CSP includes 'unsafe-eval' in development (required for webpack HMR)
- * - CSP omits 'unsafe-eval' in production
+ * - The Content-Security-Policy is no longer set here (it moved to src/proxy.ts
+ *   so script-src can carry a per-request nonce; see csp.test.ts)
  */
 import { readFileSync } from "fs";
 import { join } from "path";
@@ -40,17 +40,11 @@ describe("next.config.mjs", () => {
   });
 
   describe("Content-Security-Policy", () => {
-    it("conditionally adds unsafe-eval for dev mode", () => {
-      // Webpack HMR in dev mode requires 'unsafe-eval' in script-src
-      expect(configContent).toContain("'unsafe-eval'");
-      // Must be conditional on isDev, not unconditional
-      expect(configContent).toMatch(/isDev\s*\?.*unsafe-eval/);
-    });
-
-    it("defines isDev based on NODE_ENV", () => {
-      expect(configContent).toMatch(
-        /const isDev\s*=\s*process\.env\.NODE_ENV\s*!==\s*"production"/
-      );
+    it("no longer sets the CSP here (it moved to src/proxy.ts)", () => {
+      // CSP is set per request in the middleware so script-src can carry a
+      // nonce. A stray static CSP header here would collide with it.
+      expect(configContent).not.toContain("Content-Security-Policy");
+      expect(configContent).not.toContain("script-src");
     });
   });
 

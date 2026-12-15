@@ -10,6 +10,9 @@ import type { PaginatedResponse, Publication } from "@/lib/types";
 
 const title = `${SITE_NAME} — new economics papers from researchers' websites`;
 
+// Rendered per request so the strict nonce-based CSP applies (see lib/csp.ts).
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: { absolute: title },
   description: SITE_DESCRIPTION,

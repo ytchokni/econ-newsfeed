@@ -27,13 +27,15 @@ export const metadata: Metadata = {
   twitter: twitterFor("About Econ Newsfeed", description),
 };
 
-// The numbers come from a cached aggregate endpoint; refreshing the page every
-// 15 minutes is plenty.
-export const revalidate = 900;
+// Rendered per request so the strict nonce-based CSP applies (see lib/csp.ts).
+// The aggregate stats fetch stays cached for 15 minutes, so the backend is not
+// hit per request — only the (cheap) render is.
+export const dynamic = "force-dynamic";
+const statsRevalidateSeconds = 900;
 
 async function loadStats(): Promise<SiteStats | null> {
   try {
-    return await fetchBackend<SiteStats>("/api/stats", revalidate);
+    return await fetchBackend<SiteStats>("/api/stats", statsRevalidateSeconds);
   } catch {
     // The text still renders; the numbers come back on the next revalidation.
     return null;
