@@ -287,9 +287,9 @@ the duckdns host. 429s carry `Retry-After` and log `rate_limited ip=... path=...
 the monitor's `api_traffic` check counts them. Without `INTERNAL_API_KEY`, and
 for keyless calls while `API_DIRECT_ACCESS=open`, the API fails open to
 per-edge-IP per-minute limits. The frontend container and the API read the key
-from the same server `.env` (recreate both after changing it: if `deploy.sh`
-reports "Only app/ changed", it did not recreate the api or miner, so run
-`FORCE_BACKEND=1 ./scripts/deploy.sh`); switch
+from the same server `.env` (recreate both after changing it:
+`FORCE_BACKEND=1 RESTART_FRONTEND=1 ./scripts/deploy.sh`, since a plain deploy
+recreates neither when no code changed); switch
 `API_DIRECT_ACCESS` away from `open` only once the frontend sends it: otherwise
 all site traffic arrives from the frontend container's one IP and gets 429s. New server-side calls from
 the frontend to the backend should go through `fetchBackend` or send
