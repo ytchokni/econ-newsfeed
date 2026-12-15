@@ -140,6 +140,11 @@ _SOFT_NEGATIVE = frozenset(_SOFT_NEGATIVE_CUES)
 # A cue right after the name that makes it something else ("Université de
 # Montréal (visiting)", "Bundesbank, formerly"): within its next three words.
 _NEGATIVE_RIGHT_AFTER = frozenset({"visiting", "visitor", "previously", "formerly", "former", "until"})
+# "X before joining Y": X was a step on the way (folded text after the mention).
+_LEFT_FOR = re.compile(r"^(?:\S+ ){0,3}?(?:before|until|prior to) (?:joining|moving|coming|going|returning)\b")
+# "spent two years (as a postdoc) at X": time spent elsewhere, a hard negative.
+_SPENT_TIME = re.compile(
+    r"(?<![^ ])spent (?:(?:\S+ ){0,2}(?:years?|months?|semesters?|terms?|decades?)|time)(?![^ ])")
 # A year range (folded: "2019 2021", "2015 to 2020") that ended before this year.
 _YEAR_RANGE = re.compile(r"(?<![^ ])((?:19|20)\d{2}) (?:to |until )?((?:19|20)\d{2})(?![^ ])")
 # Research networks: membership is not employment, so they fill an empty
@@ -260,7 +265,7 @@ def _cue_kind(text: str) -> str | None:
     positive when the nearest cue is an employment cue.
     """
     cues = [m.group(1) for m in _CUE_RE.finditer(text)]
-    if _ended_range(text) or any(c not in _POSITIVE and c not in _SOFT_NEGATIVE for c in cues):
+    if _ended_range(text) or _SPENT_TIME.search(text) or any(c not in _POSITIVE and c not in _SOFT_NEGATIVE for c in cues):
         return "negative"
     if not cues:
         return None
@@ -280,7 +285,8 @@ def _mention_kind(before: str, after: str, previous: str = "", following: str = 
     Boston University / 2015-2020" is a past job).
     """
     after_words = after.split()
-    if _NEGATIVE_RIGHT_AFTER.intersection(after_words[:3]) or _ended_range(" ".join(after_words[:6])):
+    if _NEGATIVE_RIGHT_AFTER.intersection(after_words[:3]) or _ended_range(" ".join(after_words[:6])) \
+            or _LEFT_FOR.match(after):
         return "negative"
     kind = _cue_kind(before)
     if kind:

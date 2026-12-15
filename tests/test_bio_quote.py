@@ -137,6 +137,14 @@ def test_passages_about_something_or_someone_else_are_refused(passage):
     "I'm thrilled to share that I will present my job market paper at the AEA meetings in January.",
     "Xi Li won the young economist award of the European Economic Association in 2024 for her work.",
     "I study minimum wages and employment. R&R at Econometrica. Published in the Journal of Labor Economics.",
+    # Leftovers after #371.
+    "I received my PhD from MIT in 2019 and the best paper award of the EEA in 2025 for my work on wages.",
+    "I received my PhD from MIT in 2019. Our paper on minimum wages and employment was accepted at the AER "
+    "this year.",
+    "I am super happy to share that I will join Tilburg University as an assistant professor next fall.",
+    "I'm incredibly proud to announce that my job market paper has been published in Econometrica this year.",
+    "I received my PhD from MIT in 2019. My paper with Anna Ma has just been accepted at the Review of "
+    "Economic Studies.",
 ])
 def test_the_owners_news_and_papers_are_not_an_introduction(passage):
     assert bq.clean_quote(passage, passage, last_name="Li", first_name="Xi") is None
@@ -145,6 +153,8 @@ def test_the_owners_news_and_papers_are_not_an_introduction(passage):
 @pytest.mark.parametrize("passage", [
     "I received my PhD in economics from MIT in 2015 and I am now an associate professor at Bonn.",
     "Xi Li received her Ph.D. from Harvard University and is an assistant professor at the University of Bonn.",
+    "I received my PhD from MIT in 2019, and I am now an associate professor at Bonn working on trade grants "
+    "and aid.",
     "I am an assistant professor of economics at the University of Bonn and work on trade and migration.",
     "Welcome! I am an assistant professor of economics at the University of Bonn, working on trade.",
     "Since 2020, I have been an assistant professor of economics at the University of Bonn, working on trade.",

@@ -371,3 +371,20 @@ def test_a_degree_before_the_title_does_not_hide_the_job():
 def test_title_line_with_a_running_appointment_below_is_current():
     page = "Jane Doe\nAssistant Professor\nBoston University\n2019-present"
     assert pa.strong_enough_to_replace("Boston University", STORED, page)
+
+
+# ---------------------------------------------------------------- leftovers after #371
+
+@pytest.mark.parametrize("value, page", [
+    ("Princeton University", "I spent two years as a postdoc at Princeton University before joining Tilburg."),
+    ("Princeton University", "I was at Princeton University until moving to Tilburg in 2021."),
+    ("Princeton University", "Postdoc at Princeton University, before joining Tilburg University."),
+    ("Princeton University", "I spent 18 months at Princeton University as a research fellow."),
+])
+def test_time_spent_and_left_for_never_replace(value, page):
+    assert not pa.strong_enough_to_replace(value, STORED, page)
+
+
+def test_the_place_joined_still_counts():
+    page = "I am an assistant professor at Tilburg University, which I joined in 2021."
+    assert pa.strong_enough_to_replace("Tilburg University", STORED, page)
