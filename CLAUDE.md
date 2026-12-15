@@ -43,8 +43,6 @@ poetry run python -m backend.main opt-out --list                       # recorde
 poetry run python scripts/check_env.py && poetry run pytest && cd app && npx tsc --noEmit && npm run lint && npx jest  # Full suite
 poetry run pytest tests_data_quality -v             # Data-quality invariants against real DB
 DATA_QUALITY_LIVE=1 poetry run pytest tests_data_quality -v  # + pipeline-liveness checks (server only)
-poetry run python scripts/data_quality_check.py run --out dq.json  # suite + signals as JSON (read-only session)
-python3 scripts/data_quality_check.py report dq.json --offline     # preview the daily issue summary
 poetry run pytest                                   # All Python tests
 poetry run pytest tests/test_api_publications.py    # Single test file
 poetry run pytest -k test_name                      # Single test by name
@@ -166,17 +164,18 @@ JPE, QJE or REStud (sister journals, look-alikes and R&Rs do not count); the
 Both feed and directory presets read `researchers.has_top5_pub`, refreshed for a
 page's authors on save and in full after each scrape job's paper merge.
 
-`.github/workflows/data-quality.yml` runs at 07:47 UTC: `tests_data_quality`
-plus a few pipeline signals (`scripts/data_quality_check.py`) against prod
-through an SSH tunnel as the SELECT-only `dq_readonly` MySQL user
-(`DQ_DB_PASSWORD` secret), with the session forced read-only. Failures no open
-issue tracks go to Claude (Sonnet, read-only tools), which answers in JSON; the
-script then files at most 3 `bug` issues or comments on existing ones, posts one
-comment on the rolling "Daily data-quality report" issue (its body holds the
-invariant→issue state), and closes issues whose invariants passed on two
-consecutive days. A fix that is merged but still waiting on its `--apply`
-cleanup is listed as one "cleanup pending" line, not a new bug. Claude is
-skipped when nothing new fails.
+**Data spot-check:** a Claude cloud scheduled task ("econ-newsfeed daily data
+spot-check", `trig_01FcGbCwf7NE8GYnE8w8nvrq`, edited at
+https://claude.ai/code/routines, 09:00 UTC) samples ~20 researchers, ~20 papers and
+~30 feed events through the public API only, checks them against the researchers'
+pages, OpenAlex, Crossref and RePEc, and files `data-quality` + `dq:<type>` issues
+(wrong person, duplicate researcher/paper, junk name, ASCII-folded spelling, false
+new_paper, wrong status, broken link, non-paper title, affiliation). Each finding
+carries a hidden `<!-- dq-key: TYPE:ENTITY -->` so later runs comment instead of
+refiling; at most 5 new issues and 8 comments a run, plus one comment on the
+"Data spot-check: daily log" issue. It never @-mentions or asks `@claude`. Its
+prompt lives only in the scheduled task, not in this repo. `tests_data_quality`
+is run by hand (no workflow runs it).
 
 **About page and top-5 coverage:** `/about` (server-rendered, revalidates every
 15 min) reads `GET /api/stats` (`backend/database/site_stats.py`; cached 15 min
