@@ -667,3 +667,14 @@ def test_dry_run_due_candidates_follow_the_head_starts(db):
         assert store.enqueue(dict(candidate("repec"), url="https://alice-registry.example/"))
         kinds = [r["source_kind"] for r in store.due_candidates(5)]
     assert kinds == ["repec", "cached_link"]
+
+
+def test_owned_active_url_returns_the_stored_spelling_of_an_active_own_url(db):
+    db.urls = [url_row("http://alice-economist.example", rid=7, identifier=1),
+               url_row("https://alice-economist.example/old", rid=7, active=0, identifier=2),
+               url_row("https://bob.example/", rid=8, identifier=3)]
+    with MiningStore(apply=False) as store:
+        assert store.owned_active_url(7, "https://alice-economist.example/") == "http://alice-economist.example"
+        assert store.owned_active_url(7, "https://alice-economist.example/old") is None
+        assert store.owned_active_url(7, "https://bob.example/") is None
+        assert store.owned_active_url(None, "https://alice-economist.example/") is None

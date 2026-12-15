@@ -302,6 +302,21 @@ class MiningStore:
             return True
         return bool(self._one("SELECT 1 AS found FROM researcher_urls WHERE researcher_id=%s LIMIT 1", (rid,)))
 
+    def owned_active_url(self, rid: int, url: str) -> str | None:
+        """The stored spelling of `url` if it is an active researcher_urls row of
+        researcher `rid` (compared by url_key), else None."""
+        self._require_lock()
+        key = url_key(url)
+        if not key or not rid:
+            return None
+        rows = self._all(
+            "SELECT researcher_id,url,is_active FROM researcher_urls WHERE researcher_id=%s", (rid,)
+        ) + self._dry_url_rows
+        for row in rows:
+            if row["researcher_id"] == rid and row.get("is_active") and url_key(row["url"]) == key:
+                return row["url"]
+        return None
+
     def known_urls(self) -> list[dict]:
         self._require_lock()
         return self._all(

@@ -315,6 +315,23 @@ def _review(store, candidate, reason, stats, urls=None):
 REGISTRY_KINDS = {"orcid", "repec"}
 
 
+# Sections of a site already tracked for the same researcher (known_site found
+# on that researcher's own active page). The tracked page settled ownership
+# when it was added, so it is not re-proved by the name-heading rule: in
+# December 2026, 4,041 such candidates were held because the tracked home page
+# itself has no full-name heading, and research pages were held because topic
+# headings ("Political Economy") look like a second person
+# (multiple_people_page). Such a section is accepted when it is on the same
+# host, lists one of the researcher's own paper titles (paper_overlap), its
+# title and main heading name nobody else, its URL has no query string, and it
+# failed only for one of these reasons; error, login, redirect, moved and
+# directory pages stay held. The query-string rule keeps out the pagination of
+# shared listings that were tracked as someone's page (a ZEW department
+# publication list tracked as one researcher's HOME offered five
+# "?currentPage=N" pages in a December 2026 dry run).
+OWN_SITE_SECTION_REASONS = frozenset({"multiple_people_page", "name_missing_from_distinctive_heading"})
+
+
 def _verify(store, fetcher, candidate, people, names, known, stats):
     # Registry sources look for a first homepage. Once one of a researcher's
     # registry links is approved (or the crawl gains a URL some other way),
@@ -360,6 +377,9 @@ def _verify(store, fetcher, candidate, people, names, known, stats):
         _review(store, candidate, "Destination redirects to a non-researcher page", stats)
         return
     source_is_owner = candidate["source_kind"] == "known_site" and source_rid == rid
+    # The researcher's own active tracked page this section was found on, in
+    # its stored spelling (None unless it still is one). See OWN_SITE_* above.
+    tracked_home = store.owned_active_url(rid, candidate["source_url"]) if source_is_owner else None
     scope = scope_for(candidate["source_url"] if source_is_owner else first_url)
     if not same_owner(scope, first_url, explicit=True):
         _review(store, candidate, "Known-site section redirected outside the person's ownership boundary", stats)
@@ -371,6 +391,8 @@ def _verify(store, fetcher, candidate, people, names, known, stats):
                 link["page_type"] = expected_kind
         home_url = scope.home_url or candidate["source_url"]
         pending.append({"url": home_url, "page_type": "HOME"})
+        if tracked_home:
+            pending.append({"url": tracked_home, "page_type": "HOME"})
     if not any(url_key(x["url"]) == url_key(first_url) for x in pending):
         pending.insert(0, {"url": first_url, "page_type": expected_kind or page_type(first_url) or "HOME"})
     pending = [dict(link, depth=0 if link["page_type"] == "HOME" or url_key(link["url"]) == url_key(first_url) else 1)
@@ -406,13 +428,21 @@ def _verify(store, fetcher, candidate, people, names, known, stats):
         proof = validate_identity(page["html"], _name(person))
         overlap = paper_overlap(proof["text"], titles)
         kind = link["page_type"]
+        is_tracked_home = bool(tracked_home) and url_key(final) == url_key(tracked_home)
+        if is_tracked_home:
+            # Keep the stored spelling: another one is an "Existing URL alias".
+            final = tracked_home
         # A new-papers listing may have no already-known title. Its distinctive
         # identity can inherit publication corroboration from the verified home.
-        if kind == "HOME" and not proof["confirmed"]:
+        if kind == "HOME" and not (proof["confirmed"] or is_tracked_home):
             continue
         same_hostname = (urlsplit(final).hostname or "").removeprefix("www.") == scope.host
         inherited = same_hostname and overlap and proof.get("inheritable_section", False)
-        if kind != "HOME" and not (proof["confirmed"] or inherited):
+        own_site = (bool(tracked_home) and same_hostname and overlap
+                    and not urlsplit(final).query
+                    and proof["reason"] in OWN_SITE_SECTION_REASONS
+                    and not proof.get("names_other_owner"))
+        if kind != "HOME" and not (proof["confirmed"] or inherited or own_site):
             unverified_sections.append(final)
             continue
         final_key = url_key(final)

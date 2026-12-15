@@ -544,9 +544,15 @@ def validate_identity(html, name):
         tag.decompose()
     text = _text(core)
 
+    # Whether the page's own title or main heading names somebody else
+    # ("Bob Jones | Papers"); topic sub-headings ("Political Economy") that
+    # merely look like names are not counted here.
+    names_other_owner = any(_conflicting_person_heading(value, name) for value in [title] + primary)
+
     def result(confirmed, reason, inheritable_section=False):
         return {'confirmed': confirmed, 'reason': reason, 'text': text,
-                'inheritable_section': inheritable_section}
+                'inheritable_section': inheritable_section,
+                'names_other_owner': names_other_owner}
 
     if not _name_match(name, name):
         return result(False, 'full_name_required')
