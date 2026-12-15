@@ -35,9 +35,12 @@ EXTRACTION_WORKER_ENABLED=false in the server .env, run
 `FORCE_BACKEND=1 ./scripts/deploy.sh`, and turn it back on the same way once
 apply has finished. There is no per-page lock between the two processes: the
 worker holds up to 200 queued pages in memory, and a page saved here would be
-read again there as a changed (non-seed) page. apply --apply refuses to start
-while the container's EXTRACTION_WORKER_ENABLED is true or Gemma extraction
-calls were logged in the last 15 minutes (--allow-worker skips the check).
+read again there as a changed (non-seed) page. apply --apply refuses to start,
+and stops at the next 200-page checkpoint, while the container's
+EXTRACTION_WORKER_ENABLED is true, Gemma extraction calls were logged in the
+last 15 minutes, or the worker was refused by the provider in that time
+(llm_quota_signals); --allow-worker skips the check. Re-running apply is safe:
+pages already saved are skipped.
 
 Every page in the batch is a first read (seed): it saves papers, links and
 snapshots but emits no feed events, so the feed and the digest are unchanged.
@@ -373,6 +376,14 @@ def worker_activity() -> str | None:
     if row and row["n"]:
         return (f"{row['n']} extraction call(s) by the worker in the last {WORKER_QUIET_MINUTES} minutes "
                 f"(latest {row['last']} UTC)")
+    # A worker held back by quota refusals logs no calls, only these signals
+    # (batch answers never record one: the hook gives no retry_after).
+    refused = fetch_one(
+        "SELECT limited_at FROM llm_quota_signals WHERE source = 'extraction'"
+        " AND limited_at >= UTC_TIMESTAMP() - INTERVAL %s MINUTE",
+        (WORKER_QUIET_MINUTES,))
+    if refused:
+        return f"the worker was refused by the provider at {refused['limited_at']} UTC (llm_quota_signals)"
     return None
 
 
@@ -428,6 +439,13 @@ def cmd_apply(args) -> None:
             tally[status] = tally.get(status, 0) + 1
             if i % 200 == 0:
                 print(f"  {i}/{len(usable)} pages, {time.monotonic() - started:.0f}s: {tally}", flush=True)
+                # The api may not have been recreated after the .env change, or a
+                # quota-blocked worker may wake up: stop rather than race it.
+                active = None if args.allow_worker else worker_activity()
+                if active:
+                    print(f"stopping: the Gemma extraction worker looks active: {active}. "
+                          f"Saved so far: {tally}; run apply again once it is paused.", flush=True)
+                    sys.exit(2)
     print(f"done: {tally}")
     print("pages that did not save stay in the queue for the Gemma worker")
 

@@ -146,8 +146,39 @@ def test_apply_refuses_after_recent_worker_calls(monkeypatch):
     monkeypatch.setenv("EXTRACTION_WORKER_ENABLED", "false")
     with patch("backend.database.connection.fetch_one", return_value={"n": 3, "last": "2026-12-15 15:00"}):
         assert "3 extraction call(s)" in obx.worker_activity()
-    with patch("backend.database.connection.fetch_one", return_value={"n": 0, "last": None}):
+    with patch("backend.database.connection.fetch_one", side_effect=[{"n": 0, "last": None}, None]):
         assert obx.worker_activity() is None
+
+
+def test_apply_refuses_after_a_recent_worker_quota_refusal(monkeypatch):
+    """A quota-blocked worker logs no calls, only a refusal signal."""
+    monkeypatch.setenv("EXTRACTION_WORKER_ENABLED", "false")
+    with patch("backend.database.connection.fetch_one",
+               side_effect=[{"n": 0, "last": None}, {"limited_at": "2026-12-15 15:05"}]):
+        assert "refused by the provider" in obx.worker_activity()
+
+
+def test_apply_stops_mid_run_when_the_worker_wakes_up(tmp_path, monkeypatch):
+    manifest = [{"custom_id": f"url-{i}", "url_id": i, "content_hash": "h", "prompt_sha": f"s{i}"}
+                for i in range(1, 451)]
+    (tmp_path / "manifest.jsonl").write_text("\n".join(json.dumps(m) for m in manifest))
+    answers = {m["custom_id"]: {"content": ANSWER, "finish_reason": "stop", "usage": {}} for m in manifest}
+    args = obx.argparse.Namespace(dir=str(tmp_path), apply=True, allow_worker=False, limit=None,
+                                  model="gpt-6-luna", effort="none")
+    activity = iter([None, "worker woke up"])
+    saved = []
+    with patch.object(obx, "load_answers", return_value=answers), \
+         patch.object(obx, "worker_activity", side_effect=lambda: next(activity)), \
+         patch.object(obx, "route_live_calls_to_openai"), \
+         patch.object(obx, "_current_state", side_effect=lambda i: {
+             "id": i, "url": "u", "researcher_id": 1, "page_type": "HOME", "is_active": 1,
+             "content_hash": "h", "extracted_hash": None}), \
+         patch("backend.pipeline.extraction.extract_one_url",
+               side_effect=lambda row: saved.append(row["id"]) or obx.SimpleNamespace(status="extracted")), \
+         pytest.raises(SystemExit) as stop:
+        obx.cmd_apply(args)
+    assert stop.value.code == 2
+    assert len(saved) == 200
 
 
 def test_apply_stops_before_saving_when_the_worker_is_active(tmp_path, monkeypatch):
