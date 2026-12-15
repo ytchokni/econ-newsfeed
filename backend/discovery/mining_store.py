@@ -69,6 +69,33 @@ def _utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+# Head start, in hours of waiting, in the verification queue (due_candidates).
+# On 15 Dec 2026 about 14,000 candidates were due and the hourly worker
+# verified about 750 a day, oldest next_attempt_at first, so the 2,665
+# candidates of the completed RePEc sweep (homepages registered on IDEAS whose
+# author page lists one of our titles) and the known_site sections of sites
+# already tracked for the same researcher waited weeks behind cached_link
+# candidates (name anchors on other people's pages: 14% approved, half of the
+# recent ones retried after an unavailable page). Registry candidates are
+# corroborated before they are queued; known_site sections are approved at
+# 26%. Waiting still ages every candidate past these head starts, so none
+# starves.
+CANDIDATE_HEAD_START_HOURS = {"repec": 336, "orcid": 336, "known_site": 168}
+
+
+def candidate_order_key(row: dict) -> tuple:
+    """Verification order of due candidates; mirrors _DUE_ORDER_SQL."""
+    head_start = timedelta(hours=CANDIDATE_HEAD_START_HOURS.get(row.get("source_kind"), 0))
+    return (row["next_attempt_at"] - head_start, row["id"])
+
+
+_DUE_ORDER_SQL = (
+    "next_attempt_at - INTERVAL (CASE source_kind "
+    + " ".join(f"WHEN '{kind}' THEN {hours}" for kind, hours in CANDIDATE_HEAD_START_HOURS.items())
+    + " ELSE 0 END) HOUR, id"
+)
+
+
 def source_key(kind: str, url: str) -> str:
     """Key exact source URLs; unlike candidate URLs their fetched bytes differ."""
     return hashlib.sha256(f"{kind}\n{url}".encode()).hexdigest()
@@ -453,7 +480,7 @@ class MiningStore:
                    WHERE status IN ('pending','retry')
                      AND next_attempt_at <= UTC_TIMESTAMP()
                      {skip}
-                   ORDER BY next_attempt_at,id LIMIT %s""", (*processed, limit)
+                   ORDER BY {_DUE_ORDER_SQL} LIMIT %s""", (*processed, limit)
             )
         if not self.apply:
             # Overlay results of candidates already assessed in this dry run.
@@ -461,7 +488,7 @@ class MiningStore:
             combined.update(self._candidates)
             rows = [r for r in combined.values() if r["status"] in {"pending", "retry"}
                     and r["next_attempt_at"] <= _utcnow()]
-            rows.sort(key=lambda r: (r["next_attempt_at"], r["id"]))
+            rows.sort(key=candidate_order_key)
         return [_decode(r) for r in rows[:limit]]
 
     def paper_titles(self, rid: int, source_rid: int | None = None) -> list[str]:
