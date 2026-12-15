@@ -365,6 +365,39 @@ def _is_country(folded: str) -> bool:
     return folded in _COUNTRIES
 
 
+# ISO 3166-1 alpha-2 codes. A bare "DE", "IN" or "CA" is as likely Germany,
+# India or Canada as Delaware, Indiana or California, so such a code alone
+# never implies the USA (it still counts as a place tag to drop).
+_ISO_ALPHA2 = frozenset("""
+ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bl
+bm bn bo bq br bs bt bv bw by bz ca cc cd cf cg ch ci ck cl cm cn co cr cu cv
+cw cx cy cz de dj dk dm do dz ec ee eg eh er es et fi fj fk fm fo fr ga gb gd
+ge gf gg gh gi gl gm gn gp gq gr gs gt gu gw gy hk hm hn hr ht hu id ie il im
+in io iq ir is it je jm jo jp ke kg kh ki km kn kp kr kw ky kz la lb lc li lk
+lr ls lt lu lv ly ma mc md me mf mg mh mk ml mm mn mo mp mq mr ms mt mu mv mw
+mx my mz na nc ne nf ng ni nl no np nr nu nz om pa pe pf pg ph pk pl pm pn pr
+ps pt pw py qa re ro rs ru rw sa sb sc sd se sg sh si sj sk sl sm sn so sr ss
+st sv sx sy sz tc td tf tg th tj tk tl tm tn to tr tt tv tw tz ua ug um us uy
+uz va vc ve vg vi vn vu wf ws ye yt za zm zw uk
+""".split())
+
+
+def _implies_usa(folded: str) -> bool:
+    """A dropped segment that places the affiliation in the USA: a state's
+    name ("California", "New York"), a state code that is not also a country
+    code ("NY", "Boston MA" is not: MA is Morocco), or any state code with a
+    ZIP ("CA 94305", "Stanford, CA 94305")."""
+    if folded in _MULTIWORD_STATES or (folded in _US_STATES and len(folded) > 2):
+        return True
+    words = folded.split()
+    if not words:
+        return False
+    if len(words) >= 2 and words[-2] in _US_STATES and len(words[-2]) == 2 and re.fullmatch(r"\d{5}(\d{4})?", words[-1]):
+        return True
+    code = words[-1]
+    return len(code) == 2 and code in _US_STATES and code not in _ISO_ALPHA2
+
+
 def _is_place_tag(folded: str) -> bool:
     """A country, a US state or its code, a postcode-like segment."""
     if not folded:
@@ -432,8 +465,7 @@ def _head(text: str) -> tuple[str, str, str | None, str | None]:
         if _is_subunit(last) or _is_place_tag(last):
             if _is_country(last):
                 country = country or tail[-1]
-            elif last in _US_STATES or last in _MULTIWORD_STATES or (
-                    last.split() and last.split()[-1] in _US_STATES and len(last.split()[-1]) == 2):
+            elif _implies_usa(last):
                 us_state = True
         elif len(tail) >= 2 and _is_country(tail_folded[-2]):
             # A city after its country (ORCID order): may be the campus.

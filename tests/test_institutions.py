@@ -210,7 +210,10 @@ def test_old_unescaped_link_is_tried_as_one_name_first():
 @pytest.mark.parametrize("raw,expected", [
     # A one-word curated alias with a contradicting country is another place.
     ("LMU, USA, Los Angeles", "LMU, Los Angeles (USA)"),     # Loyola Marymount
-    ("LMU, CA", "LMU (USA)"),                                 # a US state implies the USA
+    ("LMU, CA 90045", "LMU (USA)"),                           # a state code with a ZIP is the USA
+    ("LMU, California", "LMU (USA)"),
+    ("LMU, TX", "LMU (USA)"),                                 # TX is no country code
+    ("BSE, Mumbai, IN", "BSE, Mumbai"),                       # IN is India, not Indiana
     ("BSE, India, Mumbai", "BSE, Mumbai (India)"),            # Bombay Stock Exchange
     ("BSE, India", "BSE (India)"),
     ("UCL, Belgium", "UCL (Belgium)"),                        # UCLouvain
@@ -234,3 +237,20 @@ def test_every_one_word_alias_has_a_country():
     for canonical, aliases in CURATED.items():
         if any(" " not in institution_key(a) for a in (canonical, *aliases)):
             assert canonical in CURATED_COUNTRY, canonical
+
+
+@pytest.mark.parametrize("raw,expected", [
+    # A bare state code that is also an ISO country code (DE Germany/Delaware,
+    # IN India/Indiana, CA Canada/California, MA Morocco/Massachusetts) says
+    # nothing about the country, so the curated name stands.
+    ("IZA, DE", "IZA Institute of Labor Economics"),
+    ("IZA, 53113 Bonn, DE", "IZA Institute of Labor Economics"),
+    ("DIW, DE", "DIW Berlin"),
+    ("LMU, DE", "LMU Munich"),
+    ("ifo, DE", "ifo Institute"),
+    ("ZEW, DE", "ZEW Mannheim"),
+    ("LMU, CA", "LMU Munich"),
+    ("MIT, MA", "Massachusetts Institute of Technology (MIT)"),
+])
+def test_iso_country_code_is_not_a_us_state(raw, expected):
+    assert name(raw) == expected
