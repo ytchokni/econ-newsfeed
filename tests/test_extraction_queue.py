@@ -395,3 +395,96 @@ def test_get_urls_needing_extraction_passes_the_cap_through():
          patch.object(researchers, "prioritise", return_value=[]) as prio:
         researchers.get_urls_needing_extraction(max_long_rereads=2)
     assert prio.call_args.kwargs["max_long_rereads"] == 2
+
+
+# --- never-extracted pages naming a top-5 journal ---
+
+def test_top5_venue_page_goes_first_among_never_extracted_pages():
+    plain_paper_page = _row(1, never=True, waited_h=150, researcher_id=10, page_type="RESEARCH")
+    top5_researcher = _row(2, never=True, waited_h=150, researcher_id=20)
+    venue_page = dict(_row(3, never=True, waited_h=0, researcher_id=30), top5_venue=True)
+    assert _order([plain_paper_page, top5_researcher, venue_page], top5={20}, recent={20}) == [3, 2, 1]
+
+
+def test_top5_venue_page_stays_behind_overdue_changes_and_its_researchers_changes():
+    overdue_change = _row(1, waited_h=eq.CHANGED_PAGE_GRACE_HOURS + 1)
+    venue_page = dict(_row(2, never=True, researcher_id=7), top5_venue=True)
+    own_change = _row(3, waited_h=1, researcher_id=7)
+    assert _order([venue_page, own_change, overdue_change]) == [1, 3, 2]
+
+
+def test_top5_venue_flag_on_a_changed_page_adds_nothing():
+    changed_with_flag = dict(_row(1, waited_h=2), top5_venue=True)
+    changed = _row(2, waited_h=3)
+    assert _order([changed_with_flag, changed]) == [2, 1]
+
+
+def test_mark_top5_venue_pages_checks_never_extracted_pages_once_per_version():
+    rows = [_row(1, never=True), _row(2, never=True), _row(3)]
+    calls = []
+
+    def fake_fetch(sql, params=None):
+        calls.append((sql, params))
+        assert sql.count("content LIKE %s") == len(eq.TOP5_VENUE_PHRASES)
+        return [{"url_id": 1}]
+
+    with patch.object(eq, "fetch_all", side_effect=fake_fetch):
+        eq.mark_top5_venue_pages(rows)
+        assert [r["top5_venue"] for r in rows] == [True, False, False]
+        sql, params = calls[0]
+        assert params[:2] == (1, 2)  # the changed page is not read
+        assert "%econometrica%" in params and "%quarterly journal of economics%" in params
+        again = [dict(r) for r in rows]
+        eq.mark_top5_venue_pages(again)  # same versions: served from the cache
+        assert len(calls) == 1 and again[0]["top5_venue"] is True
+        eq.mark_top5_venue_pages([dict(rows[0], content_hash="new")])
+        assert calls[-1][1][:1] == (1,) and len(calls) == 2
+
+
+def test_mark_top5_venue_pages_reads_in_chunks():
+    rows = [_row(i, never=True) for i in range(1, 6)]
+    seen = []
+
+    def fake_fetch(sql, params=None):
+        seen.append(params[:-len(eq.TOP5_VENUE_PHRASES)])
+        return [{"url_id": 5}]
+
+    with patch.object(eq, "fetch_all", side_effect=fake_fetch):
+        eq.mark_top5_venue_pages(rows, chunk=2)
+    assert seen == [(1, 2), (3, 4), (5,)]
+    assert [r["top5_venue"] for r in rows] == [False, False, False, False, True]
+
+
+def test_mark_top5_venue_pages_failure_leaves_rows_unmarked_and_uncached():
+    rows = [_row(1, never=True)]
+    with patch.object(eq, "fetch_all", side_effect=RuntimeError("db down")):
+        eq.mark_top5_venue_pages(rows)
+    assert rows[0]["top5_venue"] is False
+    with patch.object(eq, "fetch_all", return_value=[{"url_id": 1}]):
+        eq.mark_top5_venue_pages(rows)
+    assert rows[0]["top5_venue"] is True
+
+
+def test_get_urls_needing_extraction_puts_top5_venue_pages_first():
+    from backend.database.researchers import get_urls_needing_extraction
+    plain = {k: v for k, v in _row(1, never=True).items() if k not in ("pending_since", "long_reread")}
+    venue = {k: v for k, v in _row(2, never=True).items() if k not in ("pending_since", "long_reread")}
+    old = (NOW - timedelta(hours=200)).replace(tzinfo=None)
+
+    def fake_fetch(sql, params=None):
+        if "extraction_retry_at" in sql:
+            return []
+        if "content LIKE" in sql:
+            return [{"url_id": 2}]
+        if "IN (" in sql:
+            return [{"url_id": 1, "pending_since": old, "extracted_untruncated": 0},
+                    {"url_id": 2, "pending_since": NOW.replace(tzinfo=None), "extracted_untruncated": 0}]
+        return [dict(plain), dict(venue)]
+
+    with patch("backend.database.researchers.fetch_all", side_effect=fake_fetch), \
+         patch.object(eq, "fetch_all", side_effect=fake_fetch), \
+         patch.object(eq, "researcher_signals", return_value=(frozenset(), frozenset())), \
+         patch.object(eq, "datetime") as fake_dt:
+        fake_dt.now.return_value = NOW
+        result = get_urls_needing_extraction()
+    assert [(r["id"], r["top5_venue"]) for r in result] == [(2, True), (1, False)]

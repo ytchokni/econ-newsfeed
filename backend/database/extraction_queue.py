@@ -13,7 +13,9 @@ waited behind every change to older pages. The order is now, highest first:
 3. Changed pages that changed recently.
 
 Within each tier, pages of researchers with a top-5 journal paper or a
-recent feed event, and publication/research pages, come first; each hour
+recent feed event, and publication/research pages, come first, and
+never-extracted pages whose text names a top-5 journal (`top5_venue`, see
+mark_top5_venue_pages) get the largest head start; each hour
 waited counts like an hour of head start, so nothing waits forever behind
 newer pages of the same tier. Waiting is measured from content_changed_at;
 rows that last changed before that column existed fall back to their last
@@ -48,6 +50,17 @@ The worker therefore asks for at most `max_long_rereads` of them per batch
 (see prioritise): the rest, and the never-extracted pages of their
 researchers, move behind everything else, so the batch is filled with work
 any loop can take.
+
+Top-5 venue pages: on 15 Dec 2026 11,600 active pages had never been
+extracted and the worker read about 400 of them a day. 234 of the 757 top-5
+articles (AER, Econometrica, JPE, QJE, REStud, since 2020) missing from the
+About page's coverage were listed on such a page, and 171 of those 181 pages
+name a top-5 journal in their text, against 1,700 of the 11,600. The
+researcher-level top-5 signal cannot see them: it reads papers already
+saved, and these pages were never read. A never-extracted page whose stored
+text names one of the five journals therefore counts as having waited
+TOP5_VENUE_BONUS_HOURS longer, so these ~1,700 pages are read within days
+instead of a month. Changed pages are unaffected (tier 2 still goes first).
 """
 from __future__ import annotations
 
@@ -58,6 +71,7 @@ import time
 from datetime import datetime, timezone
 
 from backend.database.connection import fetch_all
+from backend.database.top_presets import TOP5_JOURNALS
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +80,10 @@ CHANGED_PAGE_GRACE_HOURS = 12
 TOP5_BONUS_HOURS = 48
 RECENT_ACTIVITY_BONUS_HOURS = 24
 PAPER_PAGE_BONUS_HOURS = 12
+# Never-extracted pages naming a top-5 journal (see the module docstring).
+# Two weeks: ahead of every other never-extracted page, whose wait is counted
+# from a mass re-fetch on 9 Dec 2026 or understated by the last fetch.
+TOP5_VENUE_BONUS_HOURS = 336
 RECENT_ACTIVITY_DAYS = 365
 SIGNALS_TTL_SECONDS = 3600
 # A long-page re-read gets no head start and counts as having waited this many
@@ -207,6 +225,63 @@ def mark_long_rereads(rows: list[dict], chunk: int = 200, parse_chunk: int = 20)
 def reset_length_cache() -> None:
     with _length_lock:
         _long_by_url.clear()
+    with _venue_lock:
+        _venue_by_url.clear()
+
+
+# Lower-case full names; html_content.content is utf8mb4_unicode_ci, so LIKE
+# ignores case. Plain LIKE rather than REGEXP_LIKE: ICU regexes hit MySQL's
+# regexp_time_limit on some large pages (15 Dec 2026), and LIKE over the whole
+# never-extracted backlog (11,600 pages) took 4 s on production.
+TOP5_VENUE_PHRASES = tuple(name.lower() for name in TOP5_JOURNALS)
+
+# url_id -> (content_hash, stored text names a top-5 journal). Like the length
+# cache, each never-extracted page version is read once per process.
+_venue_lock = threading.Lock()
+_venue_by_url: dict[int, tuple[str | None, bool]] = {}
+
+
+def mark_top5_venue_pages(rows: list[dict], chunk: int = 500) -> None:
+    """Set row["top5_venue"] on queue rows (see the module docstring).
+
+    Only never-extracted rows are checked; others stay False. A failed lookup
+    leaves rows unmarked and uncached: ordering must never stop extraction.
+    """
+    candidates = []
+    with _venue_lock:
+        for r in rows:
+            r["top5_venue"] = False
+            if not r.get("never_extracted"):
+                continue
+            cached = _venue_by_url.get(r["id"])
+            if cached is not None and cached[0] == r.get("content_hash"):
+                r["top5_venue"] = cached[1]
+            else:
+                candidates.append(r)
+    if not candidates:
+        return
+    by_id = {r["id"]: r for r in candidates}
+    ids = list(by_id)
+    named = " OR ".join(["content LIKE %s"] * len(TOP5_VENUE_PHRASES))
+    patterns = tuple(f"%{phrase}%" for phrase in TOP5_VENUE_PHRASES)
+    measured: dict[int, bool] = {}
+    try:
+        for start in range(0, len(ids), chunk):
+            part = ids[start:start + chunk]
+            hits = {f["url_id"] for f in fetch_all(
+                "SELECT url_id FROM html_content WHERE url_id IN ("
+                + ",".join(["%s"] * len(part)) + ") AND (" + named + ")",
+                (*part, *patterns),
+            ) or []}
+            measured.update((url_id, url_id in hits) for url_id in part)
+    except Exception as e:
+        logger.warning("Extraction queue: top-5 venue check unavailable: %s: %s", type(e).__name__, e)
+    with _venue_lock:
+        if len(_venue_by_url) + len(measured) > _LENGTH_CACHE_MAX:
+            _venue_by_url.clear()
+        for url_id, named_top5 in measured.items():
+            by_id[url_id]["top5_venue"] = named_top5
+            _venue_by_url[url_id] = (by_id[url_id].get("content_hash"), named_top5)
 
 
 def _hours_waiting(row: dict, now: datetime) -> float:
@@ -240,6 +315,8 @@ def priority_key(row: dict, top5: frozenset[int], recent: frozenset[int],
             bonus += RECENT_ACTIVITY_BONUS_HOURS
         if (row.get("page_type") or "").strip().upper() in _PAPER_PAGE_TYPES:
             bonus += PAPER_PAGE_BONUS_HOURS
+        if never and row.get("top5_venue"):
+            bonus += TOP5_VENUE_BONUS_HOURS
     return (-tier, -(bonus + waited), row.get("id") or 0)
 
 
