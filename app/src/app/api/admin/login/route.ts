@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createHmac, timingSafeEqual } from "crypto";
+import { visitorIp } from "@/lib/internal-api";
+import { loginLimiter } from "@/lib/login-rate-limit";
 
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
 const COOKIE_NAME = "admin_session";
@@ -24,6 +26,30 @@ export async function POST(request: NextRequest) {
 
   if (typeof password !== "string" || password.length === 0) {
     return NextResponse.json({ error: "Password required" }, { status: 400 });
+  }
+
+  // Rate-limit password guessing per visitor IP. This route compares the
+  // password locally (it never reaches the backend's slowapi limits, and
+  // proxy.ts excludes /api/admin from its throttling), so without this a
+  // brute-force is bounded only by ADMIN_PASSWORD's strength. Only genuine
+  // attempts (a non-empty password) are counted, so the limit is spent on
+  // guesses rather than on malformed requests. Caddy sets X-Real-IP in
+  // production; a missing IP shares one "unknown" bucket, so the limit still
+  // applies (fails closed) rather than being skipped.
+  const ip = visitorIp(request.headers);
+  const { allowed, retryAfterSeconds, log } = loginLimiter.hit(ip);
+  if (!allowed) {
+    if (log) console.warn(`admin_login_rate_limited ip=${ip}`);
+    return NextResponse.json(
+      { error: "Too many attempts. Please try again later." },
+      {
+        status: 429,
+        headers: {
+          "Retry-After": String(retryAfterSeconds),
+          "Cache-Control": "no-store",
+        },
+      },
+    );
   }
 
   // Constant-time comparison
