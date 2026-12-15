@@ -10,6 +10,10 @@ from backend.database.connection import execute_query, fetch_all
 # Source: https://ai.google.dev/gemini-api/docs/pricing (May 2026).
 _LLM_PRICING = {
     "gemini-2.5-flash": (0.30, 2.50),
+    # OpenAI, per 1M tokens (Dec 2026); "-batch" marks answers from the Batch
+    # API (scripts/openai_batch_extract.py), which bills half.
+    "gpt-6-luna": (0.10, 0.50),
+    "gpt-6-luna-batch": (0.05, 0.25),
 }
 
 
