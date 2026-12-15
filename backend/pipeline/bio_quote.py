@@ -65,6 +65,27 @@ _I_SUBJECT = re.compile(
     r"|taught|completed|graduated|specialize|specialise|focus|use|lead|serve|currently|also|recently"
     r"|obtained|earned|did|do|investigate|analyze|analyse|apply|develop|combine)\b"
 )
+# The owner's own news rather than an introduction (on folded text).
+_ANNOUNCEMENT = re.compile(
+    r"^(?:\S+ ){0,3}?i (?:am|m) (?:so |very |really |most )?(?:happy|pleased|excited|thrilled|delighted"
+    r"|honored|honoured|proud|glad|grateful) to\b"
+)
+# News verbs in the first sentence. "received" only when not a degree
+# ("I received my PhD from ..." opens many real introductions).
+_NEWS_VERB = re.compile(
+    r"\b(?:won|was awarded|has been awarded|have been awarded|is awarded|was accepted|has been accepted"
+    r"|have been accepted|is accepted|got accepted|will present|will be presenting|is forthcoming"
+    r"|are forthcoming|received (?!(?:\S+ ){0,2}(?:phd|ph d|doctorate|doctoral|degree|ba|b a|bsc|b sc|ma|m a"
+    r"|msc|m sc|mphil|m phil|master|masters|bachelor|diploma|habilitation)\b))"
+)
+# A list of papers, anywhere in the passage (on folded text).
+_PAPER_ENTRY = re.compile(r"\b(?:joint with|forthcoming|r r|r and r|revise and resubmit|published in)\b")
+# The owner shares the subject with someone ("Xi Li and John Smith study",
+# "Xi Li (with Anna Ma) received"): checked on the original first sentence.
+_SHARED_SUBJECT = re.compile(
+    r"^(?:(?:Prof|Professor|Dr)\.?\s+)?(?:[A-ZÀ-Þ][\w'’\-]*\.?\s+){0,3}[A-ZÀ-Þ][\w'’\-]*"
+    r"(?:\s+(?:and|&)\s+[A-ZÀ-Þ]|\s*\(\s*(?:with|and|joint with)\b|\s*,?\s+with\s+[A-ZÀ-Þ])"
+)
 _MY_NAME = re.compile(r"^(?:\S+ ){0,3}?my name is\b")
 # "<Capitalized words> is/was/has ...": a named subject (checked on the original text).
 _NAMED_SUBJECT = re.compile(
@@ -176,7 +197,12 @@ def about_owner(text: str, first_name: str | None = None, last_name: str | None 
     "I'm", "My name is", have "I" as its subject near the start, or name the
     owner (last name as a whole word, first name or initial next to it). A
     passage opening on someone else ("John Smith is ...", "My supervisor
-    ..."), a paper ("This paper", "We", "Abstract") or news is not.
+    ..."), a paper ("This paper", "We", "Abstract") or news is not, nor the
+    owner's own news or papers: "I am happy to ...", the owner sharing the
+    subject ("Xi Li and John Smith study", "Xi Li (with ...)"), a news verb
+    in the first sentence (won, was awarded, was accepted, will present, is
+    forthcoming, received other than a degree), or "Joint with",
+    "Forthcoming", "R&R", "Published in" anywhere.
     """
     sentences = _sentences(text)
     while sentences and len(_words(sentences[0])) <= 6 and _GREETING.match(" ".join(_words(sentences[0]))):
@@ -187,6 +213,11 @@ def about_owner(text: str, first_name: str | None = None, last_name: str | None 
     words = _words(first)
     folded = " ".join(words)
     if not words or _NOT_AN_INTRO.match(folded) or _SOMEONE_ELSES.match(folded):
+        return False
+    # The owner's news or paper entries, not an introduction.
+    if _ANNOUNCEMENT.match(folded) or _NEWS_VERB.search(folded) or _SHARED_SUBJECT.match(first):
+        return False
+    if _PAPER_ENTRY.search(" ".join(_words(text))):
         return False
     named = _NAMED_SUBJECT.match(first)
     if named and named.group(1) != "I":

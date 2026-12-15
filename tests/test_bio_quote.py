@@ -125,6 +125,26 @@ def test_passages_about_something_or_someone_else_are_refused(passage):
 
 
 @pytest.mark.parametrize("passage", [
+    # Round 3: the owner's own news and paper entries.
+    "I am happy to announce that our paper with John Smith was accepted at the American Economic Review "
+    "after three rounds of review.",
+    "Xi Li and John Smith study the effect of minimum wages on employment using administrative data "
+    "from Germany.",
+    "Xi Li (with Anna Ma) received the best paper award at the 2025 meeting of the European Economic "
+    "Association.",
+    "I study the effect of minimum wages on employment. Joint with John Smith. Forthcoming at the "
+    "American Economic Review, 2026.",
+    "I'm thrilled to share that I will present my job market paper at the AEA meetings in January.",
+    "Xi Li won the young economist award of the European Economic Association in 2024 for her work.",
+    "I study minimum wages and employment. R&R at Econometrica. Published in the Journal of Labor Economics.",
+])
+def test_the_owners_news_and_papers_are_not_an_introduction(passage):
+    assert bq.clean_quote(passage, passage, last_name="Li", first_name="Xi") is None
+
+
+@pytest.mark.parametrize("passage", [
+    "I received my PhD in economics from MIT in 2015 and I am now an associate professor at Bonn.",
+    "Xi Li received her Ph.D. from Harvard University and is an assistant professor at the University of Bonn.",
     "I am an assistant professor of economics at the University of Bonn and work on trade and migration.",
     "Welcome! I am an assistant professor of economics at the University of Bonn, working on trade.",
     "Since 2020, I have been an assistant professor of economics at the University of Bonn, working on trade.",
