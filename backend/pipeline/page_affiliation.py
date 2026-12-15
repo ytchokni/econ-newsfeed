@@ -113,22 +113,30 @@ _POSITIVE_CUES = (
 # sentence, these make the mention negative ("I was a postdoc at X").
 _NEGATIVE_CUES = (
     "visiting", "visitor", "visited", "previously", "formerly", "former", "prior to",
-    "before", "before joining", "until", "alumnus", "alumna", "alumni", "graduated", "graduate of",
-    "received", "obtained", "earned", "degree", "diploma", "bachelor", "master", "masters",
-    "ba", "b a", "bsc", "b sc", "ma", "m a", "msc", "m sc", "mphil", "m phil", "mba",
-    "phd from", "ph d from", "phd in", "ph d in", "phd", "ph d", "doctorate", "dphil",
+    "before", "before joining", "until", "on leave from", "on leave",
     "affiliate", "affiliated", "research affiliate",
     "was", "were", "had been", "used to",
     "advisor", "adviser", "advisors", "advisers", "supervisor", "supervisors", "supervised",
     "co author", "co authors", "coauthor", "coauthors", "joint with", "joint work",
     "member of", "members of",
 )
+# Weaker cues (a degree, time spent elsewhere): negative only when nearest to
+# the mention, so "Dr. J. Doe, Ph.D. (MIT), is Professor at X" keeps X.
+_SOFT_NEGATIVE_CUES = (
+    "alumnus", "alumna", "alumni", "graduated", "graduate of",
+    "received", "obtained", "earned", "degree", "diploma", "bachelor", "master", "masters",
+    "ba", "b a", "bsc", "b sc", "ma", "m a", "msc", "m sc", "mphil", "m phil", "mba",
+    "phd from", "ph d from", "phd in", "ph d in", "phd", "ph d", "doctorate", "dphil",
+    "after", "spent", "years at", "year at", "months at",
+)
 _CUE_RE = re.compile(
     r"(?<![^ ])(" + "|".join(
-        re.escape(c) for c in sorted(set(_POSITIVE_CUES) | set(_NEGATIVE_CUES), key=len, reverse=True)
+        re.escape(c) for c in sorted(set(_POSITIVE_CUES) | set(_NEGATIVE_CUES) | set(_SOFT_NEGATIVE_CUES),
+                                     key=len, reverse=True)
     ) + r")(?![^ ])"
 )
 _POSITIVE = frozenset(_POSITIVE_CUES)
+_SOFT_NEGATIVE = frozenset(_SOFT_NEGATIVE_CUES)
 # A cue right after the name that makes it something else ("Université de
 # Montréal (visiting)", "Bundesbank, formerly"): within its next three words.
 _NEGATIVE_RIGHT_AFTER = frozenset({"visiting", "visitor", "previously", "formerly", "former", "until"})
@@ -217,9 +225,9 @@ def _segments(page_text: str) -> list[str]:
     return out
 
 
-def _mentions(value: str, page_text: str) -> list[tuple[str, str, str]]:
-    """(before, after, previous sentence) for each whole-word mention of ``value``,
-    within its own folded sentence."""
+def _mentions(value: str, page_text: str) -> list[tuple[str, str, str, str]]:
+    """(before, after, previous sentence, next sentence) for each whole-word
+    mention of ``value``, within its own folded sentence."""
     folded = _fold_words(value)
     if not folded:
         return []
@@ -228,7 +236,8 @@ def _mentions(value: str, page_text: str) -> list[tuple[str, str, str]]:
     segments = _segments(page_text)
     for i, seg in enumerate(segments):
         for m in pattern.finditer(seg):
-            found.append((seg[:m.start()].strip(), seg[m.end():].strip(), segments[i - 1] if i else ""))
+            found.append((seg[:m.start()].strip(), seg[m.end():].strip(), segments[i - 1] if i else "",
+                          segments[i + 1] if i + 1 < len(segments) else ""))
     return found
 
 
@@ -243,14 +252,22 @@ def _ended_range(text: str, year: int | None = None) -> bool:
     return any(int(m.group(2)) < year for m in _YEAR_RANGE.finditer(text))
 
 
-def _cue_kinds(text: str) -> set[str]:
-    kinds = {"positive" if m.group(1) in _POSITIVE else "negative" for m in _CUE_RE.finditer(text)}
-    if _ended_range(text):
-        kinds.add("negative")
-    return kinds
+def _cue_kind(text: str) -> str | None:
+    """'negative', 'positive' or None for the text before a mention (or a title line).
+
+    Negative: any hard cue (a past or other tie) or an ended year range, or a
+    soft cue (a degree, "after", "years at") that is the nearest cue. Else
+    positive when the nearest cue is an employment cue.
+    """
+    cues = [m.group(1) for m in _CUE_RE.finditer(text)]
+    if _ended_range(text) or any(c not in _POSITIVE and c not in _SOFT_NEGATIVE for c in cues):
+        return "negative"
+    if not cues:
+        return None
+    return "positive" if cues[-1] in _POSITIVE else "negative"
 
 
-def _mention_kind(before: str, after: str, previous: str = "") -> str:
+def _mention_kind(before: str, after: str, previous: str = "", following: str = "") -> str:
     """'positive', 'negative' or 'plain' for one mention, from its own sentence.
 
     Negative: a cue for another or a past tie anywhere before it in the
@@ -258,26 +275,26 @@ def _mention_kind(before: str, after: str, previous: str = "") -> str:
     "formerly" and the like within three words after it, or a year range that
     has ended next to it ("X (2019-2021)"). Positive: otherwise an employment
     cue before it, or the first cue after it; or, for a line that is only the
-    name, a short line above it with an employment cue and nothing past.
+    name, a short line above it with an employment cue and nothing past, and
+    no ended year range on a short line below it ("Assistant Professor /
+    Boston University / 2015-2020" is a past job).
     """
     after_words = after.split()
     if _NEGATIVE_RIGHT_AFTER.intersection(after_words[:3]) or _ended_range(" ".join(after_words[:6])):
         return "negative"
-    kinds = _cue_kinds(before)
-    if "negative" in kinds:
-        return "negative"
-    if "positive" in kinds:
-        return "positive"
+    kind = _cue_kind(before)
+    if kind:
+        return kind
     first_after = _CUE_RE.search(after)
     if first_after and first_after.group(1) in _POSITIVE:
         return "positive"
-    if set(before.split()) <= _LEAD_WORDS and not after_words and previous \
-            and len(previous.split()) <= _TITLE_LINE_WORDS:
-        above = _cue_kinds(previous)
-        if "negative" in above:
+    if set(before.split()) <= _LEAD_WORDS and not after_words:
+        if following and len(following.split()) <= 6 and _ended_range(following):
             return "negative"
-        if "positive" in above:
-            return "positive"
+        if previous and len(previous.split()) <= _TITLE_LINE_WORDS:
+            above = _cue_kind(previous)
+            if above:
+                return above
     return "plain"
 
 
