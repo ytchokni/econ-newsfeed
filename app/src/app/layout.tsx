@@ -3,6 +3,7 @@ import "./globals.css";
 import { fontVariables } from "./font-variables";
 import Header from "@/components/Header";
 import SiteFooter from "@/components/SiteFooter";
+import PageViewCounter from "@/components/PageViewCounter";
 import { AuthProvider } from "@/lib/auth";
 import {
   SITE_DESCRIPTION,
@@ -53,6 +54,7 @@ export default function RootLayout({
           <main>{children}</main>
           <SiteFooter />
         </AuthProvider>
+        <PageViewCounter />
       </body>
     </html>
   );

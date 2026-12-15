@@ -6,7 +6,10 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILD_ENV = {"CONTACT_EMAIL", "SITE_URL", "GOOGLE_SITE_VERIFICATION", "BING_SITE_VERIFICATION"}
+BUILD_ENV = {
+    "CONTACT_EMAIL", "SITE_URL", "GOOGLE_SITE_VERIFICATION", "BING_SITE_VERIFICATION",
+    "NEXT_PUBLIC_STATS_ENDPOINT",
+}
 # Build args end up in the image's history (`docker history`), so only public
 # settings may be one. Secrets (NEXTAUTH_SECRET, GOOGLE_CLIENT_SECRET,
 # INTERNAL_API_KEY, ...) belong in the container environment, never here.

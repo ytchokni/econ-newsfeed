@@ -22,6 +22,8 @@ case "$*" in
   *" run "*) exit "${{MIGRATE_EXIT:-0}}" ;;
   *" ps -q scraper"*) exit 0 ;;
   *" ps -q frontend"*) [ -n "${{FRONTEND:-}}" ] && echo frontend-id; exit 0 ;;
+  *" ps -q stats"*) [ -n "${{STATS:-}}" ] && echo stats-id; exit 0 ;;
+  *" up -d --no-deps stats"*) exit "${{STATS_UP_EXIT:-0}}" ;;
   *" build "*frontend*) exit "${{FRONTEND_BUILD_EXIT:-0}}" ;;
   "ps -aq --filter name=econ-newsfeed-migrate-") echo old-migrator-1; echo old-migrator-2 ;;
   *" ps -q "*) echo container-id ;;
@@ -138,6 +140,27 @@ def test_failed_frontend_build_keeps_the_old_frontend(deploy):
     assert result.returncode == 1
     assert "frontend build failed" in result.stderr
     assert not any("up -d --no-deps frontend" in line for line in calls)
+
+
+def test_stats_is_left_alone_when_not_created(deploy):
+    result, calls = deploy()
+    assert result.returncode == 0, result.stderr
+    assert not any("stats" in line and " up " in line for line in calls)
+
+
+def test_running_stats_service_is_kept_in_step_without_a_build(deploy):
+    result, calls = deploy(STATS="1")
+    assert result.returncode == 0, result.stderr
+    up = _index(calls, "--profile stats up -d --no-deps stats")
+    assert up < _index(calls, "docker builder prune")
+    assert not any(" build " in line and "stats" in line for line in calls)
+    assert "Page-view counter (stats) up to date" in result.stdout
+
+
+def test_failed_stats_update_does_not_fail_the_deploy(deploy):
+    result, _ = deploy(STATS="1", STATS_UP_EXIT="1")
+    assert result.returncode == 0
+    assert "could not apply the stats service" in result.stderr
 
 
 OLD = "fedcba9876543210fedcba9876543210fedcba98"

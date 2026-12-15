@@ -172,6 +172,21 @@ if [ -n "$frontend" ]; then
     fi
 fi
 
+# The page-view counter (profile "stats", a pinned GoatCounter image, no build)
+# is applied only when it already runs: `up -d` recreates it just when its
+# compose block changed (a new image tag, limits) and otherwise leaves it alone.
+# Like the scraper and the frontend it is never created here: the first start
+# and the site setup are manual (docker-compose.prod.yml, stats service).
+stats_compose=(docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile stats)
+stats=$("${stats_compose[@]}" ps -q stats 2>/dev/null || true)
+if [ -n "$stats" ]; then
+    if "${stats_compose[@]}" up -d --no-deps stats; then
+        echo "==> Page-view counter (stats) up to date"
+    else
+        echo "WARNING: could not apply the stats service; the deploy itself succeeded" >&2
+    fi
+fi
+
 # Every build leaves cache behind (~0.5-1 GB per frontend build) on a disk that
 # also has to fit the nightly backup. Keep the most recently used
 # BUILD_CACHE_KEEP of it, so the next builds stay fast, and drop the rest.
