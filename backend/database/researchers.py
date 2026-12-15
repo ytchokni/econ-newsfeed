@@ -17,7 +17,7 @@ from backend.database.identity import (
 )
 from backend.database.llm import log_llm_usage
 from backend.database.optouts import name_optout_query, url_not_opted_out_sql, url_optout_query
-from backend.database.extraction_queue import mark_long_rereads, prioritise
+from backend.database.extraction_queue import mark_long_rereads, mark_top5_venue_pages, prioritise
 from backend.config import fix_encoding
 
 
@@ -1046,6 +1046,7 @@ def get_urls_needing_extraction(exclude_url_ids: tuple[int, ...] = (),
     rows = fetch_all(query, exclude_url_ids) if exclude_url_ids else fetch_all(query)
     _attach_pending_since(rows)
     mark_long_rereads(rows)
+    mark_top5_venue_pages(rows)
     return prioritise(rows, limit=limit, max_long_rereads=max_long_rereads)
 
 
