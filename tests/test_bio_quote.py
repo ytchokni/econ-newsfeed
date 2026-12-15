@@ -41,7 +41,8 @@ def test_a_passage_about_someone_else_is_refused():
     assert bq.clean_quote(passage, page) is None
     assert bq.clean_quote(passage, page + " Doe", last_name="Doe") is None  # name must be in the passage
     named = "Jane Doe is a professor of economics at the University of Bonn and works on banking."
-    assert bq.clean_quote(named, named, last_name="Doe") == named
+    assert bq.clean_quote(named, named, last_name="Doe", first_name="Jane") == named
+    assert bq.clean_quote(named, named, last_name="Doe", first_name="John") is None  # another Doe
 
 
 def test_passages_that_read_like_reasoning_are_refused():
@@ -63,9 +64,83 @@ def test_one_endless_sentence_is_cut_with_an_ellipsis():
     assert quote.endswith(bq.ELLIPSIS) and len(quote.split()) == bq.MAX_QUOTE_WORDS
 
 
-def test_prompt_asks_for_a_word_for_word_passage():
-    prompt = _build_prompt("text", "https://x.org")
+def test_prompt_asks_for_a_passage_only_when_quotes_are_on():
+    prompt = _build_prompt("text", "https://x.org", want_quote=True)
     assert '"quote"' in prompt and "word for word" in prompt
+    off = _build_prompt("text", "https://x.org")
+    assert '"quote"' not in off and "word for word" not in off and '"position"' in off
+
+
+def test_request_uses_the_quote_schema_only_when_asked(monkeypatch):
+    from backend.llm import client
+    from backend.pipeline import description as d
+    seen = []
+
+    class Result:
+        usage, retry_after = None, None
+        parsed = d.ResearcherDescription(description=None)
+
+    monkeypatch.setattr(client, "extract_json", lambda prompt, schema, **kw: seen.append(schema) or Result())
+    d.request_description("text", "https://x.org")
+    d.request_description("text", "https://x.org", want_quote=True)
+    assert seen == [d.ResearcherDescription, d.ResearcherDescriptionWithQuote]
+
+
+def test_extraction_asks_for_a_quote_only_when_quotes_are_on(monkeypatch):
+    from backend.pipeline import extraction
+    calls = []
+    monkeypatch.setattr(extraction, "request_description",
+                        lambda *a, **kw: calls.append(kw["want_quote"]) or DescriptionResult(failed=True))
+    monkeypatch.delenv("BIO_QUOTES_ENABLED", raising=False)
+    extraction._update_home_description(7, PAGE, "https://jane.org")
+    monkeypatch.setenv("BIO_QUOTES_ENABLED", "true")
+    extraction._update_home_description(7, PAGE, "https://jane.org")
+    assert calls == [False, True]
+
+
+# ---------------------------------------------------------------- whose introduction is it?
+
+OWNER = ("Xi", "Li")
+
+
+@pytest.mark.parametrize("passage", [
+    # News: "li" is inside "policy".
+    "Our paper on monetary policy was accepted at the AER. The workshop on macroeconomics will take place in "
+    "Berlin next spring and is open to all PhD students.",
+    # An abstract: "ma" is inside "Germany" and "many".
+    "This paper studies the effect of minimum wages on employment in Germany, using many administrative "
+    "records and a new identification strategy.",
+    # A co-author's bio with an "I" later on.
+    "John Smith is a professor at Yale who studies labor markets and I really admire his work on wages "
+    "and inequality.",
+    # A supervisor's bio, the supervisor sharing the owner's earlier surname.
+    "My supervisor, Professor Anna Ma, is a leading expert in trade policy and I learned a great deal "
+    "from her over the years.",
+    "We study how firms set prices when demand is uncertain and information about rivals is scarce.",
+    "Abstract: I use administrative data to study how firms set prices when demand is uncertain.",
+])
+def test_passages_about_something_or_someone_else_are_refused(passage):
+    assert bq.clean_quote(passage, passage, last_name="Li", first_name="Xi") is None
+    assert bq.clean_quote(passage, passage, last_name="Ma", first_name="Xi") is None
+
+
+@pytest.mark.parametrize("passage", [
+    "I am an assistant professor of economics at the University of Bonn and work on trade and migration.",
+    "Welcome! I am an assistant professor of economics at the University of Bonn, working on trade.",
+    "Since 2020, I have been an assistant professor of economics at the University of Bonn, working on trade.",
+    "Xi Li is an assistant professor of economics at the University of Bonn who works on trade and migration.",
+    "Prof. Xi Li is an assistant professor of economics at the University of Bonn who works on trade.",
+    "My name is Xi Li and I am an assistant professor of economics at the University of Bonn.",
+])
+def test_the_owner_introducing_themselves_passes(passage):
+    assert bq.clean_quote(passage, passage, last_name="Li", first_name="Xi") == passage
+
+
+def test_last_name_alone_or_inside_a_word_is_not_the_owner():
+    assert not bq.about_owner("Li is a common surname, and policy research matters a great deal to many.",
+                              "Xi", "Li")
+    assert not bq.about_owner("The policy team has twelve members working on many different topics.",
+                              "Xi", "Li")
 
 
 def test_hash_is_sha256_of_utf8_like_mysql_sha2():

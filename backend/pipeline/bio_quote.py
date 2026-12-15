@@ -44,8 +44,37 @@ _CHAR_MAP = {
     "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-", "\u2212": "-",
     "\u00a0": " ", "\u2009": " ", "\u202f": " ", "\u200b": "", "\u00ad": "",
 }
-# A self-introduction speaks of "I", "my", "me" or names the person.
-_FIRST_PERSON = re.compile(r"\b(i|i'm|i've|my|me|myself)\b", re.IGNORECASE)
+# Who a passage is about is read from its first sentence (after a greeting
+# such as "Welcome!"), folded: lower case, no accents, punctuation as spaces.
+_GREETING = re.compile(r"^(welcome|hello|hi|hey|about me|about|bio|biography|short bio|home)\b")
+# Openings of text that is not a self-introduction.
+_NOT_AN_INTRO = re.compile(
+    r"^(this|the|our|in this|in our) (paper|article|study|chapter|book|project|work|research|note)\b"
+    r"|^(we|abstract|news|recent news|latest news|update|updates|announcement|call for papers"
+    r"|our|joint with|with|forthcoming|published|accepted|keywords|jel)\b"
+)
+# "My supervisor ...", "My co-author ...": someone else is the subject.
+_SOMEONE_ELSES = re.compile(
+    r"^(my|our) (phd |doctoral |thesis |former |current )?(supervisor|supervisors|advisor|advisors|adviser"
+    r"|advisers|co ?author|co ?authors|coauthor|coauthors|colleague|colleagues|mentor|mentors|student|students"
+    r"|team|group|lab|friend|wife|husband|partner|father|mother)\b"
+)
+# "I" as the subject near the start: "I am", "Since 2020 I have", "Currently, I work".
+_I_SUBJECT = re.compile(
+    r"^(?:\S+ ){0,5}?i (?:am|m|was|have|ve|work|worked|study|studied|research|joined|received|hold|teach"
+    r"|taught|completed|graduated|specialize|specialise|focus|use|lead|serve|currently|also|recently"
+    r"|obtained|earned|did|do|investigate|analyze|analyse|apply|develop|combine)\b"
+)
+_MY_NAME = re.compile(r"^(?:\S+ ){0,3}?my name is\b")
+# "<Capitalized words> is/was/has ...": a named subject (checked on the original text).
+_NAMED_SUBJECT = re.compile(
+    r"^(?:(?:Prof|Professor|Dr|Mr|Mrs|Ms)\.?\s+)?((?:[A-ZÀ-Þ][\w'’\-]*\.?\s+){0,4}[A-ZÀ-Þ][\w'’\-]*)"
+    r",?\s+(?:is|was|has|holds|works|joined|received|studies|leads|teaches|serves)\b"
+)
+_ABBREVIATIONS = frozenset({
+    "prof", "dr", "mr", "mrs", "ms", "st", "jr", "sr", "assoc", "asst", "dept", "univ", "inc", "co",
+    "no", "vol", "e.g", "i.e", "ph.d", "u.s", "u.k", "b.a", "m.a", "b.sc", "m.sc", "vs", "etc",
+})
 _SENTENCE_END = re.compile(r"[.!?][\"')\]]*(?=\s|$)")
 
 
@@ -109,13 +138,74 @@ def _shorten(text: str, max_words: int = MAX_QUOTE_WORDS) -> str:
     return clipped.rstrip(" ,;:") + ELLIPSIS
 
 
-def clean_quote(passage, page_text: str, last_name: str | None = None) -> str | None:
+def _sentences(text: str) -> list[str]:
+    """Sentences of ``text``; a "." after an abbreviation or initial does not end one."""
+    pieces: list[str] = []
+    for piece in re.split(r"(?<=[.!?])\s+", text):
+        last = pieces[-1].rsplit(None, 1)[-1].lower().rstrip(".") if pieces else ""
+        if pieces and pieces[-1].endswith(".") and (len(last) <= 1 or last in _ABBREVIATIONS):
+            pieces[-1] += " " + piece
+        else:
+            pieces.append(piece)
+    return [p for p in pieces if p.strip()]
+
+
+def _words(text: str) -> list[str]:
+    return re.sub(r"[\W_]+", " ", _normalized(text)[0]).split()
+
+
+def _names_owner(words: list[str], first_name: str | None, last_name: str | None) -> bool:
+    """The owner's last name as whole word(s), with their first name or initial within 3 words."""
+    last = _words(last_name or "")
+    if not last:
+        return False
+    firsts = _words(first_name or "")
+    near = set(firsts) | {f[0] for f in firsts}
+    for i in range(len(words) - len(last) + 1):
+        if words[i:i + len(last)] == last:
+            window = words[max(0, i - 3):i] + words[i + len(last):i + len(last) + 1]
+            if near & set(window):
+                return True
+    return False
+
+
+def about_owner(text: str, first_name: str | None = None, last_name: str | None = None) -> bool:
+    """Is ``text`` the owner introducing themselves (or introduced by name)?
+
+    Read from its first sentence after a greeting: it must start with "I am",
+    "I'm", "My name is", have "I" as its subject near the start, or name the
+    owner (last name as a whole word, first name or initial next to it). A
+    passage opening on someone else ("John Smith is ...", "My supervisor
+    ..."), a paper ("This paper", "We", "Abstract") or news is not.
+    """
+    sentences = _sentences(text)
+    while sentences and len(_words(sentences[0])) <= 6 and _GREETING.match(" ".join(_words(sentences[0]))):
+        sentences = sentences[1:]
+    if not sentences:
+        return False
+    first = sentences[0].strip().lstrip("\"“'‘(")
+    words = _words(first)
+    folded = " ".join(words)
+    if not words or _NOT_AN_INTRO.match(folded) or _SOMEONE_ELSES.match(folded):
+        return False
+    named = _NAMED_SUBJECT.match(first)
+    if named and named.group(1) != "I":
+        # Someone is the subject: only the owner, by first name or initial and last name.
+        return _names_owner(_words(named.group(1)), first_name, last_name)
+    if _I_SUBJECT.match(folded) or _MY_NAME.match(folded):
+        return True
+    return _names_owner(words[:8], first_name, last_name)
+
+
+def clean_quote(passage, page_text: str, last_name: str | None = None,
+                first_name: str | None = None) -> str | None:
     """A storable quote from the model's ``passage``, or None.
 
     The passage must be on the page, at least MIN_QUOTE_WORDS words, not read
     like model reasoning (``looks_like_reasoning``, which the data-quality
-    checks apply to every bio), and introduce the person (first person, or
-    their last name); it is cut to MAX_QUOTE_WORDS words.
+    checks apply to every bio), and be the owner introducing themselves
+    (``about_owner``). It is cut to MAX_QUOTE_WORDS words: at a sentence end,
+    else with a closing "…" (the site then says the quote is shortened).
     """
     if not passage or not isinstance(passage, str):
         return None
@@ -124,8 +214,7 @@ def clean_quote(passage, page_text: str, last_name: str | None = None) -> str | 
         return None
     if looks_like_reasoning(found):
         return None  # a "Let me know ..." line would trip the polluted-bio checks
-    names_them = bool(last_name) and _normalized(last_name)[0] in _normalized(found)[0]
-    if not (names_them or _FIRST_PERSON.search(found)):
+    if not about_owner(found, first_name, last_name):
         return None
     return _shorten(found)
 

@@ -21,6 +21,8 @@ export default function ResearcherBio({
 
   if (source === "homepage_quote") {
     const href = sourceUrl || websiteUrl;
+    // Quotes over 150 words are cut mid-sentence and end in "…".
+    const shortened = text.endsWith("…") ? " (shortened)" : "";
     return (
       <figure className="mt-3" data-bio-source="homepage_quote">
         <blockquote className="border-l-2 border-[var(--border)] pl-3 font-serif text-sm italic text-[var(--text-secondary)] leading-relaxed">
@@ -33,9 +35,10 @@ export default function ResearcherBio({
               <a href={href} target="_blank" rel="noopener noreferrer" className="text-[var(--link)] hover:underline">
                 their homepage
               </a>
+              {shortened}
             </>
           ) : (
-            "Quoted from their homepage"
+            `Quoted from their homepage${shortened}`
           )}
         </figcaption>
       </figure>

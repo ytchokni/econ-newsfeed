@@ -328,7 +328,7 @@ def _run(stats: BioBackfillStats, max_calls: int, daily_limit: int, delay_second
             continue
 
         page_text = text[:CONTENT_MAX_CHARS]
-        result = request_description(page_text, url)
+        result = request_description(page_text, url, want_quote=quotes or stats.dry_run)
         if result.retry_after is not None:
             # Quota/account refusal: hand the shared key back to extraction.
             stats.stopped = "rate_limited"

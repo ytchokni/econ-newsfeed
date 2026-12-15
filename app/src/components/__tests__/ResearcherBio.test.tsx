@@ -19,6 +19,17 @@ describe("ResearcherBio", () => {
     expect(screen.queryByText("AI-generated")).not.toBeInTheDocument();
   });
 
+  it("says when a long quote was shortened", () => {
+    render(<ResearcherBio description={"I study prices and wages and …"} source="homepage_quote"
+      sourceUrl="https://jane.org/about" />);
+    expect(screen.getByText(/\(shortened\)/)).toBeInTheDocument();
+  });
+
+  it("does not call a whole quote shortened", () => {
+    render(<ResearcherBio description={BIO} source="homepage_quote" sourceUrl="https://jane.org/about" />);
+    expect(screen.queryByText(/shortened/)).not.toBeInTheDocument();
+  });
+
   it("falls back to the website for a quote without its page", () => {
     render(<ResearcherBio description={BIO} source="homepage_quote" websiteUrl="https://jane.org" />);
     expect(screen.getByRole("link", { name: "their homepage" })).toHaveAttribute("href", "https://jane.org");

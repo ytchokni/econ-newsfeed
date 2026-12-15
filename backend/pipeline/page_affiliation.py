@@ -395,7 +395,8 @@ def _employer_outcome(affiliation: str | None, result, page_text: str,
 
 
 def _choose_bio(researcher_id: int, stored: str | None, result, page_text: str,
-                last_name: str | None, keep_description: bool, quotes: bool) -> tuple[str | None, str]:
+                last_name: str | None, keep_description: bool, quotes: bool,
+                first_name: str | None = None) -> tuple[str | None, str]:
     """(bio to store, kind): kind is "quote", "ai", "kept" or "none".
 
     A quote found on the page always wins (see backend.pipeline.bio_quote).
@@ -403,7 +404,7 @@ def _choose_bio(researcher_id: int, stored: str | None, result, page_text: str,
     replaces the stored one, except a stored quote still on the page.
     """
     if quotes:
-        quote = bio_quote.clean_quote(result.quote, page_text, last_name)
+        quote = bio_quote.clean_quote(result.quote, page_text, last_name, first_name)
         if quote:
             return quote, "quote"
     if not result.description:
@@ -439,14 +440,15 @@ def save_page_profile(researcher_id: int, *, url: str, url_id: int | None, conte
     employer = employer_writes_enabled() if employer is None else employer
     quotes = bio_quote.quotes_enabled() if quotes is None else quotes
     row = fetch_one(
-        "SELECT position, affiliation, description, last_name FROM researchers WHERE id = %s",
+        "SELECT position, affiliation, description, first_name, last_name FROM researchers WHERE id = %s",
         (researcher_id,),
     )
     if not row:
         return FAILED
     position, affiliation = row["position"], row["affiliation"]
     description, bio_kind = _choose_bio(researcher_id, row["description"], result, page_text,
-                                        row.get("last_name"), keep_description, quotes or dry_run)
+                                        row.get("last_name"), keep_description, quotes or dry_run,
+                                        row.get("first_name"))
 
     if employer or dry_run:
         outcome, page_affiliation = _employer_outcome(affiliation, result, page_text, owner_named)
