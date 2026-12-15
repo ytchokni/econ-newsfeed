@@ -51,7 +51,7 @@ from backend.discovery.registry_sources import (  # noqa: E402
     IDEAS_HOST, parse_ideas_author, parse_ideas_index,
 )
 from backend.enrichment.affiliation import (  # noqa: E402
-    choose_primary, parse_ideas_affiliations, same_institution,
+    choose_primary, listed_on, parse_ideas_affiliations, same_institution,
 )
 
 MAX_CANDIDATES = 3
@@ -106,12 +106,13 @@ def decide(person: dict, own_pages: list[str], profile_url: str, author: dict, w
     homepages = list(own_pages) + ([author["homepage"]] if author.get("homepage") else [])
     choice = choose_primary(workplaces, homepages)
     before = person.get("affiliation")
-    on_profile = any(same_institution(before, line) for w in workplaces for line in w.lines)
+    # A unit of the main workplace (its school or department) is already right.
+    main = [w for w in workplaces if same_institution(w.label, choice.label)]
     if choice.label is None:
         outcome = "no_workplace" if not workplaces else "tie"
-    elif same_institution(before, choice.label):
+    elif same_institution(before, choice.label) or listed_on(before, main):
         outcome = "unchanged"
-    elif on_profile:
+    elif listed_on(before, workplaces):
         outcome = CHANGE
     else:
         outcome = "kept_other_source"

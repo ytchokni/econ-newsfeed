@@ -178,6 +178,24 @@ def test_main_workplace_already_stored_is_unchanged():
     assert row["outcome"] == "unchanged"
 
 
+def test_unit_of_the_main_workplace_is_unchanged():
+    # Stored "Department of Economics" is a unit of the 90% workplace
+    # (Department / Faculty / Example University): already right, not swapped
+    # for the parent's name.
+    for stored in ("Department of Economics", "Faculty of Social Sciences, Example University"):
+        row = repair.resolve(person(stored), ["https://sites.google.com/view/ingridsandberg/home"], INDEX,
+                             fetch_fixture("ideas_author_shares.html"))
+        assert (row["outcome"], row["after"]) == ("unchanged", stored), stored
+
+
+def test_unit_name_with_another_parent_is_not_on_the_profile():
+    # "Department of Economics, Other University" shares only the unit's name.
+    row = repair.resolve(person("Department of Economics, Other University"),
+                         ["https://sites.google.com/view/ingridsandberg/home"], INDEX,
+                         fetch_fixture("ideas_author_shares.html"))
+    assert row["outcome"] == "kept_other_source"
+
+
 def test_no_profile_and_fetch_errors():
     other = {"id": 8, "first_name": "Zed", "last_name": "Nobody", "affiliation": "X"}
     assert repair.resolve(other, [], INDEX, fetch_fixture("ideas_author.html"))["outcome"] == "no_profile"

@@ -117,6 +117,23 @@ def same_institution(a: str | None, b: str | None) -> bool:
     return longer[:len(shorter)] == shorter
 
 
+def workplace_names(w: Workplace) -> list[str]:
+    """The names a workplace goes by: each heading line with the lines above it.
+
+    For "Department of Economics / Faculty of Social Sciences / Example
+    University" these are the full path, "Faculty of Social Sciences, Example
+    University" and "Example University". With ``same_institution`` a stored
+    "Department of Economics" matches the first, but "Department of
+    Economics, Other University" matches none.
+    """
+    return [", ".join(w.lines[i:]) for i in range(len(w.lines))] or [w.label]
+
+
+def listed_on(value: str | None, workplaces) -> bool:
+    """True when ``value`` names one of ``workplaces`` (a unit of it or the whole)."""
+    return any(same_institution(value, name) for w in workplaces for name in workplace_names(w))
+
+
 def choose_primary(workplaces: list[Workplace], homepages: list[str] = ()) -> Choice:
     """Main affiliation among ``workplaces`` (see the module docstring)."""
     if not workplaces:
