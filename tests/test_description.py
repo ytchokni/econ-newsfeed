@@ -160,10 +160,13 @@ class TestExtractDescription:
 
 
 class TestHomeDescriptionNeverOverwritesWithReasoning:
-    @patch("backend.pipeline.extraction.append_researcher_snapshot")
+    @patch("backend.pipeline.page_affiliation.record_check")
+    @patch("backend.pipeline.page_affiliation.fetch_one",
+           return_value={"position": "Professor", "affiliation": "MIT", "description": "Stored bio."})
+    @patch("backend.pipeline.page_affiliation.append_researcher_snapshot")
     @patch("backend.pipeline.description.log_llm_usage")
     @patch("backend.llm.client.extract_json")
-    def test_rejected_bio_keeps_stored_one(self, mock_extract, _log, mock_snapshot):
+    def test_rejected_bio_keeps_stored_one(self, mock_extract, _log, mock_snapshot, _row, _record):
         from backend.pipeline.extraction import _update_home_description
         mock_extract.return_value = _structured(DUFLO_PROD)
         _update_home_description(1785, "page", "https://economics.mit.edu/people/faculty/esther-duflo")

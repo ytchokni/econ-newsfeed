@@ -97,6 +97,15 @@ class ResearcherDescription(BaseModel):
         default=None,
         description="Third-person bio, at most 200 words, or null if the page has none.",
     )
+    affiliation: str | None = Field(
+        default=None,
+        description="The person's current main employer, copied exactly as written on the page, "
+                    "or null if the page does not say.",
+    )
+    position: str | None = Field(
+        default=None,
+        description="The person's current job title, copied exactly as written on the page, or null.",
+    )
 
 
 def strip_thought_blocks(text: str) -> str:
@@ -215,8 +224,14 @@ def _build_prompt(text_content: str, url: str) -> str:
         f"{MAX_DESCRIPTION_WORDS} words) saying who this person is, their "
         "current position and affiliation, and their research interests. "
         "Use only facts stated in the text. "
-        'Respond with a JSON object {"description": "<bio>"}. '
-        'If the text has no such information, respond with {"description": null}. '
+        "Also give the institution the person works at now (their main employer: "
+        "for a PhD student, the university where they study), copied exactly as the "
+        "page writes it, and their current job title, also copied exactly. Not a "
+        "past employer, the place of a degree, a visiting post or a research "
+        "network they are affiliated with. Use null when the page does not say. "
+        'Respond with a JSON object {"description": "<bio>", '
+        '"affiliation": "<employer>", "position": "<job title>"}. '
+        'If the text has no bio, use "description": null. '
         "Do not include notes, reasoning or a draft in the JSON.\n\n"
         f"Content:\n{text_content}"
     )
@@ -235,6 +250,10 @@ class DescriptionResult:
     retry_after: float | None = None
     rejected: bool = False
     failed: bool = False
+    # The employer and job title as the model copied them from the page,
+    # unchecked: backend.pipeline.page_affiliation validates them.
+    affiliation: str | None = None
+    position: str | None = None
 
 
 def request_description(text_content: str, url: str, scrape_log_id=None) -> DescriptionResult:
@@ -262,10 +281,11 @@ def request_description(text_content: str, url: str, scrape_log_id=None) -> Desc
         return DescriptionResult(retry_after=result.retry_after, failed=True)
     raw = result.parsed.description
     desc = clean_description(raw)
+    employer = {"affiliation": result.parsed.affiliation, "position": result.parsed.position}
     if raw and desc is None:
         logger.warning("Rejected description for %s (not a bio): %.120r", url, raw)
-        return DescriptionResult(rejected=True)
-    return DescriptionResult(description=desc)
+        return DescriptionResult(rejected=True)  # a confused answer: trust none of it
+    return DescriptionResult(description=desc, **employer)
 
 
 def extract_description(text_content: str, url: str, scrape_log_id=None) -> str | None:

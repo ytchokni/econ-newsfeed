@@ -13,6 +13,8 @@ from unittest.mock import patch
 
 import pytest
 
+from backend.pipeline.description import DescriptionResult
+
 from backend.pipeline.publication import ExtractionLLMResult
 
 
@@ -33,12 +35,14 @@ def _patches(payload=None, pubs=None, is_seed=False):
         "prev_text": patch("backend.pipeline.extraction.HTMLFetcher.get_previous_text", return_value=None),
         "mark": patch("backend.pipeline.extraction.HTMLFetcher.mark_extracted"),
         "extract_text": patch("backend.pipeline.extraction.HTMLFetcher.extract_text_content", return_value="from raw html"),
-        "extract_desc": patch("backend.pipeline.extraction.HTMLFetcher.extract_description", return_value=None),
+        "extract_desc": patch("backend.pipeline.extraction.request_description", return_value=DescriptionResult()),
         "try_extract": patch("backend.pipeline.extraction.Publication.try_extract_publications",
                              return_value=ExtractionLLMResult(pubs=pubs)),
         "persist": patch("backend.pipeline.extraction.persist_extraction"),
         "fetch_one": patch("backend.pipeline.extraction.fetch_one", return_value=None),
-        "researcher_snap": patch("backend.pipeline.extraction.append_researcher_snapshot"),
+        "researcher_snap": patch("backend.pipeline.page_affiliation.append_researcher_snapshot"),
+        "profile_row": patch("backend.pipeline.page_affiliation.fetch_one", return_value=None),
+        "record_check": patch("backend.pipeline.page_affiliation.record_check"),
     }
 
 
@@ -246,10 +250,11 @@ class TestExtractOneUrl:
         from backend.pipeline.extraction import extract_one_url
         patches = _patches(pubs=[])
         patches["extract_desc"] = patch(
-            "backend.pipeline.extraction.HTMLFetcher.extract_description", return_value="An economist.")
-        patches["fetch_one"] = patch(
-            "backend.pipeline.extraction.fetch_one",
-            return_value={"position": "Prof", "affiliation": "MIT"})
+            "backend.pipeline.extraction.request_description",
+            return_value=DescriptionResult(description="An economist."))
+        patches["profile_row"] = patch(
+            "backend.pipeline.page_affiliation.fetch_one",
+            return_value={"position": "Prof", "affiliation": "MIT", "description": None})
         mocks = {k: p.start() for k, p in patches.items()}
         try:
             outcome = extract_one_url(_row(page_type="HOME"))
@@ -267,10 +272,11 @@ class TestExtractOneUrl:
         from backend.pipeline.extraction import extract_one_url
         patches = _patches(pubs=[])
         patches["extract_desc"] = patch(
-            "backend.pipeline.extraction.HTMLFetcher.extract_description", return_value="Updated bio.")
-        patches["fetch_one"] = patch(
-            "backend.pipeline.extraction.fetch_one",
-            return_value={"position": "PhD", "affiliation": "DIW"})
+            "backend.pipeline.extraction.request_description",
+            return_value=DescriptionResult(description="Updated bio."))
+        patches["profile_row"] = patch(
+            "backend.pipeline.page_affiliation.fetch_one",
+            return_value={"position": "PhD", "affiliation": "DIW", "description": None})
         mocks = {k: p.start() for k, p in patches.items()}
         try:
             outcome = extract_one_url(_row(page_type=page_type))
@@ -284,7 +290,7 @@ class TestExtractOneUrl:
     def test_empty_description_keeps_existing_bio(self):
         """An LLM 'null'/empty answer must not overwrite the stored bio."""
         from backend.pipeline.extraction import extract_one_url
-        patches = _patches(pubs=[])  # extract_description returns None
+        patches = _patches(pubs=[])  # the bio call finds nothing
         mocks = {k: p.start() for k, p in patches.items()}
         try:
             extract_one_url(_row(page_type="home"))
@@ -298,7 +304,7 @@ class TestExtractOneUrl:
         from backend.pipeline.extraction import extract_one_url
         patches = _patches(pubs=[])
         patches["extract_desc"] = patch(
-            "backend.pipeline.extraction.HTMLFetcher.extract_description", side_effect=RuntimeError("boom"))
+            "backend.pipeline.extraction.request_description", side_effect=RuntimeError("boom"))
         mocks = {k: p.start() for k, p in patches.items()}
         try:
             outcome = extract_one_url(_row(page_type="HOME"))

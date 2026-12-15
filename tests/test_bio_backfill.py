@@ -34,7 +34,10 @@ def env():
          patch.object(bio_backfill, "get_backfill_candidates") as cands, \
          patch.object(bio_backfill, "fetch_one") as fetch_one, \
          patch.object(bio_backfill, "_record_attempt") as record, \
-         patch.object(bio_backfill, "append_researcher_snapshot") as snap, \
+         patch("backend.pipeline.page_affiliation.append_researcher_snapshot") as snap, \
+         patch("backend.pipeline.page_affiliation.fetch_one") as profile_row, \
+         patch("backend.pipeline.page_affiliation.record_check") as check, \
+         patch.object(bio_backfill, "record_check") as check_failed, \
          patch("backend.pipeline.description.request_description",
                side_effect=lambda *a, **k: results.pop(0)) as req, \
          patch.object(bio_backfill._stop_event, "wait", return_value=False) as wait:
@@ -43,8 +46,10 @@ def env():
                 return {"content": "Home page text about Jane Doe", "content_hash": f"h{params[0]}"}
             return {"position": "Professor", "affiliation": "MIT", "description": None}
         fetch_one.side_effect = fake_fetch_one
+        profile_row.side_effect = lambda sql, params: fetch_one.side_effect(sql, params)
         yield {"quota": quota, "backlog": backlog, "count": count, "cands": cands, "record": record, "snap": snap,
-               "req": req, "wait": wait, "results": results, "fetch_one": fetch_one}
+               "req": req, "wait": wait, "results": results, "fetch_one": fetch_one, "check": check,
+               "check_failed": check_failed}
 
 
 def _run(**kw):
@@ -123,12 +128,42 @@ def test_paces_calls_with_delay(env):
     env["wait"].assert_called_once_with(30)
 
 
-def test_candidates_dedupe_researchers_with_two_home_pages():
-    rows = [_cand(1, 10), _cand(1, 11), _cand(2, 20)]
-    with patch.object(bio_backfill, "fetch_all", return_value=rows):
+def test_candidates_read_one_fixed_page_per_researcher():
+    # HOME before personal, lowest id first, chosen in SQL: a second page
+    # never makes the researcher due again.
+    rows = [_cand(1, 10), _cand(2, 20)]
+    with patch.object(bio_backfill, "fetch_all", return_value=rows) as fetch_all:
         from datetime import datetime
         out = bio_backfill.get_backfill_candidates(5, datetime(2026, 11, 27))
-    assert [(r["researcher_id"], r["url_id"]) for r in out] == [(1, 10), (2, 20)]
+    assert out == rows
+    sql = fetch_all.call_args.args[0]
+    assert "ORDER BY UPPER(TRIM(u2.page_type)) = 'PERSONAL', u2.id" in sql and "LIMIT 1" in sql
+    assert "researcher_affiliation_checks" in sql and "owner_not_named" in sql
+
+
+def test_reads_the_employer_for_researchers_with_a_bio(env):
+    page = "Jane Doe. I am an assistant professor of economics at Johns Hopkins University."
+    env["cands"].return_value = [_cand(1)]
+    env["results"].append(DescriptionResult(description=BIO, affiliation="Johns Hopkins University",
+                                            position="assistant professor of economics"))
+    env["fetch_one"].side_effect = lambda sql, params: (
+        {"content": page, "content_hash": "h1"} if "FROM html_content" in sql
+        else {"position": None, "affiliation": "University of Pittsburgh", "description": "Existing bio."})
+    stats = _run(max_calls=5, daily_limit=100, delay_seconds=0)
+    # The bio stays; the page's employer replaces the stored one.
+    env["snap"].assert_called_once_with(1, "assistant professor of economics", "Johns Hopkins University",
+                                        "Existing bio.", source_url="https://r1.org")
+    assert stats["affiliation_set"] == 1 and stats["skipped_has_bio"] == 1
+    assert env["check"].call_args.args[3] == "set"
+    assert env["check"].call_args.kwargs["previous_affiliation"] == "University of Pittsburgh"
+
+
+def test_failed_call_records_a_failed_employer_check(env):
+    env["cands"].return_value = [_cand(1)]
+    env["results"].append(DescriptionResult(failed=True))
+    _run(max_calls=5, daily_limit=100, delay_seconds=0)
+    assert env["check_failed"].call_args.args[3] == "failed"
+    env["check"].assert_not_called()
 
 
 def test_scheduler_job_is_off_by_default():
@@ -170,3 +205,19 @@ def test_stops_mid_run_when_extraction_is_refused(env):
     stats = _run(max_calls=10, daily_limit=150, delay_seconds=0, max_backlog=50)
     assert stats["stopped"] == "extraction_quota"
     assert env["req"].call_count == 1
+
+
+def test_dry_run_writes_nothing_and_lists_employers(env):
+    page = "Jane Doe. I am an assistant professor of economics at Johns Hopkins University."
+    env["cands"].return_value = [_cand(1)]
+    env["results"].append(DescriptionResult(description=BIO, affiliation="Johns Hopkins University"))
+    env["fetch_one"].side_effect = lambda sql, params: (
+        {"content": page, "content_hash": "h1"} if "FROM html_content" in sql
+        else {"position": None, "affiliation": "University of Pittsburgh", "description": None})
+    stats = _run(max_calls=5, daily_limit=100, delay_seconds=0, dry_run=True)
+    env["snap"].assert_not_called()
+    env["check"].assert_not_called()
+    env["record"].assert_not_called()
+    assert stats["employers"] == [{"id": 1, "url": "https://r1.org", "outcome": "set",
+                                   "before": "University of Pittsburgh", "page": "Johns Hopkins University",
+                                   "after": "Johns Hopkins University"}]

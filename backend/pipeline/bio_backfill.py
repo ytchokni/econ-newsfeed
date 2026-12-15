@@ -1,13 +1,18 @@
-"""Paced backfill of missing researcher bios from stored HOME pages (issue #258).
+"""Paced read of researchers' own homepages: missing bios (issue #258) and
+the employer the page states (backend.pipeline.page_affiliation).
 
-The #258 cleanup sets about 3,500 bios to NULL. Normal extraction only
-refreshes a bio when the HOME page changes, so without this job most of them
-would stay empty. Each run:
+The #258 cleanup sets about 3,500 bios to NULL, and affiliations came from
+RePEc/OpenAlex, never from the homepage. Normal extraction only re-reads a
+HOME page when it changes, so without this job most of them would stay as
+they are. One call per researcher answers both. Each run:
 
-1. picks researchers with no bio whose active HOME/HOMEPAGE page has stored
-   text, skipping pages already tried at the same content hash (a page with
-   no bio is not asked again until it changes; failed calls retry after
-   ``RETRY_FAILED_AFTER_HOURS``); researchers with more papers go first;
+1. picks researchers whose active own page (HOME/HOMEPAGE, else the
+   RePEc-registered ``personal`` page) has stored text and is due: no bio
+   and not tried at this content hash, or its employer not yet read at this
+   content hash (``researcher_affiliation_checks``; not for pages flagged
+   ``owner_not_named``). A page is not asked again until it changes; failed
+   calls retry after ``RETRY_FAILED_AFTER_HOURS``. Missing bios go first,
+   then researchers with more papers;
 2. makes at most ``BIO_BACKFILL_BATCH_CALLS`` LLM calls, one at a time, with
    ``BIO_BACKFILL_DELAY_SECONDS`` between them, and at most
    ``BIO_BACKFILL_DAILY_LIMIT`` per UTC day (counted in
@@ -21,7 +26,8 @@ would stay empty. Each run:
    uses quota once the extraction backlog is cleared.
 
 Bios are only written while the researcher still has none, so a bio that
-normal extraction saved in the meantime is never replaced. The job is off by
+normal extraction saved in the meantime is never replaced. The employer is
+saved by the rules of ``backend.pipeline.page_affiliation``. The job is off by
 default (``BIO_BACKFILL_ENABLED``); a MySQL advisory lock keeps CLI and
 scheduled runs apart.
 """
@@ -30,7 +36,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 
 import mysql.connector
@@ -38,7 +44,9 @@ import mysql.connector
 from backend.config import db_config
 from backend.database import execute_query, fetch_all, fetch_one
 from backend.database.llm import count_extraction_backlog, get_last_llm_quota_limit
-from backend.database.snapshots import append_researcher_snapshot
+from backend.pipeline.page_affiliation import (
+    FAILED, NONE, OWNER_NOT_NAMED, SAME, SET, record_check, save_page_profile,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +92,10 @@ class BioBackfillStats:
     rejected: int = 0
     failed: int = 0
     skipped_has_bio: int = 0
+    affiliation_set: int = 0
+    affiliation_same: int = 0
+    dry_run: bool = False
+    employers: list = field(default_factory=list)  # dry runs: what each page said
     calls_today_before: int = 0
     extraction_backlog: int = 0
     stopped: str = "done"
@@ -146,35 +158,42 @@ def _extraction_refused_recently() -> bool:
 
 
 def get_backfill_candidates(limit: int, now: datetime) -> list[dict]:
-    """Researchers with no bio and a stored HOME page not yet tried at this hash."""
+    """Researchers whose own page is due for a read (see the module docstring).
+
+    One row per researcher, for one page: their first HOME page if they have
+    one, else their first ``personal`` page (always the same page, so a
+    second page never makes the first due again).
+    """
+    retry_before = now - timedelta(hours=RETRY_FAILED_AFTER_HOURS)
     rows = fetch_all(
         """SELECT r.id AS researcher_id, u.id AS url_id, u.url, h.content_hash,
+                  u.ownership_flag, (r.description IS NULL) AS needs_bio,
                   (SELECT COUNT(*) FROM authorship a WHERE a.researcher_id = r.id) AS n_pubs
            FROM researchers r
            JOIN researcher_urls u
-             ON u.researcher_id = r.id AND u.is_active
-            AND UPPER(TRIM(u.page_type)) IN ('HOME', 'HOMEPAGE')
-           JOIN html_content h
-             ON h.url_id = u.id AND h.content_hash IS NOT NULL
+             ON u.id = (SELECT u2.id FROM researcher_urls u2
+                        JOIN html_content h2 ON h2.url_id = u2.id AND h2.content_hash IS NOT NULL
+                        WHERE u2.researcher_id = r.id AND u2.is_active
+                          AND UPPER(TRIM(u2.page_type)) IN ('HOME', 'HOMEPAGE', 'PERSONAL')
+                        ORDER BY UPPER(TRIM(u2.page_type)) = 'PERSONAL', u2.id
+                        LIMIT 1)
+           JOIN html_content h ON h.url_id = u.id
            LEFT JOIN researcher_bio_backfill b ON b.researcher_id = r.id
-           WHERE r.description IS NULL
-             AND (b.researcher_id IS NULL
-                  OR NOT (b.content_hash <=> h.content_hash)
-                  OR (b.outcome = 'failed' AND b.attempted_at < %s))
-           ORDER BY n_pubs DESC, r.id
+           LEFT JOIN researcher_affiliation_checks c ON c.researcher_id = r.id
+           WHERE r.hidden = 0
+             AND ((r.description IS NULL
+                   AND (b.researcher_id IS NULL
+                        OR NOT (b.content_hash <=> h.content_hash)
+                        OR (b.outcome = 'failed' AND b.attempted_at < %s)))
+               OR (NOT (u.ownership_flag <=> 'owner_not_named')
+                   AND (c.researcher_id IS NULL
+                        OR NOT (c.content_hash <=> h.content_hash)
+                        OR (c.outcome = 'failed' AND c.checked_at < %s))))
+           ORDER BY needs_bio DESC, n_pubs DESC, r.id
            LIMIT %s""",
-        (now - timedelta(hours=RETRY_FAILED_AFTER_HOURS), limit * 3),
+        (retry_before, retry_before, limit),
     )
-    seen: set[int] = set()
-    out = []
-    for row in rows:
-        if row["researcher_id"] in seen:
-            continue
-        seen.add(row["researcher_id"])
-        out.append(row)
-        if len(out) >= limit:
-            break
-    return out
+    return list(rows)
 
 
 def _record_attempt(researcher_id: int, url_id: int, content_hash: str | None,
@@ -197,17 +216,21 @@ def run_bio_backfill_batch(
     delay_seconds: float | None = None,
     max_backlog: int | None = None,
     use_lock: bool = True,
+    dry_run: bool = False,
 ) -> dict:
     """Run one bounded backfill batch. Returns run statistics.
 
     ``max_backlog`` < 0 disables both yield checks (extraction backlog and
-    recent extraction quota refusals) for manual CLI runs.
+    recent extraction quota refusals) for manual CLI runs. ``dry_run`` makes
+    the calls but writes nothing (no bio, affiliation or attempt record, so
+    the calls do not count against the daily limit), and lists what each
+    page said in ``employers``.
     """
     max_backlog = MAX_BACKLOG if max_backlog is None else max_backlog
     max_calls = BATCH_CALLS if max_calls is None else max_calls
     daily_limit = DAILY_LIMIT if daily_limit is None else daily_limit
     delay_seconds = DELAY_SECONDS if delay_seconds is None else delay_seconds
-    stats = BioBackfillStats()
+    stats = BioBackfillStats(dry_run=dry_run)
 
     lock_conn = _acquire_lock() if use_lock else None
     if use_lock and lock_conn is None:
@@ -268,12 +291,16 @@ def _run(stats: BioBackfillStats, max_calls: int, daily_limit: int, delay_second
             "SELECT content, content_hash FROM html_content WHERE url_id = %s", (url_id,),
         )
         text = (page or {}).get("content") or ""
+        content_hash = (page or {}).get("content_hash") or cand["content_hash"]
         if not text.strip():
-            _record_attempt(rid, url_id, cand["content_hash"], "no_bio", now)
+            if not stats.dry_run:
+                _record_attempt(rid, url_id, content_hash, "no_bio", now)
+                record_check(rid, url_id, content_hash, NONE, now=now)
             stats.no_bio += 1
             continue
 
-        result = request_description(text[:CONTENT_MAX_CHARS], url)
+        page_text = text[:CONTENT_MAX_CHARS]
+        result = request_description(page_text, url)
         if result.retry_after is not None:
             # Quota/account refusal: hand the shared key back to extraction.
             stats.stopped = "rate_limited"
@@ -284,33 +311,38 @@ def _run(stats: BioBackfillStats, max_calls: int, daily_limit: int, delay_second
             break
         stats.llm_calls += 1
 
-        if result.description:
-            r_row = fetch_one(
-                "SELECT position, affiliation, description FROM researchers WHERE id = %s",
-                (rid,),
-            )
-            if r_row and r_row["description"] is None:
-                append_researcher_snapshot(
-                    rid, r_row["position"], r_row["affiliation"], result.description,
-                    source_url=url,
-                )
-                stats.saved += 1
-            else:
-                stats.skipped_has_bio += 1
-            outcome = "saved"
-            consecutive_failures = 0
-        elif result.failed:
+        if result.failed:
             outcome = "failed"
             stats.failed += 1
             consecutive_failures += 1
+            if not stats.dry_run:
+                record_check(rid, url_id, content_hash, FAILED, now=now)
         else:
-            outcome = "rejected" if result.rejected else "no_bio"
-            if result.rejected:
+            consecutive_failures = 0
+            had_bio = (fetch_one("SELECT description FROM researchers WHERE id = %s", (rid,))
+                       or {}).get("description") is not None
+            employer = save_page_profile(
+                rid, url=url, url_id=url_id, content_hash=content_hash, page_text=page_text,
+                result=result, owner_named=cand.get("ownership_flag") != OWNER_NOT_NAMED,
+                keep_description=True, dry_run=stats.dry_run,
+                report=stats.employers if stats.dry_run else None,
+            )
+            stats.affiliation_set += employer == SET
+            stats.affiliation_same += employer == SAME
+            if result.description:
+                outcome = "saved"
+                if had_bio:
+                    stats.skipped_has_bio += 1
+                else:
+                    stats.saved += 1
+            elif result.rejected:
+                outcome = "rejected"
                 stats.rejected += 1
             else:
+                outcome = "no_bio"
                 stats.no_bio += 1
-            consecutive_failures = 0
-        _record_attempt(rid, url_id, page.get("content_hash"), outcome, now)
+        if not stats.dry_run:
+            _record_attempt(rid, url_id, content_hash, outcome, now)
 
         if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
             stats.stopped = "failures"

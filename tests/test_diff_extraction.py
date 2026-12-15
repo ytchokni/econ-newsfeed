@@ -13,6 +13,8 @@ from unittest.mock import MagicMock, patch, call
 
 import pytest
 
+from backend.pipeline.description import DescriptionResult
+
 from backend.llm.client import StructuredResponse
 from backend.pipeline.paper_saver import PaperSaver
 from backend.pipeline.publication import (
@@ -284,7 +286,7 @@ class TestExtractOneUrlDiffPath:
             "mark": patch("backend.pipeline.extraction.HTMLFetcher.mark_extracted"),
             "extract_text": patch("backend.pipeline.extraction.HTMLFetcher.extract_text_content",
                                   return_value="from raw html"),
-            "extract_desc": patch("backend.pipeline.extraction.HTMLFetcher.extract_description", return_value=None),
+            "extract_desc": patch("backend.pipeline.extraction.request_description", return_value=DescriptionResult()),
             "prev_text": patch("backend.pipeline.extraction.HTMLFetcher.get_previous_text",
                                return_value="old page text"),
             "try_changes": patch("backend.pipeline.extraction.Publication.try_extract_changes"),
@@ -293,7 +295,9 @@ class TestExtractOneUrlDiffPath:
             "snapshots": patch("backend.pipeline.extraction._append_snapshots"),
             "fetch_one": patch("backend.pipeline.extraction.find_papers_by_titles", return_value={}),
             "compute_hash": patch("backend.pipeline.extraction.compute_title_hash", return_value="hash1"),
-            "researcher_snap": patch("backend.pipeline.extraction.append_researcher_snapshot"),
+            "researcher_snap": patch("backend.pipeline.page_affiliation.append_researcher_snapshot"),
+            "profile_row": patch("backend.pipeline.page_affiliation.fetch_one", return_value=None),
+            "record_check": patch("backend.pipeline.page_affiliation.record_check"),
         }
 
     def test_uses_diff_path_when_previous_text_available(self):
@@ -496,10 +500,11 @@ class TestExtractOneUrlDiffPath:
         from backend.pipeline.extraction import extract_one_url
         patches = self._base_patches()
         patches["extract_desc"] = patch(
-            "backend.pipeline.extraction.HTMLFetcher.extract_description", return_value="Bio text.")
-        patches["fetch_one"] = patch(
-            "backend.pipeline.extraction.fetch_one",
-            return_value={"position": "Prof", "affiliation": "MIT"})
+            "backend.pipeline.extraction.request_description",
+            return_value=DescriptionResult(description="Bio text."))
+        patches["profile_row"] = patch(
+            "backend.pipeline.page_affiliation.fetch_one",
+            return_value={"position": "Prof", "affiliation": "MIT", "description": None})
         mocks = {k: p.start() for k, p in patches.items()}
         mocks["try_changes"].return_value = ExtractionLLMResult(pubs=[])
 
