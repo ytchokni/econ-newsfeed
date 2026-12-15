@@ -392,3 +392,33 @@ def test_own_site_pass_skips_query_string_pages_of_shared_listings():
     }, db)
     db.approve_bundle.assert_not_called()
     assert counts["review"] == 1
+
+
+@pytest.mark.parametrize("page", ["/publikationen/seite-2", "/publikationen/page/2", "/publikationen/2023"])
+def test_own_site_pass_skips_path_pagination_of_a_campus_listing(page):
+    listing = "https://www.zew.de/forschung/abteilung-x/publikationen"
+    section = "https://www.zew.de/forschung/abteilung-x" + page
+    assert mining.scope_for(listing).mode == "campus_path"
+    db = tracked(store(), listing)
+    db, counts = verify(own_site_candidate(section, home=listing, page_type="PUBLICATIONS"), {
+        listing: topic_research_page(title="Publikationen"),
+        "https://www.zew.de/forschung/abteilung-x": topic_research_page(title="Abteilung X"),
+        section: topic_research_page(title="Publikationen"),
+    }, db)
+    db.owned_active_url.assert_not_called()
+    db.approve_bundle.assert_not_called()
+    assert counts["review"] == 1
+
+
+def test_own_site_pass_on_a_person_path_still_works():
+    home = "https://university.edu/people/alice"
+    research = home + "/research"
+    assert mining.scope_for(home).mode == "person_path"
+    db = tracked(store(), home)
+    db, counts = verify(own_site_candidate(research, home=home), {
+        home: '<html><title>Home</title><body><p>Welcome.</p></body></html>',
+        research: topic_research_page(),
+    }, db)
+    assert {(p["url"], p["page_type"]) for p in db.approve_bundle.call_args.args[1]} == {
+        (home, "HOME"), (research, "RESEARCH")}
+    assert counts["approved_sites"] == 1

@@ -678,3 +678,10 @@ def test_owned_active_url_returns_the_stored_spelling_of_an_active_own_url(db):
         assert store.owned_active_url(7, "https://alice-economist.example/old") is None
         assert store.owned_active_url(7, "https://bob.example/") is None
         assert store.owned_active_url(None, "https://alice-economist.example/") is None
+
+
+def test_owned_active_url_refuses_a_page_flagged_as_not_naming_its_owner(db):
+    db.urls = [dict(url_row("https://alice-economist.example/", rid=7, identifier=1),
+                    ownership_flag="owner_not_named")]
+    with MiningStore(apply=False) as store:
+        assert store.owned_active_url(7, "https://alice-economist.example/") is None

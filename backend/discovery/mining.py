@@ -330,6 +330,17 @@ REGISTRY_KINDS = {"orcid", "repec"}
 # publication list tracked as one researcher's HOME offered five
 # "?currentPage=N" pages in a December 2026 dry run).
 OWN_SITE_SECTION_REASONS = frozenset({"multiple_people_page", "name_missing_from_distinctive_heading"})
+# Only scopes bounded by one person get the pass. A department or institute
+# listing tracked as someone's page has a campus_path scope bounded by the
+# department (zew.de/forschung/abteilung-x/publikationen gives
+# /forschung/abteilung-x), so its path pagination (/publikationen/seite-2,
+# /page/2, /2023) would otherwise pass; conservative_path, exact and
+# query_profile scopes are not a person's site either. owned_active_url also
+# refuses tracked pages with an ownership_flag (owner_not_named).
+OWN_SITE_SCOPE_MODES = frozenset({
+    "personal_domain", "google_tenant", "tilde_tenant", "host_tenant", "host_path_tenant",
+    "person_path", "person_file",
+})
 
 
 def _verify(store, fetcher, candidate, people, names, known, stats):
@@ -379,8 +390,9 @@ def _verify(store, fetcher, candidate, people, names, known, stats):
     source_is_owner = candidate["source_kind"] == "known_site" and source_rid == rid
     # The researcher's own active tracked page this section was found on, in
     # its stored spelling (None unless it still is one). See OWN_SITE_* above.
-    tracked_home = store.owned_active_url(rid, candidate["source_url"]) if source_is_owner else None
     scope = scope_for(candidate["source_url"] if source_is_owner else first_url)
+    tracked_home = (store.owned_active_url(rid, candidate["source_url"])
+                    if source_is_owner and scope.mode in OWN_SITE_SCOPE_MODES else None)
     if not same_owner(scope, first_url, explicit=True):
         _review(store, candidate, "Known-site section redirected outside the person's ownership boundary", stats)
         return

@@ -304,16 +304,19 @@ class MiningStore:
 
     def owned_active_url(self, rid: int, url: str) -> str | None:
         """The stored spelling of `url` if it is an active researcher_urls row of
-        researcher `rid` (compared by url_key), else None."""
+        researcher `rid` (compared by url_key) without an ownership_flag (e.g.
+        owner_not_named: the page never names its owner), else None."""
         self._require_lock()
         key = url_key(url)
         if not key or not rid:
             return None
         rows = self._all(
-            "SELECT researcher_id,url,is_active FROM researcher_urls WHERE researcher_id=%s", (rid,)
+            "SELECT researcher_id,url,is_active,ownership_flag FROM researcher_urls WHERE researcher_id=%s",
+            (rid,),
         ) + self._dry_url_rows
         for row in rows:
-            if row["researcher_id"] == rid and row.get("is_active") and url_key(row["url"]) == key:
+            if (row["researcher_id"] == rid and row.get("is_active") and not row.get("ownership_flag")
+                    and url_key(row["url"]) == key):
                 return row["url"]
         return None
 
