@@ -168,14 +168,15 @@ page's authors on save and in full after each scrape job's paper merge.
 spot-check", `trig_01FcGbCwf7NE8GYnE8w8nvrq`, edited at
 https://claude.ai/code/routines, 09:00 UTC) samples ~20 researchers, ~20 papers and
 ~30 feed events through the public API only, checks them against the researchers'
-pages, OpenAlex, Crossref and RePEc, and files `data-quality` + `dq:<type>` issues
-(wrong person, duplicate researcher/paper, junk name, ASCII-folded spelling, false
-new_paper, wrong status, broken link, non-paper title, affiliation). Each finding
-carries a hidden `<!-- dq-key: TYPE:ENTITY -->` so later runs comment instead of
-refiling; at most 5 new issues and 8 comments a run, plus one comment on the
-"Data spot-check: daily log" issue. It never @-mentions or asks `@claude`. Its
-prompt lives only in the scheduled task, not in this repo. `tests_data_quality`
-is run by hand (no workflow runs it).
+pages, OpenAlex, Crossref and RePEc, and logs confirmed errors (wrong person,
+duplicate researcher/paper, junk name, ASCII-folded spelling, false new_paper,
+wrong status, broken link, non-paper title, affiliation) in the owner's Google
+Sheet "Econ Newsfeed — data spot-check log" (one row per `TYPE:ENTITY` key with a
+Status column to mark `fixed`, plus one row per run). It writes nothing to GitHub
+or the repository, and its only connector is Google Sheets. Its prompt lives only
+in the scheduled task. Its cloud environment needs unrestricted network access
+(researchers' pages are on arbitrary hosts). `tests_data_quality` is run by hand
+(no workflow runs it).
 
 **About page and top-5 coverage:** `/about` (server-rendered, revalidates every
 15 min) reads `GET /api/stats` (`backend/database/site_stats.py`; cached 15 min
