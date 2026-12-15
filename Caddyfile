@@ -60,8 +60,14 @@ www.econnewsfeed.org {
 	}
 
 	header {
-		# What Vercel sent, so browsers that remember it see no change.
-		Strict-Transport-Security "max-age=63072000"
+		# 2-year HSTS with includeSubDomains, matching the API host
+		# (econ-newsfeed.duckdns.org) and the app middleware. Scope is
+		# www.econnewsfeed.org and its own subdomains only; sibling names
+		# like api/staging.econnewsfeed.org are subdomains of the apex, which
+		# only redirects and sends no HSTS, so they are unaffected. "preload"
+		# is deliberately omitted: it would require setting HSTS at the apex
+		# and is a hard-to-reverse browser-preload-list commitment.
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
 		-Server
 	}
 
