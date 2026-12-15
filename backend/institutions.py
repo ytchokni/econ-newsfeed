@@ -209,6 +209,50 @@ CURATED: dict[str, tuple[str, ...]] = {
     "KU Leuven": ("KU Leuven", "Katholieke Universiteit Leuven"),
 }
 
+# Country of each curated institution that a one-word alias ("LMU", "BSE")
+# can match. Such an acronym means another place when the affiliation names a
+# different country ("LMU, USA, Los Angeles" is Loyola Marymount, "BSE, India"
+# the Bombay Stock Exchange), so the match is then ignored. "*": international.
+CURATED_COUNTRY: dict[str, str] = {
+    "DIW Berlin": "germany", "ifo Institute": "germany", "CESifo": "germany",
+    "IZA Institute of Labor Economics": "germany", "ZEW Mannheim": "germany",
+    "Kiel Institute for the World Economy (IfW Kiel)": "germany",
+    "Halle Institute for Economic Research (IWH)": "germany",
+    "RWI – Leibniz Institute for Economic Research": "germany", "WZB Berlin Social Science Center": "germany",
+    "Deutsche Bundesbank": "germany", "LMU Munich": "germany", "Technical University of Munich": "germany",
+    "National Bureau of Economic Research (NBER)": "usa", "Federal Reserve Board": "usa",
+    "Federal Reserve Bank of New York": "usa", "Massachusetts Institute of Technology (MIT)": "usa",
+    "New York University (NYU)": "usa", "University of California, Los Angeles (UCLA)": "usa",
+    "University of California, San Diego (UCSD)": "usa", "University of California, Santa Barbara (UCSB)": "usa",
+    "University of Illinois Urbana-Champaign": "usa", "University of Pennsylvania": "usa",
+    "Centre for Economic Policy Research (CEPR)": "uk", "Bank of England": "uk",
+    "London School of Economics (LSE)": "uk", "University College London (UCL)": "uk",
+    "Institute for Fiscal Studies (IFS)": "uk",
+    "Toulouse School of Economics (TSE)": "france", "Paris School of Economics (PSE)": "france",
+    "European University Institute": "italy",
+    "Barcelona School of Economics (BSE)": "spain", "CEMFI": "spain", "Pompeu Fabra University": "spain",
+    "ETH Zurich": "switzerland", "University of Zurich": "switzerland",
+    "NHH Norwegian School of Economics": "norway",
+    "International Monetary Fund (IMF)": "*", "European Central Bank": "*",
+    "Bank for International Settlements (BIS)": "*", "OECD": "*",
+}
+
+_COUNTRY_SYNONYMS = {
+    **dict.fromkeys(("usa", "us", "u s a", "u s", "united states", "united states of america", "america"), "usa"),
+    **dict.fromkeys(("uk", "u k", "united kingdom", "england", "scotland", "wales", "northern ireland"), "uk"),
+    "deutschland": "germany", "schweiz": "switzerland", "suisse": "switzerland", "osterreich": "austria",
+    "espana": "spain", "italia": "italy", "brasil": "brazil", "holland": "netherlands",
+    "the netherlands": "netherlands", "turkiye": "turkey", "prc": "china", "pr china": "china",
+    "p r china": "china", "viet nam": "vietnam", "south korea": "korea", "republic of korea": "korea",
+    "russian federation": "russia", "czech republic": "czechia",
+}
+
+
+def _norm_country(name: str) -> str:
+    folded = _fold(name)
+    return _COUNTRY_SYNONYMS.get(folded, folded)
+
+
 # Names shared by unrelated places in different countries: their bracketed
 # acronym is part of the key ("(UANDES)" Chile, "(UNIANDES)" Colombia).
 _NEEDS_COUNTRY = ("universidad de los andes", "queens university")
@@ -352,8 +396,9 @@ def _country_name(segment: str) -> str:
     return segment.title() if segment.islower() else segment
 
 
-def _head(text: str) -> tuple[str, str, str | None]:
-    """(institution part, same without an ORCID-order city, country) of
+def _head(text: str) -> tuple[str, str, str | None, str | None]:
+    """(institution part, same without an ORCID-order city, country, country
+    implied by the dropped places, a US state counting as "usa") of
     "Department of X, Some University, City, Country".
 
     From the end, segments are dropped only while each is a recognised
@@ -368,7 +413,7 @@ def _head(text: str) -> tuple[str, str, str | None]:
     """
     segments = _split_segments(text)
     if len(segments) <= 1:
-        return text, text, None
+        return text, text, None, None
     folded = [_fold(s) for s in segments]
     start = 0
     if _is_subunit(folded[0]):
@@ -377,15 +422,19 @@ def _head(text: str) -> tuple[str, str, str | None]:
                 start = i
                 break
         else:
-            return text, text, None
+            return text, text, None, None
     head = segments[start]
     tail, tail_folded = segments[start + 1:], folded[start + 1:]
     country = campus = None
+    us_state = False
     while tail:
         last = tail_folded[-1]
         if _is_subunit(last) or _is_place_tag(last):
             if _is_country(last):
                 country = country or tail[-1]
+            elif last in _US_STATES or last in _MULTIWORD_STATES or (
+                    last.split() and last.split()[-1] in _US_STATES and len(last.split()[-1]) == 2):
+                us_state = True
         elif len(tail) >= 2 and _is_country(tail_folded[-2]):
             # A city after its country (ORCID order): may be the campus.
             if campus is None:
@@ -401,7 +450,8 @@ def _head(text: str) -> tuple[str, str, str | None]:
             seen.add(f)
     core = ", ".join([head, *kept])
     full = ", ".join([core, campus]) if campus and _fold(campus) not in seen else core
-    return full, core, (_country_name(country) if country else None)
+    place = _norm_country(country) if country else ("usa" if us_state else None)
+    return full, core, (_country_name(country) if country else None), place
 
 
 def _curated_index() -> dict[str, str]:
@@ -418,6 +468,12 @@ def _curated_index() -> dict[str, str]:
 
 _CURATED_BY_KEY = _curated_index()
 
+_missing_country = sorted({
+    canonical for key, canonical in _CURATED_BY_KEY.items() if " " not in key and canonical not in CURATED_COUNTRY
+})
+if _missing_country:
+    raise ValueError(f"CURATED_COUNTRY lacks one-word-alias institutions: {_missing_country}")
+
 
 def canonical_institution(raw: str | None) -> tuple[str, str] | None:
     """(display name, match key) for an affiliation string, or None when empty.
@@ -431,13 +487,20 @@ def canonical_institution(raw: str | None) -> tuple[str, str] | None:
     text = _clean(raw)
     if not text:
         return None
-    head, core, country = _head(text)
+    head, core, country, place = _head(text)
+    guarded = False
     for candidate in (text, head, core):
-        curated = _CURATED_BY_KEY.get(institution_key(candidate))
+        candidate_key = institution_key(candidate)
+        curated = _CURATED_BY_KEY.get(candidate_key)
+        if curated and place and " " not in candidate_key and CURATED_COUNTRY.get(curated) not in ("*", place):
+            guarded = True  # an acronym of somewhere else ("LMU, USA")
+            continue
         if curated:
             return curated, institution_key(curated)
     if country:
         head = f"{head} ({country})"
+    elif guarded:
+        head = f"{head} ({place.upper() if place in ('usa', 'uk') else place.title()})"
     key = institution_key(head)
     if not key:
         return None

@@ -18,10 +18,13 @@ before -> after changes. --apply needs --backup, a new file for each run;
     poetry run python scripts/harmonize_institutions.py --undo institutions.jsonl --apply
 
 In production the api container has no volume, so mount /backups into a one-off
-container:
+container and write the backup under /backups/institutions/ (owned by the
+container's user, uid 999; /backups itself is root's):
 
+    docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T api \\
+      python scripts/harmonize_institutions.py                        # dry run
     docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm -v /backups:/backups \\
-      api python scripts/harmonize_institutions.py --apply --backup /backups/institutions-<date>.jsonl
+      api python scripts/harmonize_institutions.py --apply --backup /backups/institutions/<date>.jsonl
 
 Idempotent: a second run finds nothing to change.
 """

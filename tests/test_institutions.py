@@ -205,3 +205,32 @@ def test_old_unescaped_link_is_tried_as_one_name_first():
     assert split_institution_list("University of California\\, Berkeley").whole is None
     assert split_institution_list("DIW Berlin").whole is None
     assert split_institution_list("Harvard University,DIW Berlin").whole is None  # new-style list
+
+
+@pytest.mark.parametrize("raw,expected", [
+    # A one-word curated alias with a contradicting country is another place.
+    ("LMU, USA, Los Angeles", "LMU, Los Angeles (USA)"),     # Loyola Marymount
+    ("LMU, CA", "LMU (USA)"),                                 # a US state implies the USA
+    ("BSE, India, Mumbai", "BSE, Mumbai (India)"),            # Bombay Stock Exchange
+    ("BSE, India", "BSE (India)"),
+    ("UCL, Belgium", "UCL (Belgium)"),                        # UCLouvain
+    # A matching country, or an international body, keeps the curated name.
+    ("LMU, Germany, München", "LMU Munich"),
+    ("LMU, Deutschland", "LMU Munich"),
+    ("BSE, Spain", "Barcelona School of Economics (BSE)"),
+    ("UCL, United Kingdom", "University College London (UCL)"),
+    ("MIT, MA", "Massachusetts Institute of Technology (MIT)"),
+    ("IMF, USA", "International Monetary Fund (IMF)"),
+    ("LMU", "LMU Munich"),
+    # Full names are not guarded: they are not ambiguous.
+    ("London School of Economics, USA", "London School of Economics (LSE)"),
+])
+def test_acronym_alias_with_contradicting_country(raw, expected):
+    assert name(raw) == expected
+
+
+def test_every_one_word_alias_has_a_country():
+    from backend.institutions import CURATED_COUNTRY
+    for canonical, aliases in CURATED.items():
+        if any(" " not in institution_key(a) for a in (canonical, *aliases)):
+            assert canonical in CURATED_COUNTRY, canonical

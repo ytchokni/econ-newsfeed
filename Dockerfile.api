@@ -5,7 +5,9 @@ LABEL org.opencontainers.image.revision=$APP_REVISION
 
 WORKDIR /app
 
-RUN groupadd --system appgroup && useradd --system --gid appgroup appuser
+# Fixed ids: host folders the one-off repair containers write to
+# (/backups/institutions, /backups/affiliations) are owned by 999:999.
+RUN groupadd --system --gid 999 appgroup && useradd --system --uid 999 --gid 999 appuser
 
 RUN pip install --no-cache-dir poetry && \
     poetry config virtualenvs.create false
