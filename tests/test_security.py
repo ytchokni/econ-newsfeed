@@ -155,6 +155,42 @@ class TestSSRFValidation:
         with patch("socket.getaddrinfo", return_value=[(None, None, None, None, ("192.168.1.1", 0))]):
             assert HTMLFetcher.validate_url("https://example.com/page") is False
 
+    # -- Edge cases (L2): unspecified, multicast, IPv4-mapped IPv6 ----------
+
+    def _resolves_to(self, ip_str):
+        """validate_url for a hostname a hostile DNS resolves to ``ip_str``."""
+        from backend.pipeline.html_fetcher import HTMLFetcher
+        with patch("socket.getaddrinfo", return_value=[(None, None, None, None, (ip_str, 0))]):
+            return HTMLFetcher.validate_url("https://evil.example/page")
+
+    def test_rejects_unspecified_ipv4(self):
+        """0.0.0.0 reaches localhost on Linux and must be rejected."""
+        assert self._resolves_to("0.0.0.0") is False
+
+    def test_rejects_this_host_block(self):
+        """The 0.0.0.0/8 'this host' range must be rejected."""
+        assert self._resolves_to("0.1.2.3") is False
+
+    def test_rejects_unspecified_ipv6(self):
+        assert self._resolves_to("::") is False
+
+    def test_rejects_multicast_ipv4(self):
+        """224.0.0.0/4 multicast is not covered by private/reserved."""
+        assert self._resolves_to("224.0.0.1") is False
+        assert self._resolves_to("239.1.2.3") is False
+
+    def test_rejects_ipv4_mapped_loopback(self):
+        """::ffff:127.0.0.1 must be unwrapped and rejected as loopback."""
+        assert self._resolves_to("::ffff:127.0.0.1") is False
+
+    def test_rejects_ipv4_mapped_private(self):
+        """::ffff:192.168.1.1 must be unwrapped and rejected as private."""
+        assert self._resolves_to("::ffff:192.168.1.1") is False
+
+    def test_accepts_ipv4_mapped_public(self):
+        """A mapped *public* IPv4 must still be allowed (no over-blocking)."""
+        assert self._resolves_to("::ffff:8.8.8.8") is True
+
 
 # ---------------------------------------------------------------------------
 # Oversized inputs

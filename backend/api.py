@@ -289,6 +289,7 @@ class HealthResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 _SCRAPE_API_KEY = os.environ.get("SCRAPE_API_KEY", "")
+_NEXTAUTH_SECRET = os.environ.get("NEXTAUTH_SECRET", "")
 
 
 def _require_api_key(request: Request) -> None:
@@ -340,6 +341,19 @@ async def lifespan(app: FastAPI):
         raise RuntimeError(
             "SCRAPE_API_KEY env var is missing or too short (min 16 chars). "
             "Set a strong key before starting the API."
+        )
+
+    # NEXTAUTH_SECRET signs user-session JWTs (backend/auth.py) and digest
+    # unsubscribe tokens; an empty/weak key makes them forgeable. Fail fast
+    # at API startup rather than degrade silently (red-team I2). Validated
+    # here — not in backend/config.py's import-time required set — because it
+    # is an API-server secret only: the scraping/enrichment CLIs and workers
+    # import backend without ever verifying a JWT, mirroring SCRAPE_API_KEY.
+    if len(_NEXTAUTH_SECRET) < 16:
+        raise RuntimeError(
+            "NEXTAUTH_SECRET env var is missing or too short (min 16 chars). "
+            "It signs user JWTs and unsubscribe tokens; an empty key makes "
+            "them forgeable. Set a strong secret before starting the API."
         )
 
     max_attempts = 10
@@ -422,6 +436,11 @@ async def gate_data_endpoints(request: Request, call_next):
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     response = await call_next(request)
+    # Overwrite any Server banner with a generic value (W3). The prod worker
+    # (backend.uvicorn_worker.NoServerHeaderUvicornWorker) disables uvicorn's
+    # own "Server: uvicorn" header, so this leaves a single generic value
+    # rather than leaking the server software/version for fingerprinting.
+    response.headers["Server"] = "econ-newsfeed"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Content-Security-Policy"] = "default-src 'self'"

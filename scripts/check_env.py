@@ -7,7 +7,7 @@ import re
 import sys
 from dotenv import dotenv_values
 
-REQUIRED_VARS = ["DB_HOST", "DB_USER", "DB_PASSWORD", "DB_NAME", "GOOGLE_API_KEY", "SCRAPE_API_KEY"]
+REQUIRED_VARS = ["DB_HOST", "DB_USER", "DB_PASSWORD", "DB_NAME", "GOOGLE_API_KEY", "SCRAPE_API_KEY", "NEXTAUTH_SECRET"]
 DB_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
 
 
@@ -30,6 +30,11 @@ def main() -> int:
     if scrape_key and len(scrape_key) < 16:
         errors.append(f"  SCRAPE_API_KEY is too short ({len(scrape_key)} chars, min 16). "
                       "The default 'changeme' from .env.example is not valid.")
+
+    nextauth_secret = values.get("NEXTAUTH_SECRET", "")
+    if nextauth_secret and len(nextauth_secret) < 16:
+        errors.append(f"  NEXTAUTH_SECRET is too short ({len(nextauth_secret)} chars, min 16). "
+                      "It signs user JWTs and unsubscribe tokens; set a strong random secret.")
 
     if errors:
         print("ENV VALIDATION FAILED:")
