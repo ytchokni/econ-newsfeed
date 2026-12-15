@@ -61,6 +61,7 @@ poetry run python scripts/repair_researcher_identity.py  # Merge split researche
 poetry run python scripts/cleanup_spurious_feed_events.py  # Delete stale new_paper / bogus "published" events (dry-run; --apply backs up first; --undo RUN)
 poetry run python scripts/recheck_too_large_urls.py   # Queue response_too_large URLs for a recheck on the next scrape (dry-run; --apply)
 poetry run python scripts/backfill_lost_status_events.py  # Status changes the #283 long-page backfill swallowed (dry-run; --apply --backup F; --undo F)
+poetry run python scripts/harmonize_institutions.py  # #354: point researchers at canonical institutions (dry-run; --apply --backup NEW_FILE; --undo F [--apply])
 
 # Docker
 docker compose up         # Full stack (db + api + frontend)
@@ -208,6 +209,32 @@ indexed only if tracked (have a URL) and have papers; keep
 pages 404 only on a backend 404 and error (5xx) on other failures, so crawlers
 retry. The sitemap fetches send `INTERNAL_API_KEY` without a visitor, so they
 are exempt from rate limits and paging caps (see API scrape protection below).
+
+**Institutions:** `researchers.affiliation` keeps the string as found (RePEc,
+OpenAlex, ORCID); `researchers.institution_id` points to one `institutions` row
+per match key (no foreign key, so deleting an institution never cascades).
+`backend/institutions.py` maps a string to a display name and key: case,
+accents, punctuation, a leading "The", "at", a bracketed acronym ("(NBER)", but
+not a country such as "(UK)"), a leading department, and trailing departments,
+states, postcodes and countries up to the first other segment; a dropped
+country stays in brackets ("Ministry of Finance (Germany)") and a city after
+its country (ORCID order) stays, unless the rest is a curated name. Word order
+is never changed automatically ("University of York" is not "York
+University"); only the `CURATED` list joins names across languages (DIW, ifo,
+ZEW, Fed Board, LSE, "Universität Zürich" = "University of Zurich"). Every
+writer of `affiliation` sets `institution_id` too (`get_researcher_id`,
+`append_researcher_snapshot`, identity merges, the RePEc/OpenAlex scripts,
+`repair_affiliations.py`): a new one must as well
+(`backend/database/institutions.py`: `institution_id_for`,
+`cursor_institution_id`, `sync_researcher_institution`). Filter options list
+canonical names; the feed and directory filters match a name or key
+(`institution_filter`), fall back to a substring of the canonical name, and keep
+the old LIKE on the raw string for unresolved rows. The `institution` URL
+parameter joins names with "," and escapes a comma inside a name as "\,"
+(`app/src/lib/institution-list.ts`, `split_institution_list`). After changing
+`CURATED` or the rules, run `scripts/harmonize_institutions.py` (dry run
+first; `--apply` needs a new `--backup` file per run; in production write it
+under `/backups/institutions/`, which the api container's user can write).
 
 Researcher filter choices are fetched on demand from `/api/researcher-options`
 (at most 50 results), rather than included in `/api/filter-options`. Both that
