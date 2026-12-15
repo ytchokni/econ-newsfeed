@@ -840,7 +840,8 @@ def _apply_title_change(change: dict, source_url: str, event_date, *,
 def _update_home_description(researcher_id: int, text: str, url: str,
                              scrape_log_id: int | None = None, *, url_id: int | None = None,
                              content_hash: str | None = None, owner_named: bool = True) -> None:
-    """Best-effort refresh of the bio, employer and job title from a HOME page.
+    """Best-effort refresh of the bio from a HOME page, and of the employer
+    and job title when PAGE_AFFILIATION_ENABLED is on.
 
     One call; see backend.pipeline.page_affiliation for when the page's
     employer replaces the stored affiliation.

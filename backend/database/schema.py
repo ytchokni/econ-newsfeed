@@ -82,7 +82,8 @@ REQUIRED_SCHEMA_QUERY = """SELECT (
     AND (SELECT COUNT(*) FROM information_schema.TABLES
          WHERE TABLE_SCHEMA = DATABASE()
            AND TABLE_NAME IN ('digest_deliveries', 'enrichment_daily_budget', 'institutions',
-                              'researcher_affiliation_checks')) = 4
+                              'researcher_affiliation_checks',
+                              'researcher_affiliation_changes')) = 5
 ) AS schema_ready"""
 
 
@@ -376,8 +377,10 @@ _TABLE_DEFINITIONS = {
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,
     # One row per researcher: the last read of their own homepage for the
-    # employer it states (backend/pipeline/page_affiliation.py). outcome
-    # 'set'/'same' marks an affiliation taken from or confirmed by the page.
+    # employer it states (backend/pipeline/page_affiliation.py).
+    # homepage_affiliation is the stored value the page last set or confirmed;
+    # later reads that find no employer leave it, so the mark lasts while
+    # researchers.affiliation still equals it.
     "researcher_affiliation_checks": """
         CREATE TABLE IF NOT EXISTS researcher_affiliation_checks (
             researcher_id INT NOT NULL PRIMARY KEY,
@@ -385,10 +388,30 @@ _TABLE_DEFINITIONS = {
             content_hash VARCHAR(64) DEFAULT NULL,
             outcome VARCHAR(16) NOT NULL,
             page_affiliation VARCHAR(255) DEFAULT NULL,
-            previous_affiliation VARCHAR(255) DEFAULT NULL,
+            homepage_affiliation VARCHAR(255) DEFAULT NULL,
             checked_at DATETIME NOT NULL,
             INDEX idx_checked_at (checked_at),
             INDEX idx_outcome (outcome),
+            FOREIGN KEY (researcher_id) REFERENCES researchers(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """,
+    # Append-only: every affiliation/job-title change made from a homepage,
+    # with the values before, so scripts/undo_page_affiliations.py can
+    # restore them. undone_at marks rows already restored.
+    "researcher_affiliation_changes": """
+        CREATE TABLE IF NOT EXISTS researcher_affiliation_changes (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            researcher_id INT NOT NULL,
+            url_id INT DEFAULT NULL,
+            content_hash VARCHAR(64) DEFAULT NULL,
+            previous_affiliation VARCHAR(255) DEFAULT NULL,
+            new_affiliation VARCHAR(255) DEFAULT NULL,
+            previous_position VARCHAR(255) DEFAULT NULL,
+            new_position VARCHAR(255) DEFAULT NULL,
+            changed_at DATETIME NOT NULL,
+            undone_at DATETIME DEFAULT NULL,
+            INDEX idx_researcher (researcher_id, id),
+            INDEX idx_changed_at (changed_at),
             FOREIGN KEY (researcher_id) REFERENCES researchers(id) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,

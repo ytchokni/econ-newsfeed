@@ -17,7 +17,8 @@ PAGE = ("Cuimin Ba Assistant Professor of Economics Johns Hopkins University Wel
 @pytest.mark.parametrize("answer, expected", [
     ("Johns Hopkins University", "Johns Hopkins University"),
     ("  johns hopkins university. ", "johns hopkins university"),       # case and punctuation aside
-    ("Universite de Montreal", "Universite de Montreal"),               # accents aside
+    ("Universite de Montreal", None),                                   # "(visiting)" right after
+    ("Universite de Montreal ", None),
     ("Harvard University", None),                                       # not on the page: invented
     ("Johns Hopkins", "Johns Hopkins"),                                 # words on the page
     ("Hopkins Univ", None),                                             # a paraphrase
@@ -28,6 +29,39 @@ PAGE = ("Cuimin Ba Assistant Professor of Economics Johns Hopkins University Wel
 def test_clean_page_affiliation(answer, expected):
     page = PAGE + " Department of Economics"
     assert pa.clean_page_affiliation(answer, page) == expected
+
+
+def test_accents_aside():
+    page = "Je suis professeure à l'Université de Montréal."
+    assert pa.clean_page_affiliation("Universite de Montreal", page) == "Universite de Montreal"
+
+
+@pytest.mark.parametrize("answer, page", [
+    ("University", "I am a professor at the University of Mannheim."),          # generic words only
+    ("Economics", "I am a professor of Economics."),
+    ("Research", "I am a professor. Research: labor."),
+    ("School of Economics", "I am a lecturer at the School of Economics."),
+    ("Mannheim", "I am a professor at the University of Mannheim."),            # a lone city
+    ("Germany", "I am a professor in Mannheim, Germany."),                      # a country
+    ("Stanford", "I am a professor at Stanford."),                              # one ordinary word
+    ("Harvard University", "I am a professor at UCL. B.A., Harvard University."),  # a degree
+    ("NBER", "I am a professor at UCL and a visiting scholar at the NBER."),    # a visiting post
+    ("Deutsche Bundesbank", "Professor at Mannheim. Previously, Deutsche Bundesbank."),  # a past job
+    ("Deutsche Bundesbank", "Professor at Mannheim. Deutsche Bundesbank (formerly)."),
+])
+def test_wrong_picks_are_rejected(answer, page):
+    assert pa.clean_page_affiliation(answer, page) is None
+
+
+@pytest.mark.parametrize("answer, page", [
+    ("NBER", "I am a research economist at NBER."),                             # an acronym
+    ("ifo", "I am an economist at ifo."),                                       # a curated name
+    ("Bundesbank", "I am an economist at the Bundesbank."),
+    ("Harvard University", "Jane Doe, PhD candidate, Harvard University"),      # nearest cue: candidate
+    ("Deutsche Bundesbank", "Jane Doe. Deutsche Bundesbank, Frankfurt."),       # no cue: fills
+])
+def test_right_picks_pass(answer, page):
+    assert pa.clean_page_affiliation(answer, page) == answer
 
 
 def test_unit_with_its_institution_is_kept():
@@ -59,12 +93,14 @@ def db():
     state = {"row": {"position": None, "affiliation": "University of Pittsburgh", "description": "Bio."}}
     with patch.object(pa, "fetch_one", side_effect=lambda sql, params: state["row"]), \
          patch.object(pa, "append_researcher_snapshot") as snap, \
-         patch.object(pa, "record_check") as check:
-        state["snap"], state["check"] = snap, check
+         patch.object(pa, "record_check") as check, \
+         patch.object(pa, "record_change") as change:
+        state["snap"], state["check"], state["change"] = snap, check, change
         yield state
 
 
 def _save(result, page=PAGE, **kw):
+    kw.setdefault("employer", True)
     return pa.save_page_profile(7, url="https://cuiminba.com", url_id=70, content_hash="h",
                                 page_text=page, result=result, **kw)
 
@@ -77,7 +113,66 @@ def test_page_employer_replaces_a_different_stored_one(db):
                                        "Bio.", source_url="https://cuiminba.com")
     args, kwargs = db["check"].call_args
     assert args[:4] == (7, 70, "h", "set")
-    assert kwargs["previous_affiliation"] == "University of Pittsburgh"
+    assert kwargs["homepage_affiliation"] == "Johns Hopkins University"
+    db["change"].assert_called_once_with(
+        7, 70, "h", previous_affiliation="University of Pittsburgh", new_affiliation="Johns Hopkins University",
+        previous_position=None, new_position="Assistant Professor of Economics")
+
+
+def test_weak_mention_does_not_replace(db):
+    page = "Links: Johns Hopkins University library, JSTOR."
+    assert _save(DescriptionResult(affiliation="Johns Hopkins University"), page=page) == pa.KEPT
+    db["snap"].assert_not_called()
+    db["change"].assert_not_called()
+    assert db["check"].call_args.args[3] == "kept"
+
+
+def test_weak_mention_fills_an_empty_one(db):
+    db["row"] = {"position": None, "affiliation": None, "description": "Bio."}
+    page = "Links: Johns Hopkins University library, JSTOR."
+    assert _save(DescriptionResult(affiliation="Johns Hopkins University"), page=page) == pa.SET
+
+
+def test_part_of_the_stored_name_never_replaces_it():
+    stored = "Johns Hopkins University School of Advanced International Studies"
+    assert not pa.strong_enough_to_replace("Johns Hopkins University", stored, PAGE)
+    assert pa.strong_enough_to_replace("Johns Hopkins University", "University of Pittsburgh", PAGE)
+
+
+def test_network_fills_but_never_replaces(db):
+    page = "I am a research associate at the NBER."
+    assert _save(DescriptionResult(affiliation="NBER"), page=page) == pa.KEPT
+    db["row"] = {"position": None, "affiliation": None, "description": "Bio."}
+    assert _save(DescriptionResult(affiliation="NBER"), page=page) == pa.SET
+
+
+def test_flag_off_changes_only_the_bio(db, monkeypatch):
+    monkeypatch.delenv("PAGE_AFFILIATION_ENABLED", raising=False)
+    out = pa.save_page_profile(7, url="https://cuiminba.com", url_id=70, content_hash="h", page_text=PAGE,
+                               result=DescriptionResult(description="New bio.",
+                                                        affiliation="Johns Hopkins University",
+                                                        position="Assistant Professor of Economics"))
+    assert out == pa.OFF
+    db["snap"].assert_called_once_with(7, None, "University of Pittsburgh", "New bio.",
+                                       source_url="https://cuiminba.com")
+    db["check"].assert_not_called()
+    db["change"].assert_not_called()
+
+
+def test_flag_on_from_the_environment(db, monkeypatch):
+    monkeypatch.setenv("PAGE_AFFILIATION_ENABLED", "true")
+    out = pa.save_page_profile(7, url="https://cuiminba.com", url_id=70, content_hash="h", page_text=PAGE,
+                               result=DescriptionResult(affiliation="Johns Hopkins University"))
+    assert out == pa.SET
+
+
+def test_dry_run_reads_the_employer_with_the_flag_off(db, monkeypatch):
+    monkeypatch.delenv("PAGE_AFFILIATION_ENABLED", raising=False)
+    report = []
+    out = pa.save_page_profile(7, url="u", url_id=70, content_hash="h", page_text=PAGE, dry_run=True,
+                               report=report, result=DescriptionResult(affiliation="Johns Hopkins University"))
+    assert out == pa.SET and report[0]["after"] == "Johns Hopkins University"
+    db["snap"].assert_not_called()
 
 
 def test_page_employer_fills_an_empty_one(db):
@@ -156,7 +251,7 @@ def test_home_refresh_passes_owner_check_and_page_text():
     assert save.call_args.kwargs["owner_named"] is False
 
 
-def test_homepage_affiliation_ids_reads_set_and_same(monkeypatch):
+def test_homepage_mark_lasts_while_the_affiliation_is_unchanged(monkeypatch):
     seen = {}
 
     def fake_fetch_all(sql, params):
@@ -164,7 +259,28 @@ def test_homepage_affiliation_ids_reads_set_and_same(monkeypatch):
         return [{"researcher_id": 2}]
     monkeypatch.setattr("backend.database.fetch_all", fake_fetch_all)
     assert pa.homepage_affiliation_ids([1, 2, 2]) == {2}
-    assert "outcome IN ('set', 'same')" in seen["sql"]
+    assert "c.homepage_affiliation = r.affiliation" in seen["sql"]
+    assert "outcome" not in seen["sql"]  # a later none/rejected read keeps the mark
+
+
+def test_record_check_keeps_the_mark_on_other_outcomes(monkeypatch):
+    calls = []
+    monkeypatch.setattr(pa, "execute_query", lambda sql, params: calls.append((sql, params)))
+    pa.record_check(7, 70, "h", pa.NONE, homepage_affiliation="X")
+    pa.record_check(7, 70, "h", pa.SET, homepage_affiliation="X")
+    sql = calls[0][0]
+    assert "homepage_affiliation = IF(VALUES(outcome) IN ('set', 'same')" in sql
+    assert calls[0][1][5] is None and calls[1][1][5] == "X"
+
+
+def test_record_change_appends(monkeypatch):
+    calls = []
+    monkeypatch.setattr(pa, "execute_query", lambda sql, params: calls.append((sql, params)))
+    pa.record_change(7, 70, "h", previous_affiliation="A", new_affiliation="B",
+                     previous_position=None, new_position="Prof")
+    assert calls[0][0].strip().startswith("INSERT INTO researcher_affiliation_changes")
+    assert "ON DUPLICATE" not in calls[0][0]
+    assert calls[0][1][:7] == (7, 70, "h", "A", "B", None, "Prof")
 
 
 def test_dry_run_reports_without_writing(db):

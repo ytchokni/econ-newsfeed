@@ -215,7 +215,7 @@ def main() -> None:
     bio_parser.add_argument('--daily-limit', type=int, default=None, help='Max backfill calls per UTC day (default: BIO_BACKFILL_DAILY_LIMIT)')
     bio_parser.add_argument('--delay', type=float, default=None, help='Seconds between LLM calls (default: BIO_BACKFILL_DELAY_SECONDS)')
     bio_parser.add_argument('--max-backlog', type=int, default=None, help='Skip while more pages wait for extraction (default: BIO_BACKFILL_MAX_BACKLOG; -1 disables)')
-    bio_parser.add_argument('--dry-run', action='store_true', help='Make the calls but write nothing; list what each page says')
+    bio_parser.add_argument('--dry-run', action='store_true', help='Make the calls (logged in llm_usage) but write no researcher data; list what each page says (at most 50 calls)')
     subparsers.add_parser('enrich', help='Enrich publications with OpenAlex metadata')
     subparsers.add_parser('enrich-jel', help='Enrich researcher JEL codes from paper topics via OpenAlex')
     subparsers.add_parser('discover-domains', help='Scan stored HTML for untrusted domains with paper-title links')

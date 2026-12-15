@@ -8,8 +8,9 @@ they are. One call per researcher answers both. Each run:
 
 1. picks researchers whose active own page (HOME/HOMEPAGE, else the
    RePEc-registered ``personal`` page) has stored text and is due: no bio
-   and not tried at this content hash, or its employer not yet read at this
-   content hash (``researcher_affiliation_checks``; not for pages flagged
+   and not tried at this content hash, or, when ``PAGE_AFFILIATION_ENABLED``
+   is on (or in a dry run), its employer not yet read at this content hash
+   (``researcher_affiliation_checks``; not for pages flagged
    ``owner_not_named``). A page is not asked again until it changes; failed
    calls retry after ``RETRY_FAILED_AFTER_HOURS``. Missing bios go first,
    then researchers with more papers;
@@ -27,7 +28,11 @@ they are. One call per researcher answers both. Each run:
 
 Bios are only written while the researcher still has none, so a bio that
 normal extraction saved in the meantime is never replaced. The employer is
-saved by the rules of ``backend.pipeline.page_affiliation``. The job is off by
+saved by the rules of ``backend.pipeline.page_affiliation`` and only while
+``PAGE_AFFILIATION_ENABLED`` is on. A dry run (``--dry-run``) makes the LLM
+calls (logged in ``llm_usage`` like any call) but writes no researcher data
+and no attempt or check records, so its calls do not count against the
+daily limit; it is capped at ``DRY_RUN_MAX_CALLS`` calls. The job is off by
 default (``BIO_BACKFILL_ENABLED``); a MySQL advisory lock keeps CLI and
 scheduled runs apart.
 """
@@ -45,7 +50,8 @@ from backend.config import db_config
 from backend.database import execute_query, fetch_all, fetch_one
 from backend.database.llm import count_extraction_backlog, get_last_llm_quota_limit
 from backend.pipeline.page_affiliation import (
-    FAILED, NONE, OWNER_NOT_NAMED, SAME, SET, record_check, save_page_profile,
+    FAILED, KEPT, NONE, OWNER_NOT_NAMED, SAME, SET, employer_writes_enabled, record_check,
+    save_page_profile,
 )
 
 logger = logging.getLogger(__name__)
@@ -73,6 +79,8 @@ DELAY_SECONDS = _env_float("BIO_BACKFILL_DELAY_SECONDS", 30.0)
 MAX_BACKLOG = _env_int("BIO_BACKFILL_MAX_BACKLOG", 50)
 YIELD_AFTER_QUOTA_MINUTES = _env_int("BIO_BACKFILL_YIELD_AFTER_QUOTA_MINUTES", 15)
 RETRY_FAILED_AFTER_HOURS = 24
+# Dry-run calls are not counted against DAILY_LIMIT, so they get their own cap.
+DRY_RUN_MAX_CALLS = 50
 _MAX_CONSECUTIVE_FAILURES = 3
 
 _stop_event = threading.Event()
@@ -94,6 +102,7 @@ class BioBackfillStats:
     skipped_has_bio: int = 0
     affiliation_set: int = 0
     affiliation_same: int = 0
+    affiliation_kept: int = 0
     dry_run: bool = False
     employers: list = field(default_factory=list)  # dry runs: what each page said
     calls_today_before: int = 0
@@ -157,16 +166,18 @@ def _extraction_refused_recently() -> bool:
     return last is not None and last > _utcnow() - timedelta(minutes=YIELD_AFTER_QUOTA_MINUTES)
 
 
-def get_backfill_candidates(limit: int, now: datetime) -> list[dict]:
+def get_backfill_candidates(limit: int, now: datetime, include_employer: bool = True) -> list[dict]:
     """Researchers whose own page is due for a read (see the module docstring).
 
     One row per researcher, for one page: their first HOME page if they have
     one, else their first ``personal`` page (always the same page, so a
-    second page never makes the first due again).
+    second page never makes the first due again). Without
+    ``include_employer`` only missing bios make a researcher due.
     """
     retry_before = now - timedelta(hours=RETRY_FAILED_AFTER_HOURS)
+    employer_due = "" if include_employer else "FALSE AND "
     rows = fetch_all(
-        """SELECT r.id AS researcher_id, u.id AS url_id, u.url, h.content_hash,
+        f"""SELECT r.id AS researcher_id, u.id AS url_id, u.url, h.content_hash,
                   u.ownership_flag, (r.description IS NULL) AS needs_bio,
                   (SELECT COUNT(*) FROM authorship a WHERE a.researcher_id = r.id) AS n_pubs
            FROM researchers r
@@ -185,7 +196,7 @@ def get_backfill_candidates(limit: int, now: datetime) -> list[dict]:
                    AND (b.researcher_id IS NULL
                         OR NOT (b.content_hash <=> h.content_hash)
                         OR (b.outcome = 'failed' AND b.attempted_at < %s)))
-               OR (NOT (u.ownership_flag <=> 'owner_not_named')
+               OR ({employer_due}NOT (u.ownership_flag <=> 'owner_not_named')
                    AND (c.researcher_id IS NULL
                         OR NOT (c.content_hash <=> h.content_hash)
                         OR (c.outcome = 'failed' AND c.checked_at < %s))))
@@ -222,14 +233,17 @@ def run_bio_backfill_batch(
 
     ``max_backlog`` < 0 disables both yield checks (extraction backlog and
     recent extraction quota refusals) for manual CLI runs. ``dry_run`` makes
-    the calls but writes nothing (no bio, affiliation or attempt record, so
-    the calls do not count against the daily limit), and lists what each
-    page said in ``employers``.
+    the calls (logged in ``llm_usage``) but writes no researcher data and no
+    attempt or check record, so the calls do not count against the daily
+    limit; it is capped at DRY_RUN_MAX_CALLS calls and lists what each page
+    said in ``employers``, as the employer rules would apply it.
     """
     max_backlog = MAX_BACKLOG if max_backlog is None else max_backlog
     max_calls = BATCH_CALLS if max_calls is None else max_calls
     daily_limit = DAILY_LIMIT if daily_limit is None else daily_limit
     delay_seconds = DELAY_SECONDS if delay_seconds is None else delay_seconds
+    if dry_run:
+        max_calls = min(max_calls, DRY_RUN_MAX_CALLS)
     stats = BioBackfillStats(dry_run=dry_run)
 
     lock_conn = _acquire_lock() if use_lock else None
@@ -272,7 +286,8 @@ def _run(stats: BioBackfillStats, max_calls: int, daily_limit: int, delay_second
                         stats.extraction_backlog, max_backlog)
             return
 
-    candidates = get_backfill_candidates(budget, now)
+    employer = employer_writes_enabled()
+    candidates = get_backfill_candidates(budget, now, include_employer=employer or stats.dry_run)
     if not candidates:
         stats.stopped = "nothing_due"
         return
@@ -295,7 +310,8 @@ def _run(stats: BioBackfillStats, max_calls: int, daily_limit: int, delay_second
         if not text.strip():
             if not stats.dry_run:
                 _record_attempt(rid, url_id, content_hash, "no_bio", now)
-                record_check(rid, url_id, content_hash, NONE, now=now)
+                if employer:
+                    record_check(rid, url_id, content_hash, NONE, now=now)
             stats.no_bio += 1
             continue
 
@@ -315,20 +331,21 @@ def _run(stats: BioBackfillStats, max_calls: int, daily_limit: int, delay_second
             outcome = "failed"
             stats.failed += 1
             consecutive_failures += 1
-            if not stats.dry_run:
+            if not stats.dry_run and employer:
                 record_check(rid, url_id, content_hash, FAILED, now=now)
         else:
             consecutive_failures = 0
             had_bio = (fetch_one("SELECT description FROM researchers WHERE id = %s", (rid,))
                        or {}).get("description") is not None
-            employer = save_page_profile(
+            employer_outcome = save_page_profile(
                 rid, url=url, url_id=url_id, content_hash=content_hash, page_text=page_text,
                 result=result, owner_named=cand.get("ownership_flag") != OWNER_NOT_NAMED,
                 keep_description=True, dry_run=stats.dry_run,
-                report=stats.employers if stats.dry_run else None,
+                report=stats.employers if stats.dry_run else None, employer=employer,
             )
-            stats.affiliation_set += employer == SET
-            stats.affiliation_same += employer == SAME
+            stats.affiliation_set += employer_outcome == SET
+            stats.affiliation_same += employer_outcome == SAME
+            stats.affiliation_kept += employer_outcome == KEPT
             if result.description:
                 outcome = "saved"
                 if had_bio:

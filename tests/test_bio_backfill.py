@@ -37,6 +37,7 @@ def env():
          patch("backend.pipeline.page_affiliation.append_researcher_snapshot") as snap, \
          patch("backend.pipeline.page_affiliation.fetch_one") as profile_row, \
          patch("backend.pipeline.page_affiliation.record_check") as check, \
+         patch("backend.pipeline.page_affiliation.record_change") as change, \
          patch.object(bio_backfill, "record_check") as check_failed, \
          patch("backend.pipeline.description.request_description",
                side_effect=lambda *a, **k: results.pop(0)) as req, \
@@ -49,7 +50,7 @@ def env():
         profile_row.side_effect = lambda sql, params: fetch_one.side_effect(sql, params)
         yield {"quota": quota, "backlog": backlog, "count": count, "cands": cands, "record": record, "snap": snap,
                "req": req, "wait": wait, "results": results, "fetch_one": fetch_one, "check": check,
-               "check_failed": check_failed}
+               "check_failed": check_failed, "change": change}
 
 
 def _run(**kw):
@@ -141,7 +142,8 @@ def test_candidates_read_one_fixed_page_per_researcher():
     assert "researcher_affiliation_checks" in sql and "owner_not_named" in sql
 
 
-def test_reads_the_employer_for_researchers_with_a_bio(env):
+def test_reads_the_employer_for_researchers_with_a_bio(env, monkeypatch):
+    monkeypatch.setenv("PAGE_AFFILIATION_ENABLED", "true")
     page = "Jane Doe. I am an assistant professor of economics at Johns Hopkins University."
     env["cands"].return_value = [_cand(1)]
     env["results"].append(DescriptionResult(description=BIO, affiliation="Johns Hopkins University",
@@ -155,10 +157,35 @@ def test_reads_the_employer_for_researchers_with_a_bio(env):
                                         "Existing bio.", source_url="https://r1.org")
     assert stats["affiliation_set"] == 1 and stats["skipped_has_bio"] == 1
     assert env["check"].call_args.args[3] == "set"
-    assert env["check"].call_args.kwargs["previous_affiliation"] == "University of Pittsburgh"
+    assert env["change"].call_args.kwargs["previous_affiliation"] == "University of Pittsburgh"
+    assert env["cands"].call_args.kwargs["include_employer"] is True
 
 
-def test_failed_call_records_a_failed_employer_check(env):
+def test_flag_off_reads_bios_only(env, monkeypatch):
+    monkeypatch.delenv("PAGE_AFFILIATION_ENABLED", raising=False)
+    page = "Jane Doe. I am an assistant professor of economics at Johns Hopkins University."
+    env["cands"].return_value = [_cand(1)]
+    env["results"].append(DescriptionResult(description=BIO, affiliation="Johns Hopkins University"))
+    env["fetch_one"].side_effect = lambda sql, params: (
+        {"content": page, "content_hash": "h1"} if "FROM html_content" in sql
+        else {"position": None, "affiliation": "University of Pittsburgh", "description": None})
+    stats = _run(max_calls=5, daily_limit=100, delay_seconds=0)
+    assert env["cands"].call_args.kwargs["include_employer"] is False
+    env["snap"].assert_called_once_with(1, None, "University of Pittsburgh", BIO, source_url="https://r1.org")
+    env["check"].assert_not_called()
+    env["change"].assert_not_called()
+    assert stats["saved"] == 1 and stats["affiliation_set"] == 0
+
+
+def test_candidates_without_employer_reads_need_a_missing_bio():
+    with patch.object(bio_backfill, "fetch_all", return_value=[]) as fetch_all:
+        from datetime import datetime
+        bio_backfill.get_backfill_candidates(5, datetime(2026, 11, 27), include_employer=False)
+    assert "OR (FALSE AND NOT (u.ownership_flag" in fetch_all.call_args.args[0]
+
+
+def test_failed_call_records_a_failed_employer_check(env, monkeypatch):
+    monkeypatch.setenv("PAGE_AFFILIATION_ENABLED", "true")
     env["cands"].return_value = [_cand(1)]
     env["results"].append(DescriptionResult(failed=True))
     _run(max_calls=5, daily_limit=100, delay_seconds=0)
@@ -207,7 +234,15 @@ def test_stops_mid_run_when_extraction_is_refused(env):
     assert env["req"].call_count == 1
 
 
-def test_dry_run_writes_nothing_and_lists_employers(env):
+def test_dry_run_caps_its_calls(env):
+    env["cands"].return_value = []
+    _run(max_calls=500, daily_limit=1000, delay_seconds=0, dry_run=True)
+    assert env["cands"].call_args.args[0] == bio_backfill.DRY_RUN_MAX_CALLS
+    assert env["cands"].call_args.kwargs["include_employer"] is True
+
+
+def test_dry_run_writes_nothing_and_lists_employers(env, monkeypatch):
+    monkeypatch.delenv("PAGE_AFFILIATION_ENABLED", raising=False)
     page = "Jane Doe. I am an assistant professor of economics at Johns Hopkins University."
     env["cands"].return_value = [_cand(1)]
     env["results"].append(DescriptionResult(description=BIO, affiliation="Johns Hopkins University"))
@@ -217,6 +252,7 @@ def test_dry_run_writes_nothing_and_lists_employers(env):
     stats = _run(max_calls=5, daily_limit=100, delay_seconds=0, dry_run=True)
     env["snap"].assert_not_called()
     env["check"].assert_not_called()
+    env["change"].assert_not_called()
     env["record"].assert_not_called()
     assert stats["employers"] == [{"id": 1, "url": "https://r1.org", "outcome": "set",
                                    "before": "University of Pittsburgh", "page": "Johns Hopkins University",
