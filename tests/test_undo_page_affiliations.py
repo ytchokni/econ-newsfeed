@@ -60,13 +60,21 @@ def test_apply_goes_through_the_snapshot_and_marks_the_row(db):
     assert counts["restored"] == 1
     assert db["snaps"] == [((7, None, "University of Pittsburgh", "Bio."), {"source_url": None})]
     sql, params = db["updates"][0]
-    assert "SET undone_at" in sql and params[1] == 5
+    assert "SET undone_at" in sql and params[1:] == ("restored", 5)
 
 
-def test_drifted_rows_are_left(db):
+def test_drifted_rows_are_left_but_closed(db):
     db["rows"] = [_row(affiliation="MIT", position="Professor")]
     counts = undo.run(apply=True, out=lambda line: None)
-    assert counts == {"drifted": 1} and not db["snaps"] and not db["updates"]
+    assert counts == {"drifted": 1} and not db["snaps"]
+    sql, params = db["updates"][0]
+    assert "undo_outcome" in sql and params[1:] == ("drifted", 5)  # older changes are reachable next run
+
+
+def test_dry_run_closes_nothing(db):
+    db["rows"] = [_row(affiliation="MIT", position="Professor")]
+    undo.run(apply=False, out=lambda line: None)
+    assert not db["updates"]
 
 
 def test_filters_reach_the_query(db):
