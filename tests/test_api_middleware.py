@@ -63,6 +63,86 @@ class TestSecurityHeaders:
         assert response.headers.get("Content-Security-Policy") == "default-src 'self'"
         assert response.headers.get("Strict-Transport-Security") == "max-age=63072000; includeSubDomains"
 
+    def test_server_header_is_generic(self, client):
+        """The Server header must not leak the server software/version (W3)."""
+        response = client.get("/api/publications")
+        server = response.headers.get("Server")
+        assert server == "econ-newsfeed"
+        # Never advertise uvicorn / gunicorn or any version number.
+        assert "uvicorn" not in server.lower()
+        assert "gunicorn" not in server.lower()
+        assert not any(ch.isdigit() for ch in server)
+
+    def test_server_header_generic_on_error(self, client):
+        """The generic Server header must also apply to error responses."""
+        response = client.get("/api/publications/999999")
+        assert response.headers.get("Server") == "econ-newsfeed"
+
+
+# ---------------------------------------------------------------------------
+# W3: uvicorn Server banner suppressed at the worker level
+# ---------------------------------------------------------------------------
+
+class TestServerBannerWorker:
+    """The prod gunicorn worker must disable uvicorn's own Server header.
+
+    The protocol prepends uvicorn's ``Server: uvicorn`` default header before
+    any ASGI middleware runs, so the middleware override above can only remove
+    the leak if the worker suppresses uvicorn's banner — otherwise both headers
+    go on the wire and a client reading the first still sees ``uvicorn``."""
+
+    def test_worker_disables_server_header(self):
+        from backend.uvicorn_worker import NoServerHeaderUvicornWorker
+
+        assert NoServerHeaderUvicornWorker.CONFIG_KWARGS.get("server_header") is False
+
+    def test_dockerfile_uses_the_custom_worker(self):
+        from pathlib import Path
+
+        dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile.api"
+        text = dockerfile.read_text()
+        assert "backend.uvicorn_worker.NoServerHeaderUvicornWorker" in text
+        assert "--worker-class uvicorn.workers.UvicornWorker" not in text
+
+
+# ---------------------------------------------------------------------------
+# I2: NEXTAUTH_SECRET fail-fast at API startup
+# ---------------------------------------------------------------------------
+
+class TestNextauthSecretStartup:
+    """The API must refuse to start with a missing/weak NEXTAUTH_SECRET.
+
+    It signs user JWTs and unsubscribe tokens; an empty key makes them
+    forgeable, so a misconfig should fail fast rather than degrade silently."""
+
+    def _start(self):
+        with (
+            patch("backend.api.create_tables"),
+            patch("backend.api.start_scheduler"),
+            patch("backend.api.shutdown_scheduler"),
+            patch("backend.api.warm_researcher_index"),
+            patch("backend.api.connection_scope", _noop_connection_scope),
+        ):
+            from backend.api import app
+
+            with TestClient(app):
+                pass
+
+    def test_empty_secret_rejected(self):
+        with patch("backend.api._NEXTAUTH_SECRET", ""):
+            with pytest.raises(RuntimeError, match="NEXTAUTH_SECRET"):
+                self._start()
+
+    def test_short_secret_rejected(self):
+        with patch("backend.api._NEXTAUTH_SECRET", "short"):
+            with pytest.raises(RuntimeError, match="NEXTAUTH_SECRET"):
+                self._start()
+
+    def test_strong_secret_starts(self):
+        with patch("backend.api._NEXTAUTH_SECRET", "a" * 32):
+            # Should not raise — a 32-char secret clears the min-16 gate.
+            self._start()
+
 
 # ---------------------------------------------------------------------------
 # Task 1.2: CORS middleware

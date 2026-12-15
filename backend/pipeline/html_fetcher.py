@@ -470,7 +470,7 @@ class HTMLFetcher:
                 logging.warning("DNS resolution failed or timed out for: %s", url)
                 return False, None
             ip = ipaddress.ip_address(resolved_ip)
-            if ip.is_private or ip.is_reserved or ip.is_loopback or ip.is_link_local:
+            if HTMLFetcher._is_blocked_ip(ip):
                 logging.warning("Rejected URL resolving to private/reserved IP: %s -> [redacted]", url)
                 return False, None
         except (socket.gaierror, ValueError):
@@ -478,6 +478,28 @@ class HTMLFetcher:
             return False, None
 
         return True, resolved_ip
+
+    @staticmethod
+    def _is_blocked_ip(ip: "ipaddress.IPv4Address | ipaddress.IPv6Address") -> bool:
+        """Return True if the resolved IP must not be fetched (SSRF guard).
+
+        IPv4-mapped IPv6 (``::ffff:a.b.c.d``) is unwrapped to its IPv4 form
+        first, so a mapped private/loopback IPv4 cannot slip past IPv6-only
+        classification (whose results are Python-version dependent). In
+        addition to the private/reserved/loopback/link-local set this blocks
+        the unspecified range (``0.0.0.0`` / ``0.0.0.0/8`` / ``::``), which on
+        Linux reaches localhost, and multicast (``224.0.0.0/4``)."""
+        mapped = getattr(ip, "ipv4_mapped", None)
+        if mapped is not None:
+            ip = mapped
+        return (
+            ip.is_private
+            or ip.is_reserved
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_unspecified
+        )
 
     @staticmethod
     def _rate_limit(url: str) -> None:
