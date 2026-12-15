@@ -21,5 +21,6 @@
 !scripts/merge_renamed_papers.py
 !scripts/reverify_openalex_ids.py
 !scripts/fix_researcher_names.py
+!scripts/openai_batch_extract.py
 !pyproject.toml
 !poetry.lock
