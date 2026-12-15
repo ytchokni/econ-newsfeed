@@ -106,6 +106,7 @@ describe("privacy page", () => {
     expect(statistics.textContent).toMatch(/Global Privacy Control/);
     // What GoatCounter 2.7.0 keeps beyond the counts (see docker-compose.prod.yml).
     expect(statistics.textContent).toMatch(/no record of individual page views/);
+    expect(statistics.textContent).toMatch(/USA, Russia and China also the\s+region/);
     expect(statistics.textContent).toMatch(/8 hours after\s+your last page view/);
     expect(statistics.textContent).toMatch(/restarted in the meantime/);
     expect(statistics.textContent).toMatch(/bots[\s\S]*user agent[\s\S]*30\s+days/);

@@ -116,8 +116,9 @@ export default function PrivacyPage() {
           For each page you open, the site sends the page address (without anything after
           the &ldquo;?&rdquo;), the page title and, for the first page of a visit, the address
           of the page that linked to us. From the request, GoatCounter determines your browser,
-          operating system and country. It stores only counts: how often each page was viewed
-          per hour, and totals per referring site, browser, operating system and country. It
+          operating system and country (for visitors from the USA, Russia and China also the
+          region). It stores only counts: how often each page was viewed per hour, and totals
+          per referring site, browser, operating system and country or region. It
           keeps no record of individual page views, and your IP address is not stored with
           these counts.
         </p>
@@ -163,7 +164,7 @@ export default function PrivacyPage() {
         <ul className={list}>
           <li>Accounts, follows and digest settings: until you ask us to delete your account.</li>
           <li>Email sign-in codes: about a day (stored as hashes only).</li>
-          <li>Visitor statistics: counts per page, hour, referring site, browser, operating system and country, kept for as long as the site runs; the link between IP address, user agent and visit identifier, 8 hours after the last page view; bot requests, 30 days.</li>
+          <li>Visitor statistics: counts per page, hour, referring site, browser, operating system and country or region, kept for as long as the site runs; the link between IP address, user agent and visit identifier, 8 hours after the last page view; bot requests, 30 days.</li>
           <li>Researcher profiles and papers: while the researcher is listed; deleted on objection as described above.</li>
           <li>Cached website copies: the latest copy and its change history, deleted with the profile.</li>
           <li>Backups: daily database backups; only the newest three are kept, so deleted data disappears from backups within a few days.</li>

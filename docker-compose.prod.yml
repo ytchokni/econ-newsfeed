@@ -163,7 +163,10 @@ services:
   # the scraper: deploy.sh never creates it, and afterwards only applies changes
   # to this block (e.g. a new image tag). First setup, in this order (while no
   # site exists GoatCounter offers a setup wizard to whoever reaches it, so
-  # Caddy must not route /stats/ to it before step 2):
+  # Caddy must not route /stats/ to it before step 2; check first that
+  # /etc/caddy/Caddyfile is a copy, not a link to this repository's Caddyfile,
+  # or a Caddy reload after `git pull` would expose it, and in that case run
+  # steps 1-3 right after the pull):
   #   1. Add `stats` to COMPOSE_PROFILES; `... --profile stats up -d stats`.
   #   2. `... --profile stats exec stats goatcounter db create site
   #        -vhost=www.econnewsfeed.org -user.email=YOU`
@@ -172,7 +175,8 @@ services:
   #      answers 303 to /stats/user/new (the login), and
   #      `... exec stats goatcounter db query "select settings from sites"` shows
   #      "public":"private" and "collect":190 (the default: no individual
-  #      pageviews, which the privacy page relies on; keep Settings → "Individual
+  #      pageviews; country, and region for "collect_regions":"US,RU,CN"; the
+  #      privacy page describes exactly this, so keep Settings → "Individual
   #      pageviews" and "Language" off and "Dashboard viewable by" on "Only
   #      logged in users").
   #   4. Apply the Caddyfile and reload Caddy.
