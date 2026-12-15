@@ -94,7 +94,8 @@ def db():
     with patch.object(pa, "fetch_one", side_effect=lambda sql, params: state["row"]), \
          patch.object(pa, "append_researcher_snapshot") as snap, \
          patch.object(pa, "record_check") as check, \
-         patch.object(pa, "record_change") as change:
+         patch.object(pa, "record_change") as change, \
+         patch.object(pa.bio_quote, "is_quote", return_value=False):
         state["snap"], state["check"], state["change"] = snap, check, change
         yield state
 

@@ -5,6 +5,7 @@ import { useResearcher } from "@/lib/api";
 import PublicationCardSkeleton from "@/components/PublicationCardSkeleton";
 import ErrorMessage from "@/components/ErrorMessage";
 import AffiliationLine from "@/components/AffiliationLine";
+import ResearcherBio from "@/components/ResearcherBio";
 import type { ResearcherDetail } from "@/lib/types";
 import FollowButton from "@/components/FollowButton";
 import { researcherRemovalMailto } from "@/lib/removal";
@@ -88,11 +89,12 @@ export default function ResearcherDetailContent({
           affiliation={researcher.affiliation}
           className="mt-1.5 font-sans text-[var(--text-secondary)]"
         />
-        {researcher.description && (
-          <p className="mt-3 font-serif text-sm text-[var(--text-secondary)] leading-relaxed">
-            {researcher.description}
-          </p>
-        )}
+        <ResearcherBio
+          description={researcher.description}
+          source={researcher.description_source}
+          sourceUrl={researcher.description_source_url}
+          websiteUrl={researcher.website_url}
+        />
         {researcher.fields && researcher.fields.length > 0 && (
           <div className="mt-4 flex flex-wrap gap-2">
             {researcher.fields.map((field) => (

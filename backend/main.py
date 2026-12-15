@@ -210,7 +210,7 @@ def main() -> None:
     jel_parser.add_argument('--force', action='store_true', help='Ignore the due checks: reclassify every selected researcher')
     jel_parser.add_argument('--no-yield', action='store_true', help='Run even if extraction was quota-limited recently or its backlog is large')
     jel_parser.add_argument('--until-done', action='store_true', help='Repeat batches until nothing is due or the daily limit is reached')
-    bio_parser = subparsers.add_parser('backfill-bios', help='Read researchers\' own homepages (paced): missing bios and the employer the page states')
+    bio_parser = subparsers.add_parser('backfill-bios', help='Read researchers\' own homepages (paced): missing bios, quotes for AI-written ones, and the employer the page states')
     bio_parser.add_argument('--max-calls', type=int, default=None, help='Max LLM calls (default: BIO_BACKFILL_BATCH_CALLS)')
     bio_parser.add_argument('--daily-limit', type=int, default=None, help='Max backfill calls per UTC day (default: BIO_BACKFILL_DAILY_LIMIT)')
     bio_parser.add_argument('--delay', type=float, default=None, help='Seconds between LLM calls (default: BIO_BACKFILL_DELAY_SECONDS)')
@@ -274,6 +274,8 @@ def main() -> None:
         for row in stats.pop('employers', []):
             print(f"[{row['id']}] {row['outcome']:8} {row['before']!r} -> {row['after']!r}"
                   f"  (page: {row['page']!r}; {row['url']})")
+            if row.get('bio_text'):
+                print(f"      bio ({row['bio']}): {row['bio_text']!r}")
         print(stats)
     elif args.command == 'enrich':
         create_tables()

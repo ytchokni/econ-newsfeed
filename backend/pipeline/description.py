@@ -106,6 +106,11 @@ class ResearcherDescription(BaseModel):
         default=None,
         description="The person's current job title, copied exactly as written on the page, or null.",
     )
+    quote: str | None = Field(
+        default=None,
+        description="The passage where the person introduces themselves, copied word for word "
+                    "from the page, or null.",
+    )
 
 
 def strip_thought_blocks(text: str) -> str:
@@ -229,8 +234,13 @@ def _build_prompt(text_content: str, url: str) -> str:
         "page writes it, and their current job title, also copied exactly. Not a "
         "past employer, the place of a degree, a visiting post or a research "
         "network they are affiliated with. Use null when the page does not say. "
+        "Also copy, word for word, the passage on the page where the person introduces "
+        "themselves (an About, Bio or welcome paragraph about who they are and what they "
+        "work on), at most 150 words: do not change, shorten, join or reorder anything. "
+        "Not a paper abstract, a news item, a list of papers or a CV entry. Use null if "
+        "there is no such passage. "
         'Respond with a JSON object {"description": "<bio>", '
-        '"affiliation": "<employer>", "position": "<job title>"}. '
+        '"affiliation": "<employer>", "position": "<job title>", "quote": "<passage>"}. '
         'If the text has no bio, use "description": null. '
         "Do not include notes, reasoning or a draft in the JSON.\n\n"
         f"Content:\n{text_content}"
@@ -254,6 +264,9 @@ class DescriptionResult:
     # unchecked: backend.pipeline.page_affiliation validates them.
     affiliation: str | None = None
     position: str | None = None
+    # The self-introduction as the model copied it, unchecked:
+    # backend.pipeline.bio_quote finds it on the page.
+    quote: str | None = None
 
 
 def request_description(text_content: str, url: str, scrape_log_id=None) -> DescriptionResult:
@@ -281,7 +294,8 @@ def request_description(text_content: str, url: str, scrape_log_id=None) -> Desc
         return DescriptionResult(retry_after=result.retry_after, failed=True)
     raw = result.parsed.description
     desc = clean_description(raw)
-    employer = {"affiliation": result.parsed.affiliation, "position": result.parsed.position}
+    employer = {"affiliation": result.parsed.affiliation, "position": result.parsed.position,
+                "quote": result.parsed.quote}
     if raw and desc is None:
         logger.warning("Rejected description for %s (not a bio): %.120r", url, raw)
         return DescriptionResult(rejected=True)  # a confused answer: trust none of it

@@ -61,6 +61,7 @@ from datetime import datetime, timezone
 from backend.database import execute_query, fetch_one
 from backend.database.snapshots import append_researcher_snapshot
 from backend.enrichment.affiliation import same_institution
+from backend.pipeline import bio_quote
 from backend.institutions import (
     _CURATED_BY_KEY, _MULTIWORD_STATES, _US_STATES, _fold, _is_acronym, _is_country,
     canonical_institution, institution_key,
@@ -316,15 +317,39 @@ def _employer_outcome(affiliation: str | None, result, page_text: str,
     return SET, page_affiliation
 
 
+def _choose_bio(researcher_id: int, stored: str | None, result, page_text: str,
+                last_name: str | None, keep_description: bool, quotes: bool) -> tuple[str | None, str]:
+    """(bio to store, kind): kind is "quote", "ai", "kept" or "none".
+
+    A quote found on the page always wins (see backend.pipeline.bio_quote).
+    Otherwise the AI summary fills a missing bio and, on a live refresh,
+    replaces the stored one, except a stored quote still on the page.
+    """
+    if quotes:
+        quote = bio_quote.clean_quote(result.quote, page_text, last_name)
+        if quote:
+            return quote, "quote"
+    if not result.description:
+        return stored, "kept" if stored else "none"
+    if stored and keep_description:
+        return stored, "kept"
+    if stored and bio_quote.is_quote(researcher_id, stored) and bio_quote.find_on_page(stored, page_text):
+        return stored, "kept"
+    return result.description, "ai"
+
+
 def save_page_profile(researcher_id: int, *, url: str, url_id: int | None, content_hash: str | None,
                       page_text: str, result, owner_named: bool = True,
                       keep_description: bool = False, dry_run: bool = False,
-                      report: list | None = None, employer: bool | None = None) -> str:
+                      report: list | None = None, employer: bool | None = None,
+                      quotes: bool | None = None) -> str:
     """Save what one bio call read from the researcher's own page.
 
-    ``result`` is a ``DescriptionResult``. The bio is written when there is
-    one (unless ``keep_description``: the bio backfill only fills missing
-    bios). The employer and job title follow the module rules, only when
+    ``result`` is a ``DescriptionResult``. The bio is a passage quoted from
+    the page when ``quotes`` (default: ``bio_quote.quotes_enabled()``) or
+    ``dry_run`` and the page has one; else the AI summary when there is one
+    (unless ``keep_description``: the bio backfill only fills missing bios,
+    or replaces an AI one with a quote). The employer and job title follow the module rules, only when
     ``employer`` (default: ``employer_writes_enabled()``) or ``dry_run``;
     otherwise the read changes the bio only and returns OFF. Returns the
     outcome recorded in ``researcher_affiliation_checks``, or FAILED without
@@ -335,14 +360,16 @@ def save_page_profile(researcher_id: int, *, url: str, url_id: int | None, conte
     if result.failed:
         return FAILED
     employer = employer_writes_enabled() if employer is None else employer
+    quotes = bio_quote.quotes_enabled() if quotes is None else quotes
     row = fetch_one(
-        "SELECT position, affiliation, description FROM researchers WHERE id = %s", (researcher_id,),
+        "SELECT position, affiliation, description, last_name FROM researchers WHERE id = %s",
+        (researcher_id,),
     )
     if not row:
         return FAILED
-    position, affiliation, description = row["position"], row["affiliation"], row["description"]
-    if result.description and not (keep_description and description):
-        description = result.description
+    position, affiliation = row["position"], row["affiliation"]
+    description, bio_kind = _choose_bio(researcher_id, row["description"], result, page_text,
+                                        row.get("last_name"), keep_description, quotes or dry_run)
 
     if employer or dry_run:
         outcome, page_affiliation = _employer_outcome(affiliation, result, page_text, owner_named)
@@ -355,11 +382,14 @@ def save_page_profile(researcher_id: int, *, url: str, url_id: int | None, conte
 
     if report is not None:
         report.append({"id": researcher_id, "url": url, "outcome": outcome, "before": row["affiliation"],
-                       "page": page_affiliation or _tidy(result.affiliation), "after": affiliation})
+                       "page": page_affiliation or _tidy(result.affiliation), "after": affiliation,
+                       "bio": bio_kind, "bio_text": description if bio_kind in ("quote", "ai") else None})
     if dry_run:
         return outcome
     if (position, affiliation, description) != (row["position"], row["affiliation"], row["description"]):
         append_researcher_snapshot(researcher_id, position, affiliation, description, source_url=url)
+    if bio_kind == "quote":
+        bio_quote.record_quote(researcher_id, description, url)
     if outcome == OFF:
         return outcome
     if (position, affiliation) != (row["position"], row["affiliation"]):

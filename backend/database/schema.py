@@ -83,7 +83,7 @@ REQUIRED_SCHEMA_QUERY = """SELECT (
          WHERE TABLE_SCHEMA = DATABASE()
            AND TABLE_NAME IN ('digest_deliveries', 'enrichment_daily_budget', 'institutions',
                               'researcher_affiliation_checks',
-                              'researcher_affiliation_changes')) = 5
+                              'researcher_affiliation_changes', 'researcher_bio_quotes')) = 6
 ) AS schema_ready"""
 
 
@@ -412,6 +412,20 @@ _TABLE_DEFINITIONS = {
             undone_at DATETIME DEFAULT NULL,
             INDEX idx_researcher (researcher_id, id),
             INDEX idx_changed_at (changed_at),
+            FOREIGN KEY (researcher_id) REFERENCES researchers(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """,
+    # Every bio quoted word for word from a researcher's homepage
+    # (backend/pipeline/bio_quote.py): researchers.description is a quote when
+    # SHA2(description, 256) is listed here for that researcher, else AI-written.
+    "researcher_bio_quotes": """
+        CREATE TABLE IF NOT EXISTS researcher_bio_quotes (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            researcher_id INT NOT NULL,
+            text_hash CHAR(64) NOT NULL,
+            source_url VARCHAR(2048) DEFAULT NULL,
+            quoted_at DATETIME NOT NULL,
+            UNIQUE KEY uq_researcher_text (researcher_id, text_hash),
             FOREIGN KEY (researcher_id) REFERENCES researchers(id) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,

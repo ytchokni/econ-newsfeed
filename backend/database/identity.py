@@ -470,6 +470,12 @@ def merge_researcher_into(cursor, canonical_id: int, duplicate_id: int) -> bool:
     for table in ("user_follows", "researcher_jel_codes", "researcher_fields"):
         cursor.execute(f"UPDATE IGNORE {table} SET researcher_id = %s WHERE researcher_id = %s",
                        (canonical_id, duplicate_id))
+    try:  # quoted-bio hashes follow the bio (researchers.description is merged below)
+        cursor.execute("UPDATE IGNORE researcher_bio_quotes SET researcher_id = %s WHERE researcher_id = %s",
+                       (canonical_id, duplicate_id))
+    except Exception as exc:
+        if getattr(exc, 'errno', None) != 1146:
+            raise
     for table in ("researcher_snapshots", "url_discoveries", "site_mining_candidates"):
         try:
             cursor.execute(f"UPDATE {table} SET researcher_id = %s WHERE researcher_id = %s",

@@ -120,12 +120,21 @@ describe("researcher metadata", () => {
     expect(d.length).toBeLessThanOrEqual(160);
   });
 
-  it("starts from the bio and keeps room for a paper title", () => {
+  it("starts from a quoted bio and keeps room for a paper title", () => {
     const bio = "Max Steinhardt is a labour economist working on migration. ".repeat(5);
-    const d = researcherDescription(researcher({ description: bio }));
+    const d = researcherDescription(researcher({ description: bio, description_source: "homepage_quote" }));
     expect(d.startsWith("Max Steinhardt is a labour economist")).toBe(true);
     expect(d).toContain("Latest papers: “Immigration and Wages”");
     expect(d.length).toBeLessThanOrEqual(160);
+  });
+
+  it("leaves AI-written bios out of search snippets, which cannot label them", () => {
+    const bio = "Max Steinhardt is a labour economist working on migration.";
+    expect(researcherDescription(researcher({ description: bio, description_source: "ai_summary" })))
+      .toBe(researcherDescription(researcher()));
+    expect(researcherDescription(researcher({ description: bio }))).toBe(researcherDescription(researcher()));
+    const ld = researcherJsonLd(researcher({ description: bio, description_source: "ai_summary" }), ORIGIN);
+    expect(ld.mainEntity).not.toHaveProperty("description");
   });
 
   it("sets canonical, Open Graph profile and keeps indexable profiles indexable", () => {
@@ -153,7 +162,8 @@ describe("researcher metadata", () => {
 
 describe("researcher JSON-LD", () => {
   it("is a ProfilePage whose main entity is the Person", () => {
-    const ld = researcherJsonLd(researcher({ description: "Labour economist." }), ORIGIN);
+    const ld = researcherJsonLd(
+      researcher({ description: "Labour economist.", description_source: "homepage_quote" }), ORIGIN);
     expect(ld["@context"]).toBe("https://schema.org");
     expect(ld["@type"]).toBe("ProfilePage");
     expect(ld.url).toBe(`${ORIGIN}/researchers/1`);

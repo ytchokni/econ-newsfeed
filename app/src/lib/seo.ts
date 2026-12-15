@@ -101,10 +101,15 @@ function withLatestTitles(base: string, titles: string[], max: number): string {
   return added > 0 ? `${out}.` : out;
 }
 
+/** The bio only when it is quoted from the homepage: search snippets carry no AI label. */
+function quotedBio(r: ResearcherDetail): string {
+  return r.description_source === "homepage_quote" ? (r.description || "").trim() : "";
+}
+
 export function researcherDescription(r: ResearcherDetail): string {
   const role = researcherRole(r);
   const intro = `${researcherName(r)}${role ? `, ${role}` : ""}`;
-  const bio = (r.description || "").trim();
+  const bio = quotedBio(r);
   const titles = r.publications.slice(0, 3).map((p) => p.title.trim()).filter(Boolean);
   if (titles.length > 0) {
     // A long bio is shortened to leave room for at least one latest-paper title.
@@ -173,7 +178,8 @@ export function researcherJsonLd(r: ResearcherDetail, origin = getCanonicalOrigi
   };
   if (r.position) person.jobTitle = r.position;
   if (r.affiliation) person.affiliation = { "@type": "Organization", name: r.affiliation };
-  if (r.description) person.description = truncate(r.description, 500);
+  const bio = quotedBio(r);
+  if (bio) person.description = truncate(bio, 500);
   if (sameAs.length) person.sameAs = sameAs;
   if (r.fields?.length) person.knowsAbout = r.fields.map((f) => f.name);
   return {

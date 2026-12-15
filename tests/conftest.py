@@ -45,6 +45,14 @@ def _no_page_owner_lookup(request):
 
 
 @pytest.fixture(autouse=True)
+def _no_bio_quotes():
+    """API tests mock the researcher queries but not the quoted-bio lookup:
+    no bio is a quote unless a test patches backend.api.get_bio_quote_sources."""
+    with patch("backend.api.get_bio_quote_sources", return_value={}):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _clear_api_caches():
     """Reset TTL caches between tests to prevent cross-test pollution."""
     import backend.api

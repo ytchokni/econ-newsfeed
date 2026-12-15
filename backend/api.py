@@ -79,6 +79,7 @@ from backend.api_protection import (
 )
 from backend.database.snapshots import STATUS_ORDER
 from backend.database.researchers import (
+    get_bio_quote_sources,
     researcher_search_suggestion,
     search_researcher_options,
     warm_researcher_index,
@@ -91,6 +92,7 @@ from backend.database.sitemap import (
     get_sitemap_papers,
     get_sitemap_researchers,
 )
+from backend.pipeline.bio_quote import bio_source
 from backend.pipeline.publication import VALID_STATUSES
 
 FILTER_VALID_STATUSES = frozenset(STATUS_ORDER)
@@ -257,6 +259,10 @@ class ResearcherResponse(BaseModel):
     position: str | None
     affiliation: str | None
     description: str | None
+    # "homepage_quote" (word for word from description_source_url) or
+    # "ai_summary" (written by the LLM from their homepage); None without a bio.
+    description_source: str | None = None
+    description_source_url: str | None = None
     urls: list[ResearcherUrlResponse]
     website_url: str | None
     publication_count: int
@@ -1405,6 +1411,7 @@ def list_researchers(
         pub_counts = get_pub_counts_for_researchers(researcher_ids)
         fields_by_researcher = get_fields_for_researchers(researcher_ids)
         jel_map = get_jel_codes_for_researchers(researcher_ids)
+        bio_quotes = get_bio_quote_sources(researcher_ids)
         # Similar-spelling matches rank after every strict one, so they reach
         # the first page whenever they matter.
         suggestion = (
@@ -1419,6 +1426,7 @@ def list_researchers(
             "position": r['position'],
             "affiliation": r['affiliation'],
             "description": r['description'],
+            **bio_source(r['description'], bio_quotes.get(r['id'])),
             "urls": urls_by_researcher.get(r['id'], []),
             "website_url": _get_website_url(urls_by_researcher.get(r['id'], [])),
             "publication_count": pub_counts.get(r['id'], 0),
@@ -1462,6 +1470,7 @@ def _build_researcher_detail(researcher_id: int, include_history: bool) -> dict 
         coauthors_by_pub = get_coauthors_for_papers(pub_ids)
         links_by_pub = get_links_for_papers(pub_ids)
 
+        bio_quotes = get_bio_quote_sources([researcher_id]).get(researcher_id, {})
         history_snapshots = None
         if include_history:
             history_snapshots = get_researcher_snapshots(researcher_id)
@@ -1480,6 +1489,7 @@ def _build_researcher_detail(researcher_id: int, include_history: bool) -> dict 
         "position": row['position'],
         "affiliation": row['affiliation'],
         "description": row['description'],
+        **bio_source(row['description'], bio_quotes),
         "openalex_author_id": row.get('openalex_author_id'),
         "urls": urls,
         "website_url": _get_website_url(urls),
@@ -1495,6 +1505,7 @@ def _build_researcher_detail(researcher_id: int, include_history: bool) -> dict 
                 "position": s['position'],
                 "affiliation": s['affiliation'],
                 "description": s['description'],
+                **bio_source(s['description'], bio_quotes),
                 "scraped_at": _iso_z(s['scraped_at']),
                 "source_url": s['source_url'],
             }
