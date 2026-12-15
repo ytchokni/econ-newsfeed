@@ -7,6 +7,11 @@ const title = "Economists we track";
 const description =
   "Search the economists whose personal websites Econ Newsfeed monitors, with their latest working papers and publications.";
 
+// Rendered per request so the strict nonce-based CSP applies (see lib/csp.ts).
+// Only this directory page is dynamic; the /researchers/[id] detail pages stay
+// ISR-cached and keep the permissive policy.
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title,
   description,

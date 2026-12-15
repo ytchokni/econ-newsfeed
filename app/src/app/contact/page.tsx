@@ -4,6 +4,9 @@ import { ContactAddress, LegalPage, LegalSection, RemovalLink } from "@/componen
 import { genericRemovalMailto } from "@/lib/removal";
 import { getContactEmail, ownerAddressLines, SITE_OWNER } from "@/lib/site-info";
 
+// Rendered per request so the strict nonce-based CSP applies (see lib/csp.ts).
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: "Contact & Impressum — Econ Newsfeed",
   description: "Who runs Econ Newsfeed and how to reach them, including removal requests.",

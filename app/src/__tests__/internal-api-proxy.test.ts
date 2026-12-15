@@ -75,13 +75,20 @@ describe("proxy", () => {
     expect(console.warn).toHaveBeenCalledTimes(1);
   });
 
-  it("matches the same paths as the /api rewrite", async () => {
+  it("matches the /api rewrite plus a catch-all for page CSPs", async () => {
     const { readFileSync } = await import("fs");
     const { join } = await import("path");
     const { config } = await import("../proxy");
     const nextConfig = readFileSync(join(__dirname, "../../next.config.mjs"), "utf-8");
+    // The first matcher is the same path as the /api rewrite in next.config.mjs.
     expect(nextConfig).toContain(`source: "${config.matcher[0]}"`);
-    expect(config.matcher).toEqual(expect.arrayContaining(["/papers/:id", "/researchers/:id"]));
+    // The second is a catch-all so every HTML page gets a CSP. It excludes API
+    // and static assets but still covers the detail routes (proven by the
+    // detail-page rate-limit tests below).
+    const pageMatcher = config.matcher[1];
+    expect(pageMatcher).toMatch(/^\/\(\(\?!api\//);
+    expect(pageMatcher).not.toContain("papers");
+    expect(pageMatcher).not.toContain("researchers");
   });
 });
 

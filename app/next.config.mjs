@@ -1,6 +1,4 @@
 /** @type {import('next').NextConfig} */
-const isDev = process.env.NODE_ENV !== "production";
-
 // Canonical origin for search engines; keep the default in sync with
 // DEFAULT_SITE_URL in src/lib/seo.ts.
 const canonicalOrigin = (() => {
@@ -80,18 +78,8 @@ const nextConfig = {
             key: "Permissions-Policy",
             value: "camera=(), microphone=(), geolocation=()",
           },
-          {
-            key: "Content-Security-Policy",
-            value: [
-              "default-src 'self'",
-              `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
-              "style-src 'self' 'unsafe-inline'",
-              "img-src 'self' data: https:",
-              "font-src 'self'",
-              "connect-src 'self' https://accounts.google.com",
-              "frame-ancestors 'none'",
-            ].join("; "),
-          },
+          // The content-security policy is set per request in src/proxy.ts so
+          // that its script directive can carry a nonce instead of unsafe-inline.
         ],
       },
     ];

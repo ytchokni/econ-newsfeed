@@ -4,6 +4,9 @@ import { ContactAddress, LegalPage, LegalSection, RemovalLink } from "@/componen
 import { genericRemovalMailto } from "@/lib/removal";
 import { getContactEmail, ownerAddressLines, PRIVACY_LAST_UPDATED, SITE_OWNER } from "@/lib/site-info";
 
+// Rendered per request so the strict nonce-based CSP applies (see lib/csp.ts).
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: "Privacy — Econ Newsfeed",
   description: "Datenschutzerklärung: what Econ Newsfeed processes, why, and your rights.",
