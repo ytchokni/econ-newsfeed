@@ -110,12 +110,22 @@ def test_tracked_details_show_current_state_only(client, signed_in):
     assert resp.status_code == 200
     item = resp.json()["items"][0]
     assert item == {
-        "id": 7, "title": "A paper", "status": "revise_and_resubmit", "venue": "JPE",
-        "year": "2026", "doi": None,
+        "id": 7, "title": "A paper", "status": "revise_and_resubmit",
+        "venue": "Journal of Political Economy", "year": "2026", "doi": None,
         "authors": [{"id": 2, "first_name": "Ana", "last_name": "Lee"}],
     }
     # No discovery date, event dates or history in the payload.
     assert not any("discovered" in key or "_at" in key or "history" in key for key in item)
+
+
+def test_tracked_details_write_journal_abbreviations_out(client, signed_in):
+    signed_in.get_tracked_papers.return_value = [{
+        "id": 7, "title": "A paper", "status": "revise_and_resubmit", "venue": "ReStud",
+        "year": "2026", "doi": None, "draft_url": None, "draft_url_status": "unchecked",
+    }]
+    with patch("backend.api.get_authors_for_papers", return_value={}):
+        resp = client.get("/api/users/tracked-papers/details", headers=_auth_header())
+    assert resp.json()["items"][0]["venue"] == "The Review of Economic Studies"
 
 
 def test_writes_are_rate_limited(client, signed_in):
@@ -169,6 +179,11 @@ def test_tracked_label_says_what_the_paper_is_now():
     assert items[0]["label"] == "Now Revise & Resubmit at Journal of Political Economy"
     # Never the old status or a date.
     assert "→" not in items[0]["label"] and "Working" not in items[0]["label"]
+
+
+def test_tracked_label_names_the_journal_in_full():
+    label = digest._tracked_items([_tracked_event(venue="JPE")], [])[0]["label"]
+    assert label == "Now Revise & Resubmit at Journal of Political Economy"
 
 
 def test_tracked_label_for_title_and_links_keeps_current_state():

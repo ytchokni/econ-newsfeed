@@ -919,7 +919,8 @@ def get_tracked_papers(request: Request, user: dict = Depends(get_current_user))
             "id": row["id"],
             "title": row["title"],
             "status": row["status"],
-            "venue": row["venue"],
+            # Full journal name, never an abbreviation (as everywhere else).
+            "venue": display_venue(row["venue"]),
             "year": row["year"],
             "doi": row["doi"],
             "authors": [
