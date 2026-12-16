@@ -1,7 +1,9 @@
 """One-time cleanup: delete feed events for papers whose source URL has < 2 snapshots.
 
 These events were created during first extractions or re-discoveries of seed
-papers, before the snapshot baseline guard was implemented.
+papers, before the snapshot baseline guard was implemented. An event dated
+from the page's first-seen version (feed_events.first_seen_baseline,
+backend.pipeline.page_history) needs one snapshot, as the guard trigger does.
 
 Run: poetry run python scripts/cleanup_false_feed_events.py
 """
@@ -15,7 +17,7 @@ from backend.database import execute_query, fetch_all, fetch_one
 
 def main():
     bad_events = fetch_all("""
-        SELECT fe.id, fe.created_at, LEFT(p.title, 60) AS title,
+        SELECT fe.id, fe.created_at, fe.first_seen_baseline, LEFT(p.title, 60) AS title,
                LEFT(p.source_url, 50) AS source_url,
                COALESCE((
                    SELECT MAX(cnt) FROM (
@@ -28,7 +30,7 @@ def main():
         FROM feed_events fe
         JOIN papers p ON p.id = fe.paper_id
         WHERE fe.event_type = 'new_paper'
-        HAVING max_snapshots < 2
+        HAVING max_snapshots < IF(fe.first_seen_baseline, 1, 2)
         ORDER BY fe.created_at
     """)
 

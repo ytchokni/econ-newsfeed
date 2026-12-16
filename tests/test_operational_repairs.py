@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from backend.database.schema import _ensure_snapshot_guard
+from backend.database.schema import SNAPSHOT_GUARD_TRIGGER, _ensure_snapshot_guard
 from backend.database.users import get_feed_events_for_researchers
 from backend.digest import _render_digest_html
 
@@ -27,8 +27,10 @@ def test_existing_versioned_trigger_is_never_recreated():
     cursor.fetchone.return_value = (1,)
     _ensure_snapshot_guard(cursor)
     assert not any("CREATE TRIGGER" in c.args[0] for c in cursor.execute.call_args_list)
-    assert all("trg_feed_events_snapshot_guard_v2" not in c.args[0]
-               for c in cursor.execute.call_args_list if "DROP TRIGGER" in c.args[0])
+    drops = [c.args[0] for c in cursor.execute.call_args_list if "DROP TRIGGER" in c.args[0]]
+    assert all(not d.endswith(SNAPSHOT_GUARD_TRIGGER) for d in drops)
+    # The guards it replaces are removed, so they cannot block what it allows.
+    assert any(d.endswith("trg_feed_events_snapshot_guard_v2") for d in drops)
 
 
 def test_digest_escapes_external_text_and_url_attributes():

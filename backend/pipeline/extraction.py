@@ -36,6 +36,8 @@ from backend.database.papers import find_papers_by_titles
 from backend.pipeline.chunking import chunk_page
 from backend.pipeline.html_fetcher import CONTENT_MAX_CHARS, HTMLFetcher, page_cut_before_chunking
 from backend.enrichment.link_extractor import match_and_save_paper_links
+from backend.pipeline.page_history import (PageHistory, first_extraction_history, history_since_extraction,
+                                           prune_page_history)
 from backend.pipeline.paper_saver import PaperSaver, validate_title_change
 from backend.pipeline.section_filter import drop_media_items
 from backend.pipeline.publication import (Publication, extraction_chunk_size, note_earlier_failure,
@@ -94,6 +96,11 @@ def extract_one_url(url_row: dict, scrape_log_id: int | None = None) -> Extracti
         outcome = _extract_one_url(url_row, scrape_log_id)
         if outcome.status == "failed" and outcome.retry_after is None and page_timed_out():
             outcome.timed_out = True
+    if outcome.ok:
+        try:
+            prune_page_history(url_row['id'])
+        except Exception:
+            logger.warning("Could not prune page history of URL ID %s", url_row['id'], exc_info=True)
     return outcome
 
 
@@ -157,7 +164,10 @@ def _extract_one_url(url_row: dict, scrape_log_id: int | None = None) -> Extract
         ts = ts.replace(tzinfo=timezone.utc)
     fetch_date = ts
 
-    previous_text = None if is_seed else HTMLFetcher.get_previous_text(url_id)
+    # The version the last extraction read: a page that changed twice while
+    # queued is compared with it, not with the version fetched in between.
+    previous_text = None if is_seed else HTMLFetcher.get_previous_text(
+        url_id, payload.get('extracted_hash'))
     # The last extraction ran before chunking and saw only the first
     # CONTENT_MAX_CHARS characters: the rest of the page was never extracted.
     tail_never_extracted = (was_truncated and not is_seed
@@ -175,6 +185,11 @@ def _extract_one_url(url_row: dict, scrape_log_id: int | None = None) -> Extract
         HTMLFetcher.mark_extracted(url_id, content_hash)
         return ExtractionOutcome("empty")
 
+    # Versions since the last extraction: what this one finds is dated when
+    # it first appeared (backend.pipeline.page_history).
+    since = (history_since_extraction(url_id, payload.get('extracted_hash'), text,
+                                      payload.get('content_changed_at'), fetch_date)
+             if previous_text is not None else None)
     if previous_text is not None and tail_never_extracted:
         # A diff would send only the changed hunks and the old tail would
         # stay unextracted for good. Extract the whole page in chunks once,
@@ -184,13 +199,18 @@ def _extract_one_url(url_row: dict, scrape_log_id: int | None = None) -> Extract
         logger.info("Long page %s changed before its tail was extracted; extracting in full", url)
         outcome = _extract_full(url_id, url, text, False, content_hash,
                                 scrape_log_id, fetch_date, raw_html=raw_html,
-                                first_full_read=True, previous_text=previous_text)
+                                first_full_read=True, previous_text=previous_text, history=since)
     elif previous_text is not None:
         outcome = _extract_via_diff(url_id, url, text, previous_text, content_hash,
-                                    scrape_log_id, fetch_date, raw_html=raw_html)
+                                    scrape_log_id, fetch_date, raw_html=raw_html, history=since)
     else:
+        # A first extraction compares with the version first fetched, if the
+        # page changed while it waited (backend.pipeline.page_history).
+        history = (first_extraction_history(url_id, text, payload.get('content_changed_at'), fetch_date)
+                   if is_seed else None)
         outcome = _extract_full(url_id, url, text, is_seed, content_hash,
-                                scrape_log_id, fetch_date, raw_html=raw_html)
+                                scrape_log_id, fetch_date, raw_html=raw_html,
+                                history=history)
 
     if outcome.ok and is_home_page(page_type):
         _update_home_description(researcher_id, text, url, scrape_log_id, url_id=url_id,
@@ -203,7 +223,8 @@ def persist_extraction(url: str, url_id: int, pubs: list[dict],
                        is_seed: bool = False, event_date=None,
                        reconcile_titles: bool = True,
                        existing_status_events: bool = False,
-                       require_observed_old_status: bool | Callable[[str], bool] = False) -> None:
+                       require_observed_old_status: bool | Callable[[str], bool] = False,
+                       history: PageHistory | None = None) -> None:
     """Persist extraction results in one call.
 
     Absorbs the full post-extraction sequence: save papers, match/save links,
@@ -217,6 +238,12 @@ def persist_extraction(url: str, url_id: int, pubs: list[dict],
 
     require_observed_old_status: set by the first full read of a page earlier
     extractions saw cut at CONTENT_MAX_CHARS (see _append_snapshots).
+
+    history: the page's earlier versions (backend.pipeline.page_history). On
+    a seed extraction, titles the version first fetched did not list are
+    saved as non-seed papers and announced as new_paper, dated when they
+    appeared; the rest stay baseline. Otherwise it only dates new_paper
+    events (the versions since the last extraction).
     """
     try:
         raw_html = HTMLFetcher.get_raw_html(url_id)
@@ -224,11 +251,28 @@ def persist_extraction(url: str, url_id: int, pubs: list[dict],
         logging.warning("Could not read stored HTML of %s for the media filter: %s", url, e)
         raw_html = None
     pubs = drop_media_items(pubs, raw_html, url)
-    results = PaperSaver.save_publications(url, pubs, is_seed=is_seed)
+    late = history.late_titles([p.get('title') for p in pubs], url=url) if (is_seed and history) else None
+    if late:
+        seed_pubs = [p for p in pubs if p.get('title') not in late]
+        late_pubs = [p for p in pubs if p.get('title') in late]
+        results = PaperSaver.save_publications(url, seed_pubs, is_seed=True) if seed_pubs else []
+        late_results = PaperSaver.save_publications(url, late_pubs, is_seed=False)
+        results += late_results
+        logger.info("%d of %d titles on %s appeared after the page was first fetched",
+                    len(late_pubs), len(pubs), url)
+    else:
+        results = PaperSaver.save_publications(url, pubs, is_seed=is_seed)
     # Links first: an SSRN/arXiv/NBER link dates a paper the page gives no
     # year for, and the new_paper check reads it.
     match_and_save_paper_links(url_id, pubs)
-    FeedEventEmitter.emit_new_paper_events(results, url, is_seed=is_seed, event_date=event_date)
+    if late:
+        FeedEventEmitter.emit_new_paper_events(late_results, url, is_seed=False,
+                                               event_date=event_date, first_seen=late)
+    elif history is not None and not is_seed:
+        FeedEventEmitter.emit_new_paper_events(results, url, is_seed=False, event_date=event_date,
+                                               history=history)
+    else:
+        FeedEventEmitter.emit_new_paper_events(results, url, is_seed=is_seed, event_date=event_date)
 
     if reconcile_titles:
         renames = PaperSaver.reconcile_title_renames(url, pubs)
@@ -711,7 +755,8 @@ def _extract_full(url_id: int, url: str, text: str, is_seed: bool,
                   fetch_date=None, raw_html: str | None = None,
                   existing_status_events: bool = False,
                   first_full_read: bool = False,
-                  previous_text: str | None = None) -> ExtractionOutcome:
+                  previous_text: str | None = None,
+                  history: PageHistory | None = None) -> ExtractionOutcome:
     """Full-page extraction path, in chunks for pages over CONTENT_MAX_CHARS.
 
     first_full_read: the first read of the whole of a page earlier
@@ -735,7 +780,8 @@ def _extract_full(url_id: int, url: str, text: str, is_seed: bool,
             require_observed = _unchanged_entry_check(previous_text, text, result.pubs)
         persist_extraction(url, url_id, result.pubs, is_seed=is_seed, event_date=fetch_date,
                            existing_status_events=existing_status_events,
-                           require_observed_old_status=require_observed)
+                           require_observed_old_status=require_observed,
+                           **({'history': history} if history is not None else {}))
 
     HTMLFetcher.mark_extracted(url_id, content_hash)
     return ExtractionOutcome("extracted" if result.pubs else "empty", pubs_count=len(result.pubs))
@@ -743,7 +789,8 @@ def _extract_full(url_id: int, url: str, text: str, is_seed: bool,
 
 def _extract_via_diff(url_id: int, url: str, new_text: str, old_text: str,
                       content_hash: str, scrape_log_id: int | None,
-                      fetch_date=None, raw_html: str | None = None) -> ExtractionOutcome:
+                      fetch_date=None, raw_html: str | None = None,
+                      history: PageHistory | None = None) -> ExtractionOutcome:
     """Diff-based extraction: compare old and new page, extract only changes.
 
     A rewritten page too long to send as old + new text is extracted in full,
@@ -755,13 +802,13 @@ def _extract_via_diff(url_id: int, url: str, new_text: str, old_text: str,
     result = Publication.try_extract_changes(old_text, new_text, url, scrape_log_id=scrape_log_id)
     if result.needs_full_extraction:
         return _extract_full(url_id, url, new_text, False, content_hash, scrape_log_id,
-                             fetch_date, raw_html=raw_html)
+                             fetch_date, raw_html=raw_html, history=history)
     if result.pubs is None:
         return _failed(result.retry_after, result.provider_error)
 
     try:
         count = _process_diff_changes(result.pubs, url, url_id, fetch_date,
-                                      old_text=old_text, new_text=new_text)
+                                      old_text=old_text, new_text=new_text, history=history)
     except Exception as e:
         # A failed outcome (not an exception) lets the worker persist the
         # failure (html_content.extraction_*), so the page backs off across
@@ -775,7 +822,8 @@ def _extract_via_diff(url_id: int, url: str, new_text: str, old_text: str,
 
 def _process_diff_changes(changes: list[dict], url: str, url_id: int,
                           fetch_date=None, *, old_text: str | None = None,
-                          new_text: str | None = None) -> int:
+                          new_text: str | None = None,
+                          history: PageHistory | None = None) -> int:
     """Process structured change events from diff extraction.
 
     Handles new_paper, status_change, and title_change events. Returns
@@ -789,6 +837,7 @@ def _process_diff_changes(changes: list[dict], url: str, url_id: int,
         persist_extraction(
             url, url_id, new_pubs, is_seed=False, event_date=fetch_date,
             reconcile_titles=False,
+            **({'history': history} if history is not None else {}),
         )
 
     if status_changes:

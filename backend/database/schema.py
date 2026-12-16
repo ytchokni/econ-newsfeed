@@ -64,7 +64,12 @@ def _migrate_fk_cascade(cursor: object, table: str, column: str, ref_table: str,
     )
 
 
-SNAPSHOT_GUARD_TRIGGER = "trg_feed_events_snapshot_guard_v2"
+# v3: a new_paper event dated from a page's first-seen version
+# (feed_events.first_seen_baseline, backend.pipeline.page_history) needs one
+# archived version instead of two. Keep scripts/monitor.py's copy equal.
+SNAPSHOT_GUARD_TRIGGER = "trg_feed_events_snapshot_guard_v3"
+# Earlier guards, dropped once the current one is installed.
+_SUPERSEDED_SNAPSHOT_GUARDS = ("trg_feed_events_snapshot_guard", "trg_feed_events_snapshot_guard_v2")
 REQUIRED_SCHEMA_QUERY = """SELECT (
     (SELECT COUNT(*) FROM information_schema.TRIGGERS
      WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME = %s) = 1
@@ -77,7 +82,9 @@ REQUIRED_SCHEMA_QUERY = """SELECT (
             (TABLE_NAME = 'researchers' AND COLUMN_NAME = 'hidden') OR
             (TABLE_NAME = 'researchers' AND COLUMN_NAME = 'institution_id') OR
             (TABLE_NAME = 'user_notification_prefs' AND COLUMN_NAME = 'digest_choice_pending') OR
-            (TABLE_NAME = 'users' AND COLUMN_NAME = 'sessions_revoked_at'))) = 8
+            (TABLE_NAME = 'users' AND COLUMN_NAME = 'sessions_revoked_at') OR
+            (TABLE_NAME = 'feed_events' AND COLUMN_NAME = 'first_seen_baseline') OR
+            (TABLE_NAME = 'html_snapshots' AND COLUMN_NAME = 'text_compressed'))) = 10
     AND (SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'html_content'
            AND INDEX_NAME IN ('idx_extraction_state', 'idx_extracted_at')) = 2
@@ -134,6 +141,7 @@ def _ensure_snapshot_guard(cursor) -> None:
                                 DECLARE v_source_url VARCHAR(2048) CHARACTER SET utf8mb4
                                     COLLATE utf8mb4_unicode_ci;
                                 DECLARE v_snapshot_count INT DEFAULT 0;
+                                DECLARE v_required INT DEFAULT 2;
 
                                 IF NEW.event_type = 'new_paper' THEN
                                     SELECT COALESCE(NEW.event_source_url, source_url) INTO v_source_url
@@ -154,14 +162,18 @@ def _ensure_snapshot_guard(cursor) -> None:
                                         ) sub;
                                     END IF;
 
-                                    IF v_snapshot_count < 2 THEN
+                                    IF NEW.first_seen_baseline THEN
+                                        SET v_required = 1;
+                                    END IF;
+                                    IF v_snapshot_count < v_required THEN
                                         SIGNAL SQLSTATE '45000'
-                                        SET MESSAGE_TEXT = 'new_paper blocked: source URL has < 2 snapshots';
+                                        SET MESSAGE_TEXT = 'new_paper blocked: source URL lacks baseline snapshots';
                                     END IF;
                                 END IF;
                             END
         """)
-    cursor.execute("DROP TRIGGER IF EXISTS trg_feed_events_snapshot_guard")
+    for name in _SUPERSEDED_SNAPSHOT_GUARDS:
+        cursor.execute(f"DROP TRIGGER IF EXISTS {name}")
 
 
 def _ensure_content_metadata(cursor) -> None:
@@ -295,7 +307,9 @@ _TABLE_DEFINITIONS = {
             text_content_hash VARCHAR(64) NOT NULL,
             raw_html_hash VARCHAR(64) NOT NULL,
             raw_html_compressed MEDIUMBLOB NOT NULL,
+            text_compressed MEDIUMBLOB DEFAULT NULL,
             snapshot_at DATETIME NOT NULL,
+            first_seen_at DATETIME DEFAULT NULL,
             UNIQUE KEY uq_url_snapshot (url_id, text_content_hash),
             FOREIGN KEY (url_id) REFERENCES researcher_urls(id) ON DELETE CASCADE,
             INDEX idx_url_id_snapshot (url_id, snapshot_at DESC)
@@ -568,6 +582,7 @@ _TABLE_DEFINITIONS = {
             event_venue TEXT DEFAULT NULL,
             event_source_url VARCHAR(2048) DEFAULT NULL,
             event_metadata_captured BOOLEAN NOT NULL DEFAULT FALSE,
+            first_seen_baseline BOOLEAN NOT NULL DEFAULT FALSE,
             created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             recorded_at DATETIME(6) NULL DEFAULT CURRENT_TIMESTAMP(6),
             FOREIGN KEY (paper_id) REFERENCES papers(id) ON DELETE CASCADE,
@@ -815,6 +830,16 @@ def create_tables() -> None:
                         ("feed_events", "event_source_url", "VARCHAR(2048) DEFAULT NULL"),
                         ("feed_events", "event_metadata_captured", "BOOLEAN NOT NULL DEFAULT FALSE"),
                         ("feed_events", "recorded_at", "DATETIME(6) NULL DEFAULT NULL"),
+                        # new_paper dated from the page's first-seen version
+                        # (backend.pipeline.page_history); the snapshot guard
+                        # then needs one archived version, not two.
+                        ("feed_events", "first_seen_baseline", "BOOLEAN NOT NULL DEFAULT FALSE"),
+                        # Page history (backend.pipeline.page_history): newer
+                        # snapshots keep the page's normalized text, zlib-compressed,
+                        # instead of its raw HTML (raw_html_compressed is then b''),
+                        # and when that version was first fetched.
+                        ("html_snapshots", "text_compressed", "MEDIUMBLOB DEFAULT NULL"),
+                        ("html_snapshots", "first_seen_at", "DATETIME DEFAULT NULL"),
                         # Extraction poison-pill state; survives worker restarts.
                         ("html_content", "extraction_failures", "INT NOT NULL DEFAULT 0"),
                         ("html_content", "extraction_failed_hash", "VARCHAR(64) DEFAULT NULL"),

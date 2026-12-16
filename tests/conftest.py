@@ -45,6 +45,20 @@ def _no_page_owner_lookup(request):
 
 
 @pytest.fixture(autouse=True)
+def _no_page_history(request):
+    """extract_one_url reads a first extraction's earlier versions and prunes
+    html_snapshots after each extraction; tests that mock the fetcher have no
+    history. Tests of page history itself use @pytest.mark.real_page_history."""
+    if request.node.get_closest_marker("real_page_history"):
+        yield
+        return
+    with patch("backend.pipeline.extraction.first_extraction_history", return_value=None), \
+         patch("backend.pipeline.extraction.history_since_extraction", return_value=None), \
+         patch("backend.pipeline.extraction.prune_page_history", return_value=0):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _no_bio_quotes():
     """API tests mock the researcher queries but not the quoted-bio lookup:
     no bio is a quote unless a test patches backend.api.get_bio_quote_sources."""

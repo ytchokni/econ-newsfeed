@@ -12,6 +12,8 @@
 !scripts/cleanup_data_quality.py
 !scripts/cleanup_spurious_feed_events.py
 !scripts/backfill_lost_status_events.py
+!scripts/backfill_first_seen_events.py
+!scripts/prune_page_history.py
 !scripts/recompute_has_top5.py
 !scripts/harmonize_institutions.py
 !scripts/recheck_too_large_urls.py
