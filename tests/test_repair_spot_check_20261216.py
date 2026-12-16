@@ -45,6 +45,8 @@ def test_drop_side_leaves_unclear_pairs_for_review(a, b):
     (_r(1, "Diego Kaenzig Adrien", "Bilal"), _r(2, "Diego Raoul", "Känzig", True)),
     (_r(1, "Davide Ticchi,rea", "Vindigni"), _r(2, "Davide", "Ticchi", True)),
     (_r(1, "Daron Acemoglu", "Restrepo"), _r(2, "Daron", "Acemoglu", True)),   # "Acemoglu and Restrepo"
+    (_r(1, "Lars Peter Hansen", "Jensen"), _r(2, "Lars Peter", "Hansen", True)),  # Jensen is 1 edit from Hansen
+    (_r(1, "Mario Carrillo", "Carillo"), _r(2, "Mario", "Carrillo", True)),
     (_r(1, "Arthur Guillouzouic", "Le Corff"), _r(2, "Arthur", "Guillouzouic", True)),
 ])
 def test_records_that_hold_a_second_person_are_not_dropped(drop, keep):
@@ -63,7 +65,6 @@ def test_records_that_hold_a_second_person_are_not_dropped(drop, keep):
     (_r(33620, "Claudia C.", "Williamson"), _r(22175, "Claudia Williamson", "Kramer", True)),
     (_r(1, "Max Friedrich", "Steinhardt"), _r(2, "Max F.", "Steinhardt", True)),
     (_r(1, "Juliana Jaramillo", "Echeverri"), _r(2, "Juliana", "Jaramillo-Echeverri", True)),
-    (_r(1, "Mario Carrillo", "Carillo"), _r(2, "Mario", "Carrillo", True)),
     (_r(1, "Arzu Kibris", "Author"), _r(2, "Arzu", "Kibris", True)),
     (_r(1, "Ragnhild Schreiner", "Last_name_missing"), _r(2, "Ragnhild", "Schreiner", True)),
     (_r(1, "M. Lorusso", "M. Lorusso"), _r(2, "Marco", "Lorusso", True)),
@@ -119,6 +120,13 @@ def test_paper_author_twins_holds_two_people_and_fused_names(monkeypatch):
     (_r(1, "Peter", "Petersen"), _r(2, "Peter", "Pedersen", True)),
     (_r(1, "Scott", "Gelbach"), _r(2, "Scott", "Gehlbach", True)),
     (_r(1, "A.", "Chakraborti"), _r(2, "Anindya S", "Chakrabarti", True)),
+    (_r(1, "Lars Peter Hansen", "Jensen"), _r(2, "Lars Peter", "Hansen", True)),
+    (_r(1, "Michael", "Jans\ufffdn"), _r(2, "Michael", "Hansen", True)),       # garbled, but not Hansen
+    (_r(1, "Peter", "Pedersen Holm"), _r(2, "Peter", "Petersen Holm", True)),  # shared word, rest differs
+    (_r(1, "Ana", "Garcia Lopez"), _r(2, "Ana", "Garcia Perez", True)),
+    (_r(1, "Teresa", "H&uuml;tten"), _r(2, "Teresa", "Hötten", True)),          # ü is not ö
+    (_r(1, "Fanny", "Landau"), _r(2, "Fanny", "Landaud", True)),                # a letter added
+    (_r(1, "Peter C.B.", "Phillip"), _r(2, "Peter C. B.", "Phillips", True)),
 ])
 def test_surnames_a_letter_apart_go_to_review(drop, keep):
     assert repair._surname_typo(drop, keep)
@@ -130,12 +138,19 @@ def test_surnames_a_letter_apart_go_to_review(drop, keep):
     (_r(1, "P.", "Orlowski"), _r(2, "Piotr", "Orłowski", True)),
     (_r(1, "Veli", "Yılancı"), _r(2, "Veli", "Yilanci", True)),
     (_r(1, "C.", "Yalç¼¶n"), _r(2, "Cihan", "Yalçın", True)),            # garbled
-    (_r(1, "Teresa", "H&uuml;tten"), _r(2, "Teresa", "Hötten", True)),
+    (_r(1, "Teresa", "H&uuml;tten"), _r(2, "Teresa", "Hütten", True)),          # entity for the same letter
     (_r(1, "Santiago", "Caicedo Soler"), _r(2, "Santiago", "Caicedo", True)),
     (_r(1, "Gauriot", "Romain"), _r(2, "Romain", "Gauriot", True)),       # swapped
     (_r(1, "F. D'Acunto", "Last_name"), _r(2, "Francesco", "D'Acunto", True)),
     (_r(1, "Евгения", "Шенкман"), _r(2, "Evgeniya", "Shenkman", True)),
     (_r(1, "Juliana Jaramillo", "Echeverri"), _r(2, "Juliana", "Jaramillo-Echeverri", True)),
+    (_r(1, "Hansen", "Lars Peter"), _r(2, "Lars Peter", "Hansen", True)),       # true swap
+    (_r(1, "Ana", "Garcia"), _r(2, "Ana", "Garcia-Lopez", True)),
+    (_r(1, "O.", "Gür tler"), _r(2, "Oliver", "Gürtler", True)),
+    (_r(1, "Caterina", "Sotovieira"), _r(2, "Caterina", "Soto Vieira", True)),
+    (_r(1, "Ana", "Rodriguez Garcia"), _r(2, "Ana", "Garcia", True)),
+    (_r(1, "Michael", "Jans\ufffdn"), _r(2, "Michael", "Jansen", True)),       # garbled form of the same name
+    (_r(33620, "Claudia C.", "Williamson"), _r(22175, "Claudia Williamson", "Kramer", True)),
 ])
 def test_spelling_variants_are_not_surname_typos(drop, keep):
     assert not repair._surname_typo(drop, keep)
