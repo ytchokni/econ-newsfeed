@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import DigestSignupPrompt from "../DigestSignupPrompt";
+import DigestSignupPrompt, { DIGEST_PROMPT_DISMISSED_KEY } from "../DigestSignupPrompt";
 import { updateNotificationPrefs, useCapabilities, useNotificationPrefs } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 
@@ -41,6 +41,7 @@ function setup({
 
 beforeEach(() => {
   jest.clearAllMocks();
+  window.sessionStorage.clear();
   mockUpdate.mockResolvedValue(undefined);
 });
 
@@ -76,13 +77,56 @@ it("stores no when the box is left unchecked", async () => {
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
-it("keeps the question open and says so when saving fails", async () => {
+it("keeps the question open after a failed save, and Not now still closes it", async () => {
   const user = userEvent.setup();
   mockUpdate.mockRejectedValueOnce(new Error("503"));
   setup();
   await user.click(screen.getByRole("button", { name: "Continue" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Could not save your choice");
   expect(screen.getByRole("dialog")).toBeInTheDocument();
+  expect(mutate).not.toHaveBeenCalled();
+
+  // A failed save never traps the user: they can put the question off.
+  await user.click(screen.getByRole("button", { name: "Not now" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(window.sessionStorage.getItem(DIGEST_PROMPT_DISMISSED_KEY)).toBe("1");
+});
+
+it.each([
+  ["Not now", async (user: ReturnType<typeof userEvent.setup>) =>
+    user.click(screen.getByRole("button", { name: "Not now" }))],
+  ["the close button", async (user: ReturnType<typeof userEvent.setup>) =>
+    user.click(screen.getByRole("button", { name: "Close" }))],
+  ["Escape", async (user: ReturnType<typeof userEvent.setup>) => user.keyboard("{Escape}")],
+])("%s puts the question off for this session without answering it", async (_label, act) => {
+  const user = userEvent.setup();
+  setup();
+  await act(user);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(mockUpdate).not.toHaveBeenCalled(); // still pending on the server
+  expect(mutate).not.toHaveBeenCalled();
+  expect(window.sessionStorage.getItem(DIGEST_PROMPT_DISMISSED_KEY)).toBe("1");
+});
+
+it("stays closed for the rest of the browser session once put off", () => {
+  window.sessionStorage.setItem(DIGEST_PROMPT_DISMISSED_KEY, "1");
+  setup();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("moves focus into the dialog and keeps it there", async () => {
+  const user = userEvent.setup();
+  setup();
+  const checkbox = screen.getByRole("checkbox");
+  expect(checkbox).toHaveFocus();
+  const close = screen.getByRole("button", { name: "Close" });
+  const notNow = screen.getByRole("button", { name: "Not now" });
+  // Shift+Tab from the first control wraps to the last, Tab from the last to the first.
+  close.focus();
+  await user.tab({ shift: true });
+  expect(notNow).toHaveFocus();
+  await user.tab();
+  expect(close).toHaveFocus();
 });
 
 it("does not ask accounts that already chose", () => {
