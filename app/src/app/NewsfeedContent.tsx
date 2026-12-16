@@ -275,6 +275,12 @@ export default function NewsfeedContent() {
     // A Following or All link waits for the session instead of loading For You first.
     !(feedView !== "for_you" && authLoading),
   );
+  // A link may name the journal by abbreviation (?journal=JOLE); the chip shows
+  // the full name the API resolved for that exact filter.
+  const journalName =
+    filters.journal && data?.journal === filters.journal && data.journal_name
+      ? data.journal_name
+      : filters.journal;
   const { data: followingData } = useFollowing(following ? accessToken : null);
   const followsNobody = following && followingData?.researcher_ids.length === 0;
 
@@ -485,7 +491,7 @@ export default function NewsfeedContent() {
     if (filters.journal) {
       result.push({
         key: "journal",
-        label: `Journal: ${filters.journal}`,
+        label: `Journal: ${journalName}`,
         onRemove: () => handleFilterChange({ ...filters, journal: undefined }),
       });
     }
@@ -568,7 +574,7 @@ export default function NewsfeedContent() {
     }
 
     return result;
-  }, [filters, presetsApply, selectedInstitutions, selectedJelCodes, jelLabelMap, selectedResearchers, researcherLabelMap, datePreset, handleFilterChange]);
+  }, [filters, presetsApply, selectedInstitutions, selectedJelCodes, jelLabelMap, selectedResearchers, researcherLabelMap, datePreset, handleFilterChange, journalName]);
 
   return (
     <div className="max-w-[800px] mx-auto px-6">

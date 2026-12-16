@@ -15,6 +15,7 @@
 !scripts/backfill_first_seen_events.py
 !scripts/prune_page_history.py
 !scripts/recompute_has_top5.py
+!scripts/report_journal_abbreviations.py
 !scripts/harmonize_institutions.py
 !scripts/recheck_too_large_urls.py
 !scripts/requeue_own_site_holds.py

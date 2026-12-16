@@ -63,6 +63,9 @@ export interface PaginatedResponse<T> {
   per_page: number;
   pages: number;
   researcher_count?: number;
+  /** /api/publications: the journal filter as sent, and its full name for display. */
+  journal?: string | null;
+  journal_name?: string | null;
   /** "Did you mean …?" query from /api/researchers when only similar names matched. */
   suggestion?: string | null;
 }
