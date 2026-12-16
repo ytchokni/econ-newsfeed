@@ -31,6 +31,6 @@ it("loads a paper detail from the local backend without an API URL override", as
   const { default: Page } = await import("../app/papers/[id]/page");
   await Page({ params: Promise.resolve({ id: "42" }) });
   expect(global.fetch).toHaveBeenCalledWith(
-    "http://localhost:8000/api/publications/42?include_history=true", expect.any(Object),
+    "http://localhost:8000/api/publications/42", expect.any(Object),
   );
 });

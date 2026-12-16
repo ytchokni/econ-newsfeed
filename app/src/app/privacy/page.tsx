@@ -43,7 +43,7 @@ export default function PrivacyPage() {
         <ul className={list}>
           <li>name, position, affiliation and the short biography from their website;</li>
           <li>the addresses of their website pages, and cached copies of those pages, used to detect changes;</li>
-          <li>their publications and working papers as listed there (title, co-authors, status, venue, year, links), and the history of changes to them;</li>
+          <li>their publications and working papers as listed there (title, co-authors, status, venue, year, links), and the history of changes to them. We use that history only to detect what is new; the site and its feeds show each paper as it is now, never the date we found it or the date its status changed;</li>
           <li>bibliographic metadata about those papers from OpenAlex and Crossref (DOI, abstract, co-authors);</li>
           <li>research fields (JEL codes) assigned automatically from the biography and papers.</li>
         </ul>

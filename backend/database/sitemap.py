@@ -8,8 +8,9 @@ Only pages worth indexing are listed:
   (``isIndexableResearcher`` in ``app/src/lib/seo.ts``).
 * papers with at least one author.
 
-Last-modified is the newest of: when the paper was found, its latest feed
-event, and (for researchers) when their bio was last refreshed.
+Researchers' last-modified is the newest of: when one of their papers was
+found, its latest feed event, and when their bio was last refreshed. Papers get
+no last-modified: it would publish when the paper was found or changed status.
 
 Opted-out researchers: the opt-out flow deletes the researcher row (and papers
 nobody else lists) and keeps only hashed tombstones, so they drop out of these
@@ -69,15 +70,14 @@ def get_sitemap_researchers(offset: int, limit: int) -> list[dict]:
 
 
 def get_sitemap_papers(offset: int, limit: int) -> list[dict]:
-    """[{id, lastmod}] ordered by id; lastmod may be None."""
+    """[{id, lastmod}] ordered by id; lastmod is always None.
+
+    A paper's dates (when it was found, when its status changed) are not
+    published, and a per-paper lastmod would give them away.
+    """
     return fetch_all(
-        "SELECT p.id, NULLIF(GREATEST("
-        f"  COALESCE(p.discovered_at, {_EPOCH}),"
-        f"  COALESCE(MAX(fe.created_at), {_EPOCH})"
-        f"), {_EPOCH}) AS lastmod "
-        "FROM papers p "
-        "LEFT JOIN feed_events fe ON fe.paper_id = p.id "
+        "SELECT p.id, NULL AS lastmod FROM papers p "
         f"WHERE {_PAPER_WHERE} "
-        "GROUP BY p.id ORDER BY p.id LIMIT %s OFFSET %s",
+        "ORDER BY p.id LIMIT %s OFFSET %s",
         (limit, offset),
     )

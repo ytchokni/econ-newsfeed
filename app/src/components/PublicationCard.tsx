@@ -57,14 +57,12 @@ export default function PublicationCard({
     ? publication.event_venue
     : publication.venue)?.trim();
 
-  const oldLabel = publication.old_status
-    ? statusPillConfig[publication.old_status]?.label ?? publication.old_status
+  // A status change shows only where the paper is now ("Accepted at JPE"),
+  // never its earlier status: a paper's history is not published.
+  const currentStatus = publication.new_status ?? publication.status;
+  const newLabel = currentStatus
+    ? statusPillConfig[currentStatus]?.label ?? currentStatus
     : null;
-  const newLabel = publication.new_status
-    ? statusPillConfig[publication.new_status]?.label ?? publication.new_status
-    : null;
-
-  const fromChip = oldLabel ? chipForStatus(oldLabel) : null;
   const toChip = newLabel ? chipForStatus(newLabel) : null;
 
   const statusTag = !isStatusChange && publication.status
@@ -143,16 +141,9 @@ export default function PublicationCard({
         )}
       </p>
 
-      {/* Status change transition */}
-      {isStatusChange && fromChip && toChip && oldLabel && newLabel && (
+      {/* Status change: the status it is now */}
+      {isStatusChange && toChip && newLabel && (
         <p className="mt-[9px] m-0 text-[13px] leading-relaxed text-[var(--muted)] flex items-center gap-[9px] flex-wrap">
-          <span
-            className="text-[10px] font-bold tracking-[0.1em] uppercase rounded-sm px-2 py-[3px]"
-            style={{ color: fromChip.text, background: fromChip.bg, border: `1px solid ${fromChip.border}` }}
-          >
-            {oldLabel}
-          </span>
-          <span className="text-[var(--ink2)]">&rarr;</span>
           <span
             className="text-[10px] font-bold tracking-[0.1em] uppercase rounded-sm px-2 py-[3px]"
             style={{ color: toChip.text, background: toChip.bg, border: `1px solid ${toChip.border}` }}

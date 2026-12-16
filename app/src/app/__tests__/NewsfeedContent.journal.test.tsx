@@ -22,7 +22,6 @@ const page: PaginatedResponse<Publication> = {
       year: "2024",
       venue: "Journal of Labor Economics",
       source_url: null,
-      discovered_at: "2026-03-15T14:30:00Z",
       status: null,
       abstract: null,
       draft_url: null,

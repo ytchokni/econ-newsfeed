@@ -24,7 +24,6 @@ const page1: PaginatedResponse<Publication> = {
       year: "2024",
       venue: "JLE",
       source_url: null,
-      discovered_at: "2026-03-15T14:30:00Z",
       status: null,
       abstract: null,
       draft_url: null,
@@ -41,7 +40,6 @@ const page1: PaginatedResponse<Publication> = {
       year: "2025",
       venue: "WP",
       source_url: null,
-      discovered_at: "2026-03-14T10:00:00Z",
       status: null,
       abstract: null,
       draft_url: null,
@@ -67,7 +65,6 @@ const page2: PaginatedResponse<Publication> = {
       year: "2023",
       venue: "QJE",
       source_url: null,
-      discovered_at: "2026-03-13T08:00:00Z",
       status: null,
       abstract: null,
       draft_url: null,
@@ -128,26 +125,22 @@ afterEach(() => {
 });
 
 describe("NewsfeedContent", () => {
-  it.each([
-    ["This month", "2026-10-01"],
-    ["This quarter", "2026-10-01"],
-    ["Last 7 days", "2026-10-05"],
-  ])("uses the local calendar date for %s", async (label, expectedSince) => {
-    // Local midnight is the previous UTC day in Europe/Berlin.
-    jest.useFakeTimers().setSystemTime(new Date(2026, 9, 12, 0, 30));
+  it("offers no date filter and shows no day headings", async () => {
     mockFetch(page1);
     renderWithSWR(<NewsfeedContent />);
     await screen.findByText("Immigration and Wages");
-    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    expect(screen.queryByText("Today")).not.toBeInTheDocument();
+    const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Filters (1)" }));
-    await user.click(screen.getByRole("button", { name: label }));
-
-    await waitFor(() => {
-      expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining(`since=${expectedSince}`));
-    });
+    expect(screen.getByRole("dialog", { name: "Filters" })).toBeInTheDocument();
+    for (const label of ["All time", "Last 7 days", "This month", "This quarter"]) {
+      expect(screen.queryByRole("button", { name: label })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByLabelText("From date")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("To date")).not.toBeInTheDocument();
   });
 
-  it("renders publications grouped by discovery date", async () => {
+  it("renders publications newest first", async () => {
     mockFetch(page1);
 
     renderWithSWR(<NewsfeedContent />);
@@ -470,18 +463,14 @@ describe("NewsfeedContent", () => {
 });
 
 describe("feed control regressions", () => {
-  it("clears both dates together when All time is selected", async () => {
+  it("ignores the date parameters of old links", async () => {
     setUrl("?tab=all&since=2026-10-01&until=2026-10-10");
     mockFetch(page1);
-    const user = userEvent.setup();
     renderWithSWR(<NewsfeedContent />);
     await screen.findByText("Immigration and Wages");
-    await user.click(screen.getByRole("button", { name: "Filters (2)" }));
-    await user.click(screen.getByRole("button", { name: "All time" }));
-    expect(screen.getByLabelText("From date")).toHaveValue("");
-    expect(screen.getByLabelText("To date")).toHaveValue("");
-    await waitFor(() => expect(global.fetch).toHaveBeenLastCalledWith("/api/publications?page=1&per_page=20"));
-    expect(mockReplace).toHaveBeenLastCalledWith("/?tab=all");
+    expect(global.fetch).toHaveBeenCalledWith("/api/publications?page=1&per_page=20");
+    expect(global.fetch).not.toHaveBeenCalledWith(expect.stringContaining("since="));
+    expect(screen.queryByText(/^Since /)).not.toBeInTheDocument();
   });
 
   it.each(["1.5", "-3", "Infinity", "NaN", "9007199254740992"])("uses page 1 for invalid page %s", async (page) => {

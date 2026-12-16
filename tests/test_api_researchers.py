@@ -300,7 +300,7 @@ class TestBioLabels:
 
     QUOTE = "A leading researcher in trade economics."
 
-    def _detail(self, client, quotes, history=None):
+    def _detail(self, client, quotes):
         from backend.pipeline.bio_quote import text_hash
         sources = {1: {text_hash(self.QUOTE): "https://steinhardt.example.com/about"}} if quotes else {}
         with (
@@ -313,10 +313,9 @@ class TestBioLabels:
             patch("backend.api.get_authors_for_papers", return_value={}),
             patch("backend.api.get_coauthors_for_papers", return_value={}),
             patch("backend.api.get_links_for_papers", return_value={}),
-            patch("backend.api.get_researcher_snapshots", return_value=history or []),
             patch("backend.api.get_bio_quote_sources", return_value=sources),
         ):
-            return client.get("/api/researchers/1" + ("?include_history=true" if history else "")).json()
+            return client.get("/api/researchers/1").json()
 
     def test_quoted_bio_names_its_page(self, client):
         body = self._detail(client, quotes=True)
@@ -327,15 +326,13 @@ class TestBioLabels:
         body = self._detail(client, quotes=False)
         assert body["description_source"] == "ai_summary" and body["description_source_url"] is None
 
-    def test_history_entries_are_labelled(self, client):
-        history = [
-            {"position": None, "affiliation": None, "description": self.QUOTE,
-             "scraped_at": datetime(2026, 12, 1), "source_url": "https://x"},
-            {"position": None, "affiliation": None, "description": "Older AI bio.",
-             "scraped_at": datetime(2026, 11, 1), "source_url": "https://x"},
-        ]
-        body = self._detail(client, quotes=True, history=history)
-        assert [h["description_source"] for h in body["history"]] == ["homepage_quote", "ai_summary"]
+    def test_bio_history_is_not_published(self, client):
+        """Past affiliations, positions and bios stay private: ?include_history
+        is ignored and the detail answer has no history."""
+        import backend.api as api_mod
+        assert not hasattr(api_mod, "get_researcher_snapshots")
+        body = self._detail(client, quotes=True)
+        assert "history" not in body
 
     def test_list_items_are_labelled(self, client):
         from backend.pipeline.bio_quote import text_hash

@@ -26,8 +26,6 @@ const feed: PaginatedResponse<Publication> = {
       year: "2024",
       venue: "JLE",
       source_url: null,
-      discovered_at: now,
-      event_date: now,
       status: "published",
       abstract: null,
       draft_url: null,
@@ -44,20 +42,21 @@ const feed: PaginatedResponse<Publication> = {
   pages: 62,
 };
 
-it("server-renders the pre-filled default feed with fixed date labels", () => {
+it("server-renders the pre-filled default feed with no dates", () => {
   global.fetch = jest.fn(() => new Promise(() => {})) as unknown as typeof fetch;
+  const withDate = { ...feed, items: feed.items.map((i) => ({ ...i, event_date: now })) };
   const html = renderToString(
-    <SWRConfig value={{ provider: () => new Map(), fallback: { [defaultFeedUrl()]: feed } }}>
+    <SWRConfig value={{ provider: () => new Map(), fallback: { [defaultFeedUrl()]: withDate } }}>
       <NewsfeedContent />
     </SWRConfig>,
   );
   expect(html).toContain("Immigration and Wages");
-  // Absolute UTC day, not the clock-dependent "Today".
+  // No day headings: when a paper appeared or changed status is not shown.
   expect(html).not.toContain("Today");
   const utcDay = new Date(now).toLocaleDateString("en-GB", {
     weekday: "long", day: "numeric", month: "long", timeZone: "UTC",
   });
-  expect(html).toContain(utcDay);
+  expect(html).not.toContain(utcDay);
   // Locale-independent number formatting.
   expect(html).toContain("1,234");
 });

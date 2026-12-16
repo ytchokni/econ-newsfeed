@@ -162,10 +162,9 @@ def _event_label(paper_events: list[dict]) -> str:
         if status in (None, "working_paper", "work_in_progress"):
             return f"New {_status_text(status or 'working_paper').lower()}"
         return _with_venue(f"New paper · {_status_text(status)}", status, venue)
-    old_status = latest.get("old_status")
-    change = f"{_status_text(old_status)} → {_status_text(status)}" if old_status \
-        else f"Now {_status_text(status)}"
-    return _with_venue(change, status, venue)
+    # Only what the paper is now: the earlier status is part of its history,
+    # which the site does not publish.
+    return _with_venue(f"Now {_status_text(status)}", status, venue)
 
 
 _LINK_LABELS = {"pdf": "PDF", "ssrn": "SSRN", "nber": "NBER", "arxiv": "arXiv", "doi": "DOI",

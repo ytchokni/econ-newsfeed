@@ -29,7 +29,6 @@ function pub(overrides: Partial<Publication> = {}): Publication {
     year: "2024",
     venue: null,
     source_url: null,
-    discovered_at: "2026-03-15T14:30:00Z",
     status: "working_paper",
     abstract: null,
     draft_url: null,
@@ -64,10 +63,6 @@ function researcher(overrides: Partial<ResearcherDetail> = {}): ResearcherDetail
 function paper(overrides: Partial<PublicationDetail> = {}): PublicationDetail {
   return {
     ...pub(),
-    feed_events: [],
-    history: [],
-    is_seed: false,
-    title_hash: null,
     openalex_id: null,
     ...overrides,
   };

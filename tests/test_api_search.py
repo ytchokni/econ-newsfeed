@@ -71,7 +71,7 @@ class TestPublicationSearch:
                 params={
                     "search": "minimum wage", "event_type": "status_change",
                     "status": "accepted,published", "preset": "top5_and_field",
-                    "researcher_id": "3,4", "jel_code": "J", "since": "2026-11-01",
+                    "researcher_id": "3,4", "jel_code": "J",
                 },
             )
         assert response.status_code == 200
@@ -82,7 +82,6 @@ class TestPublicationSearch:
         assert kwargs["preset"] == "top5_and_field"
         assert kwargs["researcher_ids"] == [3, 4]
         assert kwargs["jel_code"] == "J"
-        assert kwargs["since"] is not None
 
     def test_search_escapes_special_chars(self, client):
         """Special LIKE chars (%, _) are escaped."""

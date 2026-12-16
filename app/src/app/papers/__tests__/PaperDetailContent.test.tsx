@@ -19,7 +19,6 @@ const basePublication: PublicationDetail = {
   year: "2024",
   venue: "Journal of Labor Economics",
   source_url: "https://example.com/pub",
-  discovered_at: "2026-03-15T14:30:00Z",
   status: "published",
   abstract: "This paper studies the effects of immigration on wages.",
   draft_url: "https://ssrn.com/abstract=1",
@@ -33,16 +32,6 @@ const basePublication: PublicationDetail = {
   links: [
     { url: "https://ssrn.com/abstract=1", link_type: "ssrn" },
   ],
-  feed_events: [
-    { id: 5, event_type: "status_change", old_status: "working_paper", new_status: "published", created_at: "2026-03-20T12:00:00Z" },
-    { id: 1, event_type: "new_paper", old_status: null, new_status: null, created_at: "2026-03-15T14:30:00Z" },
-  ],
-  history: [
-    { status: "published", venue: "JLE", abstract: null, draft_url: "https://ssrn.com/abstract=1", draft_url_status: "valid", year: "2024", scraped_at: "2026-03-20T12:00:00Z", source_url: "https://example.com/pub" },
-    { status: "working_paper", venue: null, abstract: null, draft_url: "https://ssrn.com/abstract=1", draft_url_status: "valid", year: "2024", scraped_at: "2026-03-15T14:30:00Z", source_url: "https://example.com/pub" },
-  ],
-  is_seed: false,
-  title_hash: "abc123def456",
   openalex_id: "W12345",
 };
 
@@ -121,29 +110,22 @@ describe("PaperDetailContent", () => {
     }
   );
 
-  it("renders history timeline with feed events", () => {
-    render(<PaperDetailContent id={1} />);
-    expect(screen.getByText(/Discovered/)).toBeInTheDocument();
-    expect(screen.getByText(/Status changed/)).toBeInTheDocument();
-  });
-
-  it("links a historical update to its own source", () => {
+  it("shows the current status and no history of the paper", () => {
+    // Even if an older API answer still carried history, the page shows none.
     mockPublication = {
       ...basePublication,
-      feed_events: [{ ...basePublication.feed_events[0], event_source_url: "https://example.com/older-source" }],
-    };
+      feed_events: [{ id: 5, event_type: "status_change", old_status: "working_paper", new_status: "published", created_at: "2026-03-20T12:00:00Z" }],
+      discovered_at: "2026-03-15T14:30:00Z",
+    } as PublicationDetail;
     render(<PaperDetailContent id={1} />);
-    expect(screen.getByRole("link", { name: "Source for this update" })).toHaveAttribute("href", "https://example.com/older-source");
-    expect(screen.getByRole("link", { name: "Source page" })).toHaveAttribute("href", "https://example.com/pub");
-  });
-
-  it("does not link an update to a non-web source", () => {
-    mockPublication = {
-      ...basePublication,
-      feed_events: [{ ...basePublication.feed_events[0], event_source_url: "javascript:alert(1)" }],
-    };
-    render(<PaperDetailContent id={1} />);
+    expect(screen.getByText("Published")).toBeInTheDocument();
+    expect(screen.queryByText(/History/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Discovered/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Status changed/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Working Paper/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/2026/)).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Source for this update" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Source page" })).toHaveAttribute("href", "https://example.com/pub");
   });
 
   it("renders back link", () => {
