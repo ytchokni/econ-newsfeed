@@ -16,6 +16,7 @@
 !scripts/harmonize_institutions.py
 !scripts/recheck_too_large_urls.py
 !scripts/repair_researcher_identity.py
+!scripts/repair_spot_check_20261216.py
 !scripts/cleanup_searlo_candidates.py
 !scripts/merge_fuzzy_duplicates.py
 !scripts/merge_renamed_papers.py
