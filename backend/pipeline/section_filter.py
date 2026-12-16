@@ -46,6 +46,7 @@ PUBLICATIONS_LABEL_RE = re.compile(
     r"(?:publications?|papers?|working\s+papers?|discussion\s+papers?|research(?:\s+papers?)?"
     r"|works?\s+in\s+progress|research\s+in\s+progress|articles?|journal\s+articles?|books?"
     r"|book\s+chapters?|chapters?|forthcoming|reports?|policy\s+papers?|pre-?prints?"
+    r"|job\s+market\s+papers?|selected\s+works?|(?:ongoing|current|research)\s+(?:research|projects?|work)"
     r"|publikationer|publikationen|ver(?:ö|oe)ffentlichungen|publicaciones|publica(?:ç|c)(?:õ|o)es"
     r"|pubblicazioni|publications\s+scientifiques|julkaisut|publicaties)",
     re.IGNORECASE,
