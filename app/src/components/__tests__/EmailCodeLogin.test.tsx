@@ -31,17 +31,17 @@ function tick(seconds: number) {
   }
 }
 
-function setup() {
+function setup(remember = false) {
   const onSignedIn = jest.fn();
   const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
-  render(<EmailCodeLogin onSignedIn={onSignedIn} />);
+  render(<EmailCodeLogin onSignedIn={onSignedIn} remember={remember} />);
   return { user, onSignedIn };
 }
 
 async function reachCodeStep(user: ReturnType<typeof userEvent.setup>) {
   requestCode.mockResolvedValueOnce({ expires_in: 600, resend_after: 60 });
   await user.type(screen.getByLabelText("Email address"), "  Alice@Example.com ");
-  await user.click(screen.getByRole("button", { name: "Sign up" }));
+  await user.click(screen.getByRole("button", { name: "Continue with email" }));
   await screen.findByLabelText("Sign-in code");
 }
 
@@ -60,9 +60,19 @@ it("sends a code, then signs in with it", async () => {
   expect(mockSignIn).toHaveBeenCalledWith("email-code", {
     email: "Alice@Example.com",
     code: "123456",
+    remember: "false",
     redirect: false,
   });
   expect(onSignedIn).toHaveBeenCalled();
+});
+
+it("sends the Remember me choice with the code", async () => {
+  const { user } = setup(true);
+  await reachCodeStep(user);
+  mockSignIn.mockResolvedValueOnce({ ok: true, error: null, status: 200, url: "/" });
+  await user.type(screen.getByLabelText("Sign-in code"), "123456");
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
+  expect(mockSignIn).toHaveBeenCalledWith("email-code", expect.objectContaining({ remember: "true" }));
 });
 
 it("shows a clear error for a wrong code and stays on the code step", async () => {
@@ -123,7 +133,7 @@ it("shows request errors and stays on the email step", async () => {
     new EmailLoginRequestError("Enter a valid email address.", "invalid_email", null),
   );
   await user.type(screen.getByLabelText("Email address"), "nope");
-  await user.click(screen.getByRole("button", { name: "Sign up" }));
+  await user.click(screen.getByRole("button", { name: "Continue with email" }));
 
   expect(await screen.findByRole("alert")).toHaveTextContent("Enter a valid email address.");
   expect(screen.queryByLabelText("Sign-in code")).not.toBeInTheDocument();

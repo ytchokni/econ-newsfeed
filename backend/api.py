@@ -65,7 +65,8 @@ from backend.database import (
     reject_discovery as db_reject_discovery,
     get_recent_discoveries as db_get_recent_discoveries,
 )
-from backend.auth import get_current_user, optional_user_sync
+from backend.auth import current_session_sync, get_current_user, optional_user_sync
+from backend.database import sessions as session_store
 import backend.email_login as email_login
 import mysql.connector
 from backend import api_protection
@@ -829,6 +830,34 @@ async def get_me(user: dict = Depends(get_current_user)):
         "picture_url": user.get("picture_url"),
         "created_at": user.get("created_at"),
     }
+
+
+def _utcnow_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+@app.post("/api/users/sessions/end", status_code=204)
+def end_session(request: Request):
+    """Sign-out: refuse this session's tokens from now on.
+
+    The frontend calls it server-side when NextAuth signs a session out, so
+    a copy of the API token (it is readable by the page) stops working at
+    once instead of when it expires.
+    """
+    user, payload = current_session_sync(request)
+    sid = payload.get("sid")
+    if isinstance(sid, str) and sid:
+        with connection_scope():
+            session_store.revoke_session(sid, user["id"], _utcnow_naive())
+
+
+@app.post("/api/users/sessions/revoke-all", status_code=204)
+def revoke_all_sessions(request: Request):
+    """"Sign out of all devices": refuse every session signed in until now."""
+    user, _payload = current_session_sync(request)
+    with connection_scope():
+        session_store.revoke_all_sessions(user["id"], _utcnow_naive())
+    logging.getLogger("backend.api").info("User %s signed out of all devices", user["id"])
 
 
 @app.get("/api/users/following")

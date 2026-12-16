@@ -24,8 +24,11 @@ const primaryButtonClass =
 const linkButtonClass =
   "text-[var(--link)] hover:underline disabled:text-[var(--text-muted)] disabled:no-underline";
 
-/** Email → one-time code → signed in. Rendered inside the login modal. */
-export function EmailCodeLogin({ onSignedIn }: { onSignedIn: () => void }) {
+/**
+ * Email → one-time code → signed in. Rendered inside the login modal, which
+ * owns the "Remember me" box; the choice goes with the code to NextAuth.
+ */
+export function EmailCodeLogin({ onSignedIn, remember }: { onSignedIn: () => void; remember: boolean }) {
   const [step, setStep] = useState<"email" | "code">("email");
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
@@ -93,6 +96,7 @@ export function EmailCodeLogin({ onSignedIn }: { onSignedIn: () => void }) {
       const result = await signIn(EMAIL_CODE_PROVIDER_ID, {
         email: email.trim(),
         code: trimmed,
+        remember: remember ? "true" : "false",
         redirect: false,
       });
       if (result && !result.error) {
@@ -139,10 +143,10 @@ export function EmailCodeLogin({ onSignedIn }: { onSignedIn: () => void }) {
         />
         {errorLine}
         <button type="submit" disabled={busy || !email.trim()} className={primaryButtonClass}>
-          {busy ? "Sending…" : "Sign up"}
+          {busy ? "Sending…" : "Continue with email"}
         </button>
         <p className="text-xs text-[var(--text-muted)]">
-          No password needed. New here? We&apos;ll create your account; already signed up? This signs you in.
+          No password needed: we email you a 6-digit code. New here? That creates your account.
         </p>
       </form>
     );
