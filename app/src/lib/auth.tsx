@@ -48,6 +48,15 @@ function LoginModal({ onClose }: { onClose: () => void }) {
   // Unticked by default: a shared computer should not stay signed in.
   const [remember, setRemember] = useState(false);
   const emailAvailable = capabilities?.email_login_available === true;
+
+  useEffect(() => {
+    function onKeyDown(e: globalThis.KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   return (
     <div
       className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm"
