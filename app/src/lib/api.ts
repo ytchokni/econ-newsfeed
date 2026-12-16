@@ -12,6 +12,8 @@ import type {
   ResearcherDetail,
   ResearcherFilters,
   UserFollowing,
+  TrackedPaperIds,
+  TrackedPapers,
 } from "./types";
 import { buildPublicationsUrl } from "./feed-params";
 
@@ -54,7 +56,9 @@ export function usePublications(
   enabled = true,
 ) {
   const url = buildPublicationsUrl(page, perPage, filters);
-  const key = !enabled ? null : filters?.preset === "following" && token ? [url, token] as const : url;
+  // The Following and Tracked feeds belong to the signed-in user.
+  const personal = filters?.preset === "following" || filters?.preset === "tracked";
+  const key = !enabled ? null : personal && token ? [url, token] as const : url;
   return useSWR<PaginatedResponse<Publication>>(
     key,
     (arg: string | readonly [string, string]) =>
@@ -457,6 +461,36 @@ export async function followResearcher(researcherId: number, token: string): Pro
 
 export async function unfollowResearcher(researcherId: number, token: string): Promise<void> {
   await fetchJsonAuth(`/api/users/follow/${researcherId}`, token, { method: "DELETE" });
+}
+
+export const trackedPapersSwrKey = (token: string | null) =>
+  token ? ["/api/users/tracked-papers", token] as const : null;
+
+export const trackedPaperDetailsSwrKey = (token: string | null) =>
+  token ? ["/api/users/tracked-papers/details", token] as const : null;
+
+/** Ids of the papers the signed-in user tracks (for Track buttons). */
+export function useTrackedPapers(token: string | null) {
+  return useSWR<TrackedPaperIds>(
+    trackedPapersSwrKey(token),
+    ([url, t]: [string, string]) => fetchJsonAuth(url, t),
+  );
+}
+
+/** The tracked papers with their current status (the /tracked page). */
+export function useTrackedPaperDetails(token: string | null) {
+  return useSWR<TrackedPapers>(
+    trackedPaperDetailsSwrKey(token),
+    ([url, t]: [string, string]) => fetchJsonAuth(url, t),
+  );
+}
+
+export async function trackPaper(paperId: number, token: string): Promise<void> {
+  await fetchJsonAuth(`/api/users/tracked-papers/${paperId}`, token, { method: "POST" });
+}
+
+export async function untrackPaper(paperId: number, token: string): Promise<void> {
+  await fetchJsonAuth(`/api/users/tracked-papers/${paperId}`, token, { method: "DELETE" });
 }
 
 export function useNotificationPrefs(token: string | null) {

@@ -342,6 +342,7 @@ def search_feed_events(
     limit: int = 20,
     followed_ids: list[int] | None = None,
     journal: str | None = None,
+    paper_ids: list[int] | None = None,
 ) -> tuple[list[dict], int]:
     """Search feed_events with dynamic filters.
 
@@ -361,6 +362,7 @@ def search_feed_events(
     - jel_code: comma-split, EXISTS on researcher_jel_codes
     - journal: the venue shown on the card, by normalized name (composes with
       every preset)
+    - paper_ids: only events of these papers (the "tracked" preset)
     """
     conditions: list[str] = []
     params: list = []
@@ -383,6 +385,11 @@ def search_feed_events(
             f"AND researcher_id IN ({placeholders}))"
         )
         params.extend(followed_ids)
+
+    if paper_ids:
+        placeholders = ",".join(["%s"] * len(paper_ids))
+        conditions.append(f"p.id IN ({placeholders})")
+        params.extend(paper_ids)
 
     if status_list:
         col = "fe.new_status" if event_type == "status_change" else "p.status"

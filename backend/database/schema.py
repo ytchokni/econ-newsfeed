@@ -97,7 +97,7 @@ REQUIRED_SCHEMA_QUERY = """SELECT (
            AND TABLE_NAME IN ('digest_deliveries', 'enrichment_daily_budget', 'institutions',
                               'researcher_affiliation_checks',
                               'researcher_affiliation_changes', 'researcher_bio_quotes',
-                              'revoked_sessions')) = 7
+                              'revoked_sessions', 'user_tracked_papers')) = 8
 ) AS schema_ready"""
 
 
@@ -656,6 +656,20 @@ _TABLE_DEFINITIONS = {
             PRIMARY KEY (user_id, researcher_id),
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
             FOREIGN KEY (researcher_id) REFERENCES researchers(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """,
+    # Papers a user tracks ("Track" on a paper card or page). Only the paper's
+    # current state is shown to the user; merge_paper_group moves rows to the
+    # surviving paper (backend/enrichment/paper_merge.py _CHILD_TABLES).
+    "user_tracked_papers": """
+        CREATE TABLE IF NOT EXISTS user_tracked_papers (
+            user_id INT NOT NULL,
+            paper_id INT NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, paper_id),
+            INDEX idx_paper_id (paper_id),
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY (paper_id) REFERENCES papers(id) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,
     "user_notification_prefs": """

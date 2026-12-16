@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { usePublication } from "@/lib/api";
 import { statusPillConfig, formatAuthor, formatDate, safeHttpUrl } from "@/lib/publication-utils";
 import ErrorMessage from "@/components/ErrorMessage";
+import TrackButton from "@/components/TrackButton";
 import type { FeedEvent, PaperSnapshot, PublicationDetail, PublicationStatus } from "@/lib/types";
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
@@ -150,13 +151,16 @@ export default function PaperDetailContent({ id, initialData }: { id: number; in
         &larr; Back
       </button>
 
-      {publication.status && (
-        <span
-          className={`inline-block text-[10px] font-bold uppercase tracking-wider rounded px-2.5 py-0.5 mb-3 ${statusPillConfig[publication.status].className}`}
-        >
-          {statusPillConfig[publication.status].label}
-        </span>
-      )}
+      <div className="flex items-start justify-between gap-4 mb-3">
+        {publication.status ? (
+          <span
+            className={`inline-block text-[10px] font-bold uppercase tracking-wider rounded px-2.5 py-0.5 ${statusPillConfig[publication.status].className}`}
+          >
+            {statusPillConfig[publication.status].label}
+          </span>
+        ) : <span />}
+        <TrackButton paperId={publication.id} status={publication.status} size="md" />
+      </div>
 
       <h1 className="font-serif text-2xl font-semibold text-[var(--text-primary)] leading-snug mb-2">
         {publication.title}
