@@ -12,6 +12,7 @@ import {
   useTrackedPaperDetails,
 } from "@/lib/api";
 import { formatAuthor, statusPillConfig } from "@/lib/publication-utils";
+import BibImport from "@/components/BibImport";
 import type { PublicationStatus, TrackedPaper } from "@/lib/types";
 
 // Statuses that belong to a journal, so "at <venue>" reads correctly.
@@ -97,29 +98,29 @@ function TrackedRow({ paper, onUntrack }: { paper: TrackedPaper; onUntrack: (id:
 }
 
 export default function TrackedPapersPage() {
-  const { isAuthenticated, isLoading, accessToken } = useAuth();
+  const { isAuthenticated, isLoading, userId } = useAuth();
   const { openLoginModal } = useLoginModal();
   const { mutate } = useSWRConfig();
-  const { data, error, mutate: mutateDetails } = useTrackedPaperDetails(accessToken);
-  const { data: prefs } = useNotificationPrefs(accessToken);
+  const { data, error, mutate: mutateDetails } = useTrackedPaperDetails(userId);
+  const { data: prefs } = useNotificationPrefs(userId);
   const { data: capabilities } = useCapabilities();
   const [untrackError, setUntrackError] = useState<string | null>(null);
 
   const handleUntrack = useCallback(
     async (paperId: number) => {
-      if (!accessToken || !data) return;
+      if (!userId || !data) return;
       setUntrackError(null);
       mutateDetails({ ...data, items: data.items.filter((p) => p.id !== paperId) }, false);
       try {
-        await untrackPaper(paperId, accessToken);
+        await untrackPaper(paperId);
       } catch {
         setUntrackError("Could not untrack that paper. Please try again.");
       } finally {
         mutateDetails();
-        mutate(trackedPapersSwrKey(accessToken));
+        mutate(trackedPapersSwrKey(userId));
       }
     },
-    [accessToken, data, mutate, mutateDetails],
+    [userId, data, mutate, mutateDetails],
   );
 
   if (isLoading) return null;
@@ -162,6 +163,15 @@ export default function TrackedPapersPage() {
         </p>
       )}
 
+      {userId && (
+        <BibImport
+          onTracked={() => {
+            mutateDetails();
+            mutate(trackedPapersSwrKey(userId));
+          }}
+        />
+      )}
+
       {untrackError && <p role="alert" className="mt-3 text-sm text-red-600">{untrackError}</p>}
 
       {error && !data && (
@@ -174,7 +184,7 @@ export default function TrackedPapersPage() {
           <p className="mt-2 text-[13px] text-[var(--muted)]">
             Press <span className="font-semibold">Track</span> on a working paper or a paper under
             revision, in the <Link href="/" className="text-[var(--accent)] hover:underline">feed</Link> or
-            on its page.
+            on its page, or import them from a .bib file above.
           </p>
         </div>
       )}

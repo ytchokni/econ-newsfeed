@@ -11,14 +11,14 @@ jest.mock("@/lib/auth", () => ({
   useLoginModal: () => ({ openLoginModal: mockOpenLoginModal }),
 }));
 
-const TOKEN = "test-token";
+const USER_ID = "user:1";
 
 function signedIn() {
-  (useAuth as jest.Mock).mockReturnValue({ isAuthenticated: true, isLoading: false, accessToken: TOKEN });
+  (useAuth as jest.Mock).mockReturnValue({ isAuthenticated: true, isLoading: false, userId: USER_ID });
 }
 
 function signedOut() {
-  (useAuth as jest.Mock).mockReturnValue({ isAuthenticated: false, isLoading: false, accessToken: null });
+  (useAuth as jest.Mock).mockReturnValue({ isAuthenticated: false, isLoading: false, userId: null });
 }
 
 function mockApi(tracked: number[], writeStatus = 204) {
@@ -38,7 +38,7 @@ function writes() {
     .map(([url, init]: [string, RequestInit]) => ({
       url,
       method: init.method,
-      auth: (init.headers as Record<string, string>).Authorization,
+      auth: (init.headers as Record<string, string> | undefined)?.Authorization,
     }));
 }
 
@@ -76,8 +76,8 @@ it("tracks and untracks a paper for a signed-in user", async () => {
   await user.click(screen.getByRole("button", { name: "Tracking" }));
   await screen.findByRole("button", { name: "Track" });
   expect(writes()).toEqual([
-    { url: "/api/users/tracked-papers/5", method: "POST", auth: `Bearer ${TOKEN}` },
-    { url: "/api/users/tracked-papers/5", method: "DELETE", auth: `Bearer ${TOKEN}` },
+    { url: "/api/me/tracked-papers/5", method: "POST", auth: undefined },
+    { url: "/api/me/tracked-papers/5", method: "DELETE", auth: undefined },
   ]);
 });
 
@@ -87,7 +87,7 @@ it("finishes a Track click after signing in", async () => {
   mockApi([]);
   renderButton();
   await waitFor(() => expect(writes()).toEqual([
-    { url: "/api/users/tracked-papers/5", method: "POST", auth: `Bearer ${TOKEN}` },
+    { url: "/api/me/tracked-papers/5", method: "POST", auth: undefined },
   ]));
   expect(sessionStorage.getItem(PENDING_TRACK_KEY)).toBeNull();
   expect(await screen.findByRole("button", { name: "Tracking" })).toBeInTheDocument();

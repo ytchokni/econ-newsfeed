@@ -11,8 +11,10 @@ jest.mock("@/lib/auth", () => ({
   useLoginModal: () => ({ openLoginModal: mockOpenLoginModal }),
 }));
 jest.mock("@/lib/api", () => ({
-  trackedPapersSwrKey: (token: string | null) => (token ? ["/api/users/tracked-papers", token] : null),
+  trackedPapersSwrKey: (userId: string | null) => (userId ? ["/api/me/tracked-papers", userId] : null),
   untrackPaper: jest.fn(),
+  previewBibImport: jest.fn(),
+  trackPapers: jest.fn(),
   useCapabilities: jest.fn(),
   useNotificationPrefs: jest.fn(),
   useTrackedPaperDetails: jest.fn(),
@@ -33,7 +35,7 @@ const mutateDetails = jest.fn();
 
 beforeEach(() => {
   jest.resetAllMocks();
-  (useAuth as jest.Mock).mockReturnValue({ isAuthenticated: true, isLoading: false, accessToken: "tok" });
+  (useAuth as jest.Mock).mockReturnValue({ isAuthenticated: true, isLoading: false, userId: "user:1" });
   (useCapabilities as jest.Mock).mockReturnValue({ data: { weekly_digest_available: true } });
   (useNotificationPrefs as jest.Mock).mockReturnValue({ data: { digest_enabled: true, last_digest_sent: null } });
   (useTrackedPaperDetails as jest.Mock).mockReturnValue({ data: { items: [rr, wp], max: 500 }, mutate: mutateDetails });
@@ -51,13 +53,14 @@ it("lists each tracked paper with its current status only", () => {
   // No timeline: no arrows between statuses, no dates.
   expect(document.body.textContent).not.toMatch(/→|Discovered|ago/);
   expect(screen.getByText("2 papers")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Track papers from a .bib file" })).toBeInTheDocument();
 });
 
 it("untracks a paper", async () => {
   (untrackPaper as jest.Mock).mockResolvedValue(undefined);
   render(<TrackedPapersPage />);
   await userEvent.setup().click(screen.getByRole("button", { name: "Untrack Firms and Workers" }));
-  expect(untrackPaper).toHaveBeenCalledWith(7, "tok");
+  expect(untrackPaper).toHaveBeenCalledWith(7);
   expect(mutateDetails).toHaveBeenCalledWith({ items: [wp], max: 500 }, false);
   await waitFor(() => expect(mutateDetails).toHaveBeenCalledWith());
 });
@@ -75,7 +78,7 @@ it("explains how to track when the list is empty", () => {
 });
 
 it("asks a signed-out visitor to sign in", async () => {
-  (useAuth as jest.Mock).mockReturnValue({ isAuthenticated: false, isLoading: false, accessToken: null });
+  (useAuth as jest.Mock).mockReturnValue({ isAuthenticated: false, isLoading: false, userId: null });
   (useTrackedPaperDetails as jest.Mock).mockReturnValue({ data: undefined, mutate: mutateDetails });
   render(<TrackedPapersPage />);
   await userEvent.setup().click(screen.getByRole("button", { name: "Sign in" }));

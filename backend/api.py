@@ -917,6 +917,102 @@ def get_tracked_papers(request: Request, user: dict = Depends(get_current_user))
     return {"items": items, "max": Database.TRACKED_PAPERS_MAX}
 
 
+# Track papers from a BibTeX file: preview the matches, then track the chosen
+# ones in one call. The file is read in memory and never stored or logged.
+BIB_IMPORT_MAX_CHARS = 1_000_000  # Caddy takes request bodies up to 1 MB
+BIB_IMPORT_LIMIT = "10/minute;60/hour"
+# Matching holds one request-pool connection for up to the time budget, so a
+# process runs at most this many previews at once (the others get 429 and
+# retry); DB_POOL_SIZE stays free for page requests.
+BIB_IMPORT_CONCURRENCY = 2
+BIB_IMPORT_TIME_BUDGET_SECONDS = 10.0
+_bib_import_slots = threading.BoundedSemaphore(BIB_IMPORT_CONCURRENCY)
+
+
+class BibImportRequest(BaseModel):
+    bibtex: str = Field(max_length=BIB_IMPORT_MAX_CHARS)
+
+
+class BulkTrackRequest(BaseModel):
+    paper_ids: list[int] = Field(max_length=Database.TRACKED_PAPERS_MAX)
+
+
+@app.post("/api/users/tracked-papers/import/preview")
+@limiter.limit(BIB_IMPORT_LIMIT)
+def preview_bib_import(request: Request, body: BibImportRequest,
+                       user: dict = Depends(get_current_user)):
+    """Which entries of a .bib file are papers on the site, as they are now.
+
+    Nothing is tracked yet: the client sends the chosen ids to
+    ``/api/users/tracked-papers/bulk``.
+    """
+    from backend.bibtex import parse_bibtex
+    from backend.database.bib_import import get_paper_summaries, match_bib_entries
+
+    if not _bib_import_slots.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="Other imports are running; try again in a moment",
+                            headers={"Retry-After": "10"})
+    try:
+        entries = parse_bibtex(body.bibtex)
+        deadline = time.monotonic() + BIB_IMPORT_TIME_BUDGET_SECONDS
+        with connection_scope():
+            matches = match_bib_entries(entries, deadline=deadline)
+            ids = list(dict.fromkeys(m.paper_id for m in matches if m.paper_id))
+            papers = get_paper_summaries(ids)
+            authors_by_pub = get_authors_for_papers(ids)
+            tracked = set(Database.get_tracked_paper_ids(user["id"]))
+    finally:
+        _bib_import_slots.release()
+    matched, unmatched, seen = [], [], set()
+    for entry, match in zip(entries, matches):
+        paper_id = match.paper_id
+        paper = papers.get(paper_id) if paper_id else None
+        if paper is None:
+            unmatched.append({"key": entry.key, "title": entry.title, "year": entry.year,
+                              "checked": match.how != "not_checked"})
+            continue
+        if paper_id in seen:
+            continue  # the file lists the paper twice
+        seen.add(paper_id)
+        matched.append({
+            "key": entry.key,
+            "match": match.how,
+            "review": match.review,
+            "tracked": paper_id in tracked,
+            "paper": {
+                "id": paper_id,
+                "title": paper["title"],
+                "status": paper["status"],
+                "venue": display_venue(paper["venue"]),
+                "year": paper["year"],
+                "authors": [
+                    {"id": a["id"], "first_name": a["first_name"], "last_name": a["last_name"]}
+                    for a in authors_by_pub.get(paper_id, [])
+                ],
+            },
+        })
+    logging.getLogger("backend.api").info(
+        "bib import preview user=%s entries=%d matched=%d not_checked=%d", user["id"], len(entries),
+        len(matched), sum(1 for u in unmatched if not u["checked"]))
+    return {
+        "entries": len(entries),
+        "matched": matched,
+        "unmatched": unmatched,
+        "tracked_count": len(tracked),
+        "max": Database.TRACKED_PAPERS_MAX,
+    }
+
+
+@app.post("/api/users/tracked-papers/bulk")
+@limiter.limit(BIB_IMPORT_LIMIT)
+def track_papers_bulk(request: Request, body: BulkTrackRequest,
+                      user: dict = Depends(get_current_user)):
+    """Track several papers at once, up to the account's limit."""
+    with connection_scope():
+        result = Database.track_papers(user["id"], body.paper_ids)
+    return {**result, "max": Database.TRACKED_PAPERS_MAX}
+
+
 @app.post("/api/users/tracked-papers/{paper_id}", status_code=204)
 @limiter.limit(TRACKED_PAPERS_WRITE_LIMIT)
 def track_paper(request: Request, paper_id: int, user: dict = Depends(get_current_user)):

@@ -73,18 +73,18 @@ export default function TrackButton({
   status?: PublicationStatus | null;
   size?: "sm" | "md";
 }) {
-  const { isAuthenticated, accessToken } = useAuth();
+  const { isAuthenticated, userId } = useAuth();
   const { openLoginModal } = useLoginModal();
   const { mutate } = useSWRConfig();
-  const { data } = useTrackedPapers(accessToken);
+  const { data } = useTrackedPapers(userId);
   const [error, setError] = useState<string | null>(null);
 
   const isTracking = data?.paper_ids?.includes(paperId) ?? false;
 
   const setTracking = useCallback(
     async (track: boolean) => {
-      if (!accessToken) return;
-      const key = trackedPapersSwrKey(accessToken);
+      if (!userId) return;
+      const key = trackedPapersSwrKey(userId);
       const currentIds = data?.paper_ids ?? [];
       const nextIds = track
         ? [paperId, ...currentIds.filter((id) => id !== paperId)]
@@ -92,8 +92,8 @@ export default function TrackButton({
       setError(null);
       mutate(key, { paper_ids: nextIds, max: data?.max ?? 0 }, false);
       try {
-        if (track) await trackPaper(paperId, accessToken);
-        else await untrackPaper(paperId, accessToken);
+        if (track) await trackPaper(paperId);
+        else await untrackPaper(paperId);
       } catch (e) {
         const message = e instanceof Error ? e.message : "";
         setError(
@@ -103,25 +103,25 @@ export default function TrackButton({
         );
       } finally {
         mutate(key);
-        mutate(trackedPaperDetailsSwrKey(accessToken));
+        mutate(trackedPaperDetailsSwrKey(userId));
       }
     },
-    [accessToken, data, mutate, paperId],
+    [userId, data, mutate, paperId],
   );
 
   // Finish a Track click that had to wait for sign-in.
   useEffect(() => {
-    if (!isAuthenticated || !accessToken || !data) return;
+    if (!isAuthenticated || !userId || !data) return;
     if (!takePendingTrack(paperId) || data.paper_ids.includes(paperId)) return;
-    const key = trackedPapersSwrKey(accessToken);
+    const key = trackedPapersSwrKey(userId);
     mutate(key, { ...data, paper_ids: [paperId, ...data.paper_ids] }, false);
-    trackPaper(paperId, accessToken)
+    trackPaper(paperId)
       .catch(() => undefined)
       .finally(() => {
         mutate(key);
-        mutate(trackedPaperDetailsSwrKey(accessToken));
+        mutate(trackedPaperDetailsSwrKey(userId));
       });
-  }, [isAuthenticated, accessToken, data, mutate, paperId]);
+  }, [isAuthenticated, userId, data, mutate, paperId]);
 
   const handleClick = useCallback(
     (e: React.MouseEvent) => {

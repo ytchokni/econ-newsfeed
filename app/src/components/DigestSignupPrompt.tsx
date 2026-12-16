@@ -28,12 +28,12 @@ function wasDismissedThisSession(): boolean {
  * not shown while digest delivery is unavailable.
  */
 export default function DigestSignupPrompt() {
-  const { isAuthenticated, accessToken } = useAuth();
+  const { isAuthenticated, userId } = useAuth();
   // Signed-in visitors only: anonymous page views make no extra request.
   const { data: capabilities, error: capabilityError } = useCapabilities(isAuthenticated);
   const digestAvailable = !capabilityError && capabilities?.weekly_digest_available === true;
   const { data: prefs, mutate } = useNotificationPrefs(
-    isAuthenticated && digestAvailable ? accessToken : null,
+    isAuthenticated && digestAvailable ? userId : null,
   );
   const [wantsDigest, setWantsDigest] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -46,7 +46,7 @@ export default function DigestSignupPrompt() {
   const checkboxRef = useRef<HTMLInputElement>(null);
 
   const open = Boolean(
-    digestAvailable && accessToken && prefs?.digest_choice_pending && !closed,
+    digestAvailable && userId && prefs?.digest_choice_pending && !closed,
   );
 
   const dismiss = useCallback(() => {
@@ -90,13 +90,13 @@ export default function DigestSignupPrompt() {
     };
   }, [open, dismiss]);
 
-  if (!open || !prefs || !accessToken) return null;
+  if (!open || !prefs || !userId) return null;
 
   const save = async () => {
     setSaving(true);
     setError(null);
     try {
-      await updateNotificationPrefs({ digest_enabled: wantsDigest }, accessToken);
+      await updateNotificationPrefs({ digest_enabled: wantsDigest });
       setClosed(true);
       // Same SWR key as the settings page, so its switch shows the answer.
       mutate({ ...prefs, digest_enabled: wantsDigest, digest_choice_pending: false }, false);

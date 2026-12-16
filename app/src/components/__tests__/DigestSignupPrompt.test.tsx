@@ -24,14 +24,14 @@ function setup({
 }: { pending?: boolean; available?: boolean; signedIn?: boolean } = {}) {
   mockAuth.mockReturnValue({
     isAuthenticated: signedIn,
-    accessToken: signedIn ? "tok" : null,
+    userId: signedIn ? "user:1" : null,
   });
   mockCapabilities.mockImplementation((enabled: boolean) => ({
     data: enabled ? { weekly_digest_available: available } : undefined,
     error: undefined,
   }));
-  mockPrefs.mockImplementation((token: string | null) => ({
-    data: token
+  mockPrefs.mockImplementation((userId: string | null) => ({
+    data: userId
       ? { digest_enabled: false, digest_choice_pending: pending, last_digest_sent: null }
       : undefined,
     mutate,
@@ -60,7 +60,7 @@ it("stores yes when the box is ticked", async () => {
   setup();
   await user.click(screen.getByRole("checkbox"));
   await user.click(screen.getByRole("button", { name: "Continue" }));
-  expect(mockUpdate).toHaveBeenCalledWith({ digest_enabled: true }, "tok");
+  expect(mockUpdate).toHaveBeenCalledWith({ digest_enabled: true });
   // The settings page reads the same SWR entry.
   expect(mutate).toHaveBeenCalledWith(
     expect.objectContaining({ digest_enabled: true, digest_choice_pending: false }),
@@ -73,7 +73,7 @@ it("stores no when the box is left unchecked", async () => {
   const user = userEvent.setup();
   setup();
   await user.click(screen.getByRole("button", { name: "Continue" }));
-  expect(mockUpdate).toHaveBeenCalledWith({ digest_enabled: false }, "tok");
+  expect(mockUpdate).toHaveBeenCalledWith({ digest_enabled: false });
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 

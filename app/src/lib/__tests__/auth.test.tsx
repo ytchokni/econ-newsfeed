@@ -101,6 +101,6 @@ it("signs the page out when the backend refuses its session", async () => {
   (signOut as jest.Mock).mockResolvedValue(undefined);
   render(<AuthProvider><Trigger /></AuthProvider>);
   global.fetch = jest.fn(async () => ({ ok: false, status: 401, statusText: "Unauthorized" })) as unknown as typeof fetch;
-  await expect(api.followResearcher(1, "stale-token")).rejects.toThrow("UNAUTHORIZED");
+  await expect(api.followResearcher(1)).rejects.toThrow("UNAUTHORIZED");
   expect(signOut).toHaveBeenCalledWith({ redirect: false });
 });
