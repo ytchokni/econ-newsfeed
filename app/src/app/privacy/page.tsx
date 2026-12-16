@@ -78,7 +78,9 @@ export default function PrivacyPage() {
           email address, for Google sign-in also your name, Google account ID and profile
           picture link (from Google), the researchers you follow, the papers you track, your
           digest setting and when you last chose it, and which feed items were already sent to
-          you. The papers you track are visible only to you.
+          you. The papers you track are visible only to you. If you import papers from a BibTeX
+          file, your browser sends only the entries&rsquo; titles, authors, years and links to
+          find them; we do not store the file.
         </p>
         <p>
           <strong>Weekly digest:</strong> for accounts created from 16 December 2026 the digest

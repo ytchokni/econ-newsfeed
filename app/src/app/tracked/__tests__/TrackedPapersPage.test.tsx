@@ -13,6 +13,8 @@ jest.mock("@/lib/auth", () => ({
 jest.mock("@/lib/api", () => ({
   trackedPapersSwrKey: (token: string | null) => (token ? ["/api/users/tracked-papers", token] : null),
   untrackPaper: jest.fn(),
+  previewBibImport: jest.fn(),
+  trackPapers: jest.fn(),
   useCapabilities: jest.fn(),
   useNotificationPrefs: jest.fn(),
   useTrackedPaperDetails: jest.fn(),
@@ -51,6 +53,7 @@ it("lists each tracked paper with its current status only", () => {
   // No timeline: no arrows between statuses, no dates.
   expect(document.body.textContent).not.toMatch(/→|Discovered|ago/);
   expect(screen.getByText("2 papers")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Track papers from a .bib file" })).toBeInTheDocument();
 });
 
 it("untracks a paper", async () => {

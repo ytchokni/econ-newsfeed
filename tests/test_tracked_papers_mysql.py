@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from backend.database.papers import compute_title_hash
 from backend.database.schema import _TABLE_DEFINITIONS
 from tests.test_email_login_mysql import HOST, _admin_connection, _server_params
 
@@ -39,7 +40,8 @@ def db(monkeypatch):
     for pid, title, title_hash in (
         (10, "Firms and Workers in Space", "h10"),
         (11, "Firms and workers in space", "h11"),
-        (12, "Another Paper on Trade", "h12"),
+        # Ids 10 and 11 normalize alike (the unique title_hash needs stand-ins); 12 has its real hash.
+        (12, "Another Paper on Trade", compute_title_hash("Another Paper on Trade")),
     ):
         cur.execute(
             "INSERT INTO papers (id, title, title_hash, status, venue, year, doi, discovered_at) "
@@ -166,3 +168,46 @@ def test_deleting_a_paper_or_user_removes_tracking(db):
     assert db.fetchone()[0] == 0
     db.execute("DELETE FROM papers WHERE id = 12")
     assert tp.get_tracked_paper_ids(2) == []
+
+
+def _with_fulltext(db):
+    db.execute("SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() "
+               "AND TABLE_NAME = 'papers' AND INDEX_NAME = 'ft_title_abstract'")
+    if not db.fetchone()[0]:
+        db.execute("ALTER TABLE papers ADD FULLTEXT INDEX ft_title_abstract (title, abstract)")
+
+
+def test_bib_entries_match_by_doi_title_and_similar_title_with_authors(db):
+    from backend.bibtex import BibEntry
+    from backend.database.bib_import import match_bib_entries
+
+    _with_fulltext(db)
+    entries = [
+        BibEntry("a", "article", "Firms and workers in space", ["Lee"], doi="10.1/x"),
+        BibEntry("b", "misc", "Another paper on trade!"),
+        # Close title, but nobody of ours wrote it: not the same paper.
+        BibEntry("c", "misc", "Another Paper on Trade Revisited", ["Nobody"]),
+        # Close title by the same author: a retitled version.
+        BibEntry("d", "misc", "Another Paper on Trade Revisited", ["Kim"]),
+        # No authors to check: only a same-paper title counts.
+        BibEntry("e", "misc", "Another Paper on Trade Revisited"),
+        BibEntry("f", "misc", "A Paper We Do Not Have"),
+    ]
+    assert match_bib_entries(entries) == [
+        (10, "doi"), (12, "title"), (None, None), (12, "similar_title"), (None, None), (None, None),
+    ]
+
+
+def test_track_papers_in_bulk(db, monkeypatch):
+    from backend.database import tracked_papers as tp
+
+    assert tp.track_papers(1, [12, 10, 999, 12]) == {
+        "tracked": [12, 10], "already_tracked": 0, "over_limit": 0, "not_found": 1}
+    assert tp.track_papers(1, [10, 11]) == {
+        "tracked": [11], "already_tracked": 1, "over_limit": 0, "not_found": 0}
+    assert set(tp.get_tracked_paper_ids(1)) == {10, 11, 12}
+    monkeypatch.setattr(tp, "TRACKED_PAPERS_MAX", 2)
+    tp.track_paper(2, 10)
+    assert tp.track_papers(2, [11, 12]) == {
+        "tracked": [11], "already_tracked": 0, "over_limit": 1, "not_found": 0}
+    assert tp.track_papers(2, []) == {"tracked": [], "already_tracked": 0, "over_limit": 0, "not_found": 0}

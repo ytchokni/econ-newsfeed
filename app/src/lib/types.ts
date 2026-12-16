@@ -195,6 +195,31 @@ export interface TrackedPaper {
   authors: { id: number; first_name: string; last_name: string }[];
 }
 
+/** A .bib entry found on the site (POST /api/users/tracked-papers/import/preview). */
+export interface BibImportMatch {
+  key: string;
+  /** How it was found: same DOI, same title, or a similar title with the same authors. */
+  match: "doi" | "title" | "similar_title";
+  tracked: boolean;
+  paper: Omit<TrackedPaper, "doi">;
+}
+
+export interface BibImportPreview {
+  entries: number;
+  matched: BibImportMatch[];
+  unmatched: { key: string; title: string; year: string | null }[];
+  tracked_count: number;
+  max: number;
+}
+
+export interface BulkTrackResult {
+  tracked: number[];
+  already_tracked: number;
+  over_limit: number;
+  not_found: number;
+  max: number;
+}
+
 export interface TrackedPapers {
   items: TrackedPaper[];
   max: number;

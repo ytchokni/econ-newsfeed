@@ -282,3 +282,66 @@ def test_track_paper_refuses_past_the_limit_but_keeps_existing():
          patch.object(tracked_papers, "execute_query") as execute:
         assert tracked_papers.track_paper(1, 5) is True
     assert "INSERT IGNORE" in execute.call_args.args[0]
+
+
+# --- .bib import -----------------------------------------------------------
+
+BIB = """
+@article{a, title = {Firms and Workers}, author = {Lee, Ana}, doi = {10.1/x}}
+@article{b, title = {Firms and workers}, author = {Lee, Ana}}
+@misc{c, title = {Not Here}, year = {2020}}
+"""
+
+
+@pytest.mark.parametrize("path", ["/api/users/tracked-papers/import/preview", "/api/users/tracked-papers/bulk"])
+def test_bib_import_needs_a_signed_in_user(client, path):
+    assert client.post(path, json={"bibtex": BIB, "paper_ids": [1]}).status_code == 401
+
+
+def test_bib_preview_lists_matches_once_with_full_journal_names(client, signed_in, caplog):
+    signed_in.get_tracked_paper_ids.return_value = [8]
+    summaries = {7: {"id": 7, "title": "Firms and Workers", "status": "revise_and_resubmit",
+                     "venue": "ReStud", "year": "2026"}}
+    with patch("backend.database.bib_import.match_bib_entries",
+               return_value=[(7, "doi"), (7, "title"), (None, None)]) as match, \
+         patch("backend.database.bib_import.get_paper_summaries", return_value=summaries), \
+         patch("backend.api.get_authors_for_papers",
+               return_value={7: [{"id": 2, "first_name": "Ana", "last_name": "Lee", "affiliation": None}]}), \
+         caplog.at_level("INFO"):
+        resp = client.post("/api/users/tracked-papers/import/preview", json={"bibtex": BIB},
+                           headers=_auth_header())
+    assert resp.status_code == 200
+    body = resp.json()
+    assert [e.title for e in match.call_args.args[0]] == ["Firms and Workers", "Firms and workers", "Not Here"]
+    assert body["entries"] == 3
+    assert body["tracked_count"] == 1 and body["max"] == 500
+    assert body["matched"] == [{
+        "key": "a", "match": "doi", "tracked": False,
+        "paper": {"id": 7, "title": "Firms and Workers", "status": "revise_and_resubmit",
+                  "venue": "The Review of Economic Studies", "year": "2026",
+                  "authors": [{"id": 2, "first_name": "Ana", "last_name": "Lee"}]},
+    }]
+    assert body["unmatched"] == [{"key": "c", "title": "Not Here", "year": "2020"}]
+    # Counts only: the file's titles never reach the log.
+    assert "Not Here" not in caplog.text and "Firms" not in caplog.text
+
+
+def test_bib_preview_refuses_a_body_over_the_proxy_limit(client, signed_in):
+    resp = client.post("/api/users/tracked-papers/import/preview",
+                       json={"bibtex": "x" * 1_000_001}, headers=_auth_header())
+    assert resp.status_code == 400
+
+
+def test_bulk_track_is_not_taken_for_a_paper_id(client, signed_in):
+    signed_in.track_papers.return_value = {"tracked": [7], "already_tracked": 1, "over_limit": 0, "not_found": 0}
+    resp = client.post("/api/users/tracked-papers/bulk", json={"paper_ids": [7, 8]}, headers=_auth_header())
+    assert resp.status_code == 200
+    assert resp.json() == {"tracked": [7], "already_tracked": 1, "over_limit": 0, "not_found": 0, "max": 500}
+    signed_in.track_papers.assert_called_once_with(1, [7, 8])
+
+
+def test_bulk_track_takes_at_most_the_limit_of_ids(client, signed_in):
+    resp = client.post("/api/users/tracked-papers/bulk", json={"paper_ids": list(range(501))},
+                       headers=_auth_header())
+    assert resp.status_code == 400
+    signed_in.track_papers.assert_not_called()

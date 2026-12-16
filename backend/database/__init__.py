@@ -118,6 +118,7 @@ from backend.database.tracked_papers import (
     TRACKED_PAPERS_MAX,
     paper_exists,
     track_paper,
+    track_papers,
     untrack_paper,
     get_tracked_paper_ids,
     get_tracked_papers,
@@ -241,6 +242,7 @@ class Database:
     TRACKED_PAPERS_MAX = TRACKED_PAPERS_MAX
     paper_exists = staticmethod(paper_exists)
     track_paper = staticmethod(track_paper)
+    track_papers = staticmethod(track_papers)
     untrack_paper = staticmethod(untrack_paper)
     get_tracked_paper_ids = staticmethod(get_tracked_paper_ids)
     get_tracked_papers = staticmethod(get_tracked_papers)
