@@ -42,6 +42,10 @@ def _byte(ch: str) -> int | None:
     return encoded[0] if len(encoded) == 1 else None
 
 
+def _has_ascii_letter(text: str) -> bool:
+    return any(c.isascii() and c.isalpha() for c in text)
+
+
 def fix_utf8_mojibake(text: str) -> str:
     """Re-decode UTF-8 sequences that were read one byte per character.
 
@@ -60,7 +64,10 @@ def fix_utf8_mojibake(text: str) -> str:
                     decoded = bytes([lead, *tail]).decode("utf-8")
                 except UnicodeDecodeError:
                     decoded = ""
-                if decoded and unicodedata.category(decoded).startswith("L"):
+                # A CJK or Hangul letter inside a Latin word is a coincidence,
+                # not the letter that was lost: "Yalç¼¶n" is not "Yal缶n".
+                if (decoded and unicodedata.category(decoded).startswith("L")
+                        and not (ord(decoded) >= 0x2E80 and _has_ascii_letter(text))):
                     out.append(decoded)
                     i += width
                     continue

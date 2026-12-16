@@ -250,9 +250,20 @@ def same_person(first_a: str, last_a: str, first_b: str, last_b: str, *, strong:
     if (strong and len(full_a) >= 2 and sorted(full_a) == sorted(full_b)
             and all(len(t) > 1 for t in full_a)):
         return True
-    if not _surname_match(sa, sb, strong=strong):
+    if _surname_match(sa, sb, strong=strong) and _given_match(ga, gb, strong=strong):
+        return True
+    if not strong:
         return False
-    return _given_match(ga, gb, strong=strong)
+    # A former surname kept among the given names: "Claudia Williamson" +
+    # "Kramer" is the "Claudia C. Williamson" of her older papers. The last
+    # given word must be the other record's surname, and the given names
+    # before it must match.
+    for (g1, s1), (g2, s2) in (((ga, sa), (gb, sb)), ((gb, sb), (ga, sa))):
+        if (len(g1) >= 2 and len(g1[-1]) >= 4 and g1[-1] not in _PARTICLES
+                and _surname_match(g1[-1:], s2, strong=False)
+                and _given_match(g1[:-1], g2, strong=True)):
+            return True
+    return False
 
 
 def match_score(first_a: str, last_a: str, first_b: str, last_b: str) -> int:
