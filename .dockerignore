@@ -13,6 +13,7 @@
 !scripts/cleanup_spurious_feed_events.py
 !scripts/backfill_lost_status_events.py
 !scripts/recompute_has_top5.py
+!scripts/report_journal_abbreviations.py
 !scripts/harmonize_institutions.py
 !scripts/recheck_too_large_urls.py
 !scripts/requeue_own_site_holds.py

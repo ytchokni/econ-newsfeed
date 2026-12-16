@@ -108,6 +108,10 @@ def feed(monkeypatch):
         (4, "new_paper", "Journal of Finance: Insights and Perspectives", None, 0, "Bank runs explained"),
         (5, "new_paper", "Forthcoming in the Journal of Finance", None, 0, "Housing and wages"),
         (6, "new_paper", None, None, 0, "No venue yet"),
+        # Abbreviations: the card shows "The Journal of Finance" for all three.
+        (7, "status_change", "JF", None, 0, "Deposit insurance"),
+        (8, "status_change", "Working paper", "Forthcoming, J. Finance", 1, "Credit lines"),
+        (9, "new_paper", "Journal of Finance (JF), 2025", None, 0, "Payment systems"),
     ]
     for paper_id, event_type, venue, event_venue, captured, title in fixtures:
         conn.execute(
@@ -135,15 +139,28 @@ def feed(monkeypatch):
 def test_journal_filter_matches_the_venue_each_card_shows(feed):
     rows, total = feed(journal="The Journal of Finance")
 
-    assert {row["paper_id"] for row in rows} == {1, 2, 5}
-    assert total == 3
+    assert {row["paper_id"] for row in rows} == {1, 2, 5, 7, 8, 9}
+    assert total == 6
+
+
+@pytest.mark.parametrize("journal", ["JF", "J Finance", "Journal of Finance (JF)"])
+def test_an_abbreviated_journal_link_matches_the_whole_journal(feed, journal):
+    rows, _ = feed(journal=journal)
+
+    assert {row["paper_id"] for row in rows} == {1, 2, 5, 7, 8, 9}
+
+
+def test_an_unlisted_name_still_matches_only_itself(feed):
+    rows, _ = feed(journal="Journal of Finance: Insights and Perspectives")
+
+    assert {row["paper_id"] for row in rows} == {4}
 
 
 @pytest.mark.parametrize("journal", [None, "", "   "])
 def test_no_journal_means_no_journal_filter(feed, journal):
     _, total = feed(journal=journal)
 
-    assert total == 6
+    assert total == 9
 
 
 def test_publications_endpoint_forwards_journal_and_search(client):

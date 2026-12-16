@@ -283,6 +283,12 @@ def test_search_combines_with_a_journal(db):
     "The Journal of Finance, vol. 79(2), April 2024",
     "Brookings Papers on Economic Activity, Spring 2024",
     "Journal of Human Resources (conditionally accepted)",
+    # Abbreviations the journal filter groups with the full name.
+    "JOLE",
+    "AEJ: Macro",
+    "Forthcoming, J. Finance",
+    "Review of Financial Studies (RFS), 2024",
+    "AER P&P",
 ])
 def test_journal_key_sql_matches_python(db, venue):
     from backend.database.top_presets import journal_key, journal_key_sql

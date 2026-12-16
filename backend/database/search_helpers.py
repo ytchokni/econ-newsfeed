@@ -4,7 +4,8 @@ from __future__ import annotations
 import os
 
 
-from backend.database.top_presets import journal_key, journal_key_sql
+from backend.database.top_presets import journal_key_sql
+from backend.database.journal_names import journal_filter_keys
 
 
 def escape_like(value: str) -> str:
@@ -109,14 +110,19 @@ def journal_equals_clause(col: str, journal: str) -> tuple[str, list[str]]:
     """Match one journal, as named on a feed card (see ``top_presets.journal_key``).
 
     Equality of keys, never substrings, so "Journal of Finance" leaves out
-    "Journal of Finance: Insights and Perspectives". A name with no key
-    (punctuation only) matches nothing.
+    "Journal of Finance: Insights and Perspectives". A listed journal's full
+    name and abbreviations are one journal (``journal_names``), so the
+    full name shown on a card also finds rows stored as "JOLE". A name with no
+    key (punctuation only) matches nothing.
     """
-    key = journal_key(journal)
-    if not key:
+    keys = journal_filter_keys(journal)
+    if not keys:
         return "1 = 0", []
     expression, params = journal_key_sql(col)
-    return f"{expression} = %s", [*params, key]
+    if len(keys) == 1:
+        return f"{expression} = %s", [*params, keys[0]]
+    placeholders = ", ".join(["%s"] * len(keys))
+    return f"{expression} IN ({placeholders})", [*params, *keys]
 
 
 def top5_and_field_venue_clause(col: str = "p.venue") -> tuple[str, list[str]]:
