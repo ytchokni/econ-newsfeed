@@ -1,11 +1,13 @@
-"""Drop extracted items that a page lists under a media or news heading.
+"""Drop extracted items that a page lists under a media or press heading.
 
 Institute pages put their publications next to "Media" or "News" columns
 (entreprenorskapsforum.se: "Publikationer" | "Media"), and the model reads the
 press items as papers ("Saab vänder sig till startups – scoutat över 500
 bolag", shown as a new working paper). The flattened page text the model sees
 has lost the layout, but the stored HTML still has the headings: an item whose
-title appears on the page only after a media/news heading (h1-h6) is dropped.
+title appears on the page only after a media, press, interview, op-ed or blog
+heading (h1-h6) is dropped. "News" headings are left alone: personal pages
+announce their new papers there.
 """
 from __future__ import annotations
 
@@ -19,16 +21,16 @@ from backend.database.papers import normalize_title
 _HEADING_TAGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 _SKIP_TAGS = frozenset({"script", "style", "noscript", "template"})
 
+# Press coverage, interviews, op-eds and blog posts. Not "News": personal
+# pages announce their new papers there ("News: new working paper ...").
 MEDIA_HEADING_RE = re.compile(
-    r"(?:(?:in\s+the\s+|latest\s+)?(?:media|news|press)"
-    r"(?:\s+(?:coverage|mentions?|appearances?|releases?|articles?|interviews?|reports?|room))?"
-    r"|in\s+the\s+press|press\s+releases?|(?:media\s+)?interviews?|op-?eds?|opinion\s+pieces?"
-    r"|blogs?(?:\s+posts?)?|podcasts?|news\s*(?:&|and)\s*(?:events|media)"
+    r"(?:(?:in\s+the\s+)?media(?:\s+(?:coverage|mentions?|appearances?|articles?|interviews?|reports?))?"
+    r"|(?:in\s+the\s+)?press(?:\s+(?:coverage|mentions?|releases?|articles?|room))?"
+    r"|(?:media\s+)?interviews?|op-?eds?|opinion\s+pieces?|blogs?(?:\s+posts?)?|podcasts?"
+    r"|news\s*(?:&|and)\s*media|media\s*(?:&|and)\s*(?:news|press)"
     # Swedish, Norwegian, Danish, Finnish, German, French, Spanish, Italian, Dutch
-    r"|nyheter|nyhetsarkiv|i\s+media(?:n|et)?|medier|nyheder|uutiset|mediassa"
-    r"|presse(?:mitteilungen)?|medien|in\s+den\s+medien|aktuelles"
-    r"|actualit[ée]s|dans\s+les\s+m[ée]dias|noticias|prensa|en\s+los\s+medios"
-    r"|notizie|stampa|nieuws|in\s+de\s+media|pers)",
+    r"|i\s+media(?:n|et)?|medier|mediassa|presse(?:mitteilungen)?|medien|in\s+den\s+medien"
+    r"|dans\s+les\s+m[ée]dias|en\s+los\s+medios|prensa|stampa|in\s+de\s+media|pers)",
     re.IGNORECASE,
 )
 
@@ -75,7 +77,7 @@ def _section_at(headings: list[tuple[int, str]], offset: int) -> str | None:
 
 
 def drop_media_items(pubs: list[dict], raw_html: str | None, url: str = "") -> list[dict]:
-    """pubs without the items listed only under media/news headings.
+    """pubs without the items listed only under media/press headings.
 
     An item is kept when its title is not found in the HTML, or when any of
     its occurrences sits outside a media heading (a paper both listed and

@@ -51,6 +51,8 @@ def test_same_paper_author_accepts_the_confirmed_twins(a, b):
     (("Trine", "Schack"), ("J.", "Schack")),
     (("Ben", "Jones"), ("Chad", "Jones")),
     (("", "Gibbs"), ("Chris", "Gibbs")),
+    (("Y-L", "Sun"), ("Yixin", "Sun")),      # initials beyond the given names
+    (("S.W.K.", "Chan"), ("Stacey", "Chan")),
 ])
 def test_same_paper_author_keeps_different_people_apart(a, b):
     assert not same_paper_author(*a, *b)
@@ -390,3 +392,17 @@ def test_page_without_media_headings_is_untouched():
     pubs = [{"title": "Social Media and Political Polarization"}]
     html = "<h2>Publications</h2><p>Social Media and Political Polarization, AER 2024</p>"
     assert drop_media_items(pubs, html) == pubs
+
+
+@pytest.mark.parametrize("heading", ["News", "Latest news", "NEWS", "Actualités", "Nyheter"])
+def test_paper_announced_under_news_is_kept(heading):
+    """donghaizhang.com, jansauermann.github.io: new papers announced under "News"."""
+    html = f"<h2>{heading}</h2><p>New paper: Exchange-Rate Limit Cycles: A New Forecasting Benchmark</p>"
+    pubs = [{"title": "Exchange-Rate Limit Cycles: A New Forecasting Benchmark"}]
+    assert drop_media_items(pubs, html) == pubs
+
+
+@pytest.mark.parametrize("heading", ["Media", "In the Media", "Press", "Interviews", "Op-eds", "Blog posts", "I media"])
+def test_press_headings_drop_their_items(heading):
+    html = f"<h3>{heading}</h3><p>Saab vänder sig till startups – scoutat över 500 bolag</p>"
+    assert drop_media_items([{"title": "Saab vänder sig till startups – scoutat över 500 bolag"}], html) == []

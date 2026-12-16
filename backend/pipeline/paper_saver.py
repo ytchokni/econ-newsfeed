@@ -370,10 +370,17 @@ def same_paper_author(first: str, last: str, other_first: str, other_last: str) 
     surname typo ("Mario Carillo" / "M. Carrillo") and the other strong
     variants (a former surname kept among the given names), but only for
     surnames of six letters or more: Zhang/Zheng or Meyer/Mayer can be two
-    co-authors of one paper.
+    co-authors of one paper. An initials-only name never has more initials
+    than the other name has given names.
     """
     if not first or not other_first:
         return False
+    # "Y.-L. Sun" is not "Yixin Sun": initials beyond the other name's given
+    # names may belong to a second co-author with that surname.
+    ga, gb = split_name(first, last)[0], split_name(other_first, other_last)[0]
+    for g1, g2 in ((ga, gb), (gb, ga)):
+        if g1 and all(len(t) == 1 for t in g1) and len(g1) > len(g2):
+            return False
     if same_person(first, last, other_first, other_last):
         return True
     for args in ((first, last, other_first, other_last), (other_first, other_last, first, last)):

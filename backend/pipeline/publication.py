@@ -781,7 +781,7 @@ For each publication, extract:
 {_EVIDENCE_INSTRUCTIONS}
 
 IMPORTANT: Extract titles VERBATIM from the page content. Do not use your knowledge of papers to add subtitles, correct titles, or fill in information not present on the page. If no publications are found, return an empty list.
-Items listed under a Media, News, Press, Interviews, Blog or Op-eds heading (in any language, e.g. "Nyheter", "Presse") are news, not publications: skip them.
+Items listed under a Media, Press, Interviews, Blog or Op-eds heading (in any language, e.g. "Presse", "I media") are press coverage, not publications: skip them.
 
 Content:
 {text_content[:CONTENT_MAX_CHARS]}"""
