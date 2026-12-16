@@ -235,6 +235,40 @@ describe("/api/me proxy", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["a repeated preset", "?preset=following&preset=top20"],
+    ["a repeated preset, allowed value last", "?preset=top20&preset=following"],
+    ["a percent-encoded repeat of the name", "?preset=following&pre%73et=top20"],
+    ["a repeated filter", "?preset=following&page=1&page=2"],
+    ["an unknown parameter", "?preset=following&foo=1"],
+  ])("refuses the feed with %s, before minting a token", async (_label, query) => {
+    const res = await call(`/api/me/feed${query}`, { headers: { cookie: await sessionCookie(), ...sameOrigin } });
+    expect(res.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("forwards a feed query it rebuilt from what the client sends", async () => {
+    const { buildPublicationsUrl } = await import("@/lib/feed-params");
+    const { personalFeedUrl } = await import("@/lib/api");
+    const url = personalFeedUrl(
+      buildPublicationsUrl(2, 20, {
+        preset: "tracked", status: "accepted,published", institution: "MIT", year: "2026",
+        search: "trade & tariffs", event_type: "status_change", jel_code: "F", since: "2026-01-01",
+        until: "2026-12-01", researcher_id: "1,2", journal: "Journal of Political Economy",
+      }),
+    );
+    fetchMock.mockResolvedValue(upstream(200, { items: [], total: 0, page: 2, per_page: 20, pages: 0 }));
+    const res = await call(url, { headers: { cookie: await sessionCookie(), ...sameOrigin } });
+    expect(res.status).toBe(200);
+    expect(fetchMock.mock.calls[0][0]).toBe(`http://api:8000/api/publications?${url.split("?")[1]}`);
+  });
+
+  it("refuses a query on routes that take none", async () => {
+    const res = await call("/api/me/following?preset=top20", { headers: { cookie: await sessionCookie(), ...sameOrigin } });
+    expect(res.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("only proxies the personal feeds, not other publication queries", async () => {
     const res = await call("/api/me/feed?preset=has_top5", { headers: { cookie: await sessionCookie(), ...sameOrigin } });
     expect(res.status).toBe(400);
