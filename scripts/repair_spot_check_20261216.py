@@ -12,7 +12,9 @@ find the reported rows and every other row with the same fault.
                           twin of a tracked researcher, an initials-only twin of a
                           full name, or a garbled twin of a clean name. Other
                           pairs are listed for review, as are records that run
-                          two people together ("Amy Finkelstein Liran Einav"). No researcher is merged or
+                          two people together ("Amy Finkelstein Liran Einav")
+                          and clean names whose surnames differ by a letter
+                          (Gelbach/Gehlbach: a typo or another co-author). No researcher is merged or
                           deleted: the merge list is printed for the owner.
   wrong_openalex_ids      clears OpenAlex author IDs known to name someone else
                           (33620 "Claudia C. Williamson" holds Charles
@@ -184,6 +186,9 @@ def _drop_side(a: dict, b: dict) -> tuple[dict, str] | None:
 # 16 Dec 2026 dry run): Anirban Chakraborti next to Anindya S. Chakrabarti,
 # M. Nakazawa next to Mariko Nakagawa.
 NOT_SAME_PERSON = {frozenset({150614, 66327}), frozenset({85189, 85191})}
+# Spelling pairs confirmed as one person: the 16 Dec spot-check's M Carrillo /
+# Mario Carillo.
+SAME_PERSON = {frozenset({88525, 210457})}
 
 _NOT_A_NAME_WORD = {"ii", "iii", "iv", "jr", "sr", "et", "al", "last_name", "last_name_missing", "author", "authors", "de", "da", "do", "dos", "das",
                     "del", "della", "der", "den", "di", "du", "la", "le", "van", "von", "y", "e", "and"}
@@ -192,8 +197,13 @@ _NOT_A_NAME_WORD = {"ii", "iii", "iv", "jr", "sr", "et", "al", "last_name", "las
 _NAME_SPLIT = re.compile(r"[\s,;\-\u2010-\u2015]+")
 
 
+# Letters NFKD does not decompose: Sørensen, Orłowski, Yılancı, Næss, Heß.
+_LETTERS = str.maketrans({"ø": "o", "Ø": "o", "ł": "l", "Ł": "l", "ı": "i", "æ": "ae", "Æ": "ae",
+                          "ß": "ss", "đ": "d", "Đ": "d", "œ": "oe", "Œ": "oe", "þ": "th"})
+
+
 def _fold(word: str) -> str:
-    word = unicodedata.normalize("NFKD", word).encode("ascii", "ignore").decode().casefold()
+    word = unicodedata.normalize("NFKD", word.translate(_LETTERS)).encode("ascii", "ignore").decode().casefold()
     # Kaenzig and Känzig, Woessmann and Wößmann are one word.
     return word.strip(".,;:()").replace("ae", "a").replace("oe", "o").replace("ue", "u").replace("ss", "s")
 
@@ -243,6 +253,28 @@ def _names_another_person(drop: dict, keep: dict) -> bool:
     return len(extra) >= 2
 
 
+def _surname_typo(drop: dict, keep: dict) -> bool:
+    """True when two clean names differ by a real letter in the surname
+    (Gelbach/Gehlbach, Jansen/Hansen, Petersen/Pedersen). The typo rule can't
+    tell a misspelling from a different co-author, so these go to review.
+    Accents, ae/oe/ue/ss, garbled text, compound surnames, swapped name order
+    and placeholders are not typos."""
+    def split(text: str) -> list[str]:
+        return [w for w in (_fold(x) for x in _NAME_SPLIT.split(text or "")) if w and w not in _IGNORED_WORDS]
+
+    ds, ks = split(drop["last_name"]), split(keep["last_name"])
+    if not ds or not ks or set(ds) & set(ks):
+        return False
+    jd, jk = "".join(ds), "".join(ks)
+    if jd in jk or jk in jd:
+        return False
+    if set(ds) <= set(split(keep["first_name"])) or set(ks) <= set(split(drop["first_name"])):
+        return False
+    if is_garbled(drop["first_name"], drop["last_name"]) or is_garbled(keep["first_name"], keep["last_name"]):
+        return False
+    return True
+
+
 def paper_author_twins() -> dict:
     people = _researchers()
     papers = _papers_authors()
@@ -273,6 +305,10 @@ def paper_author_twins() -> dict:
             if frozenset({a["id"], b["id"]}) in NOT_SAME_PERSON:
                 review.append({"paper": pid, "a": (a["id"], _name(a)), "b": (b["id"], _name(b)),
                                "why": "two people (checked by hand)"})
+                continue
+            if _surname_typo(drop, keep) and frozenset({a["id"], b["id"]}) not in SAME_PERSON:
+                review.append({"paper": pid, "a": (a["id"], _name(a)), "b": (b["id"], _name(b)),
+                               "why": "surname spelled differently"})
                 continue
             if _names_another_person(drop, keep):
                 review.append({"paper": pid, "a": (a["id"], _name(a)), "b": (b["id"], _name(b)),

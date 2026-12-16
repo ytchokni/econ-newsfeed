@@ -112,3 +112,42 @@ def test_paper_author_twins_holds_two_people_and_fused_names(monkeypatch):
     result = repair.paper_author_twins()
     assert writes == ["paper 7: drop 108249"]
     assert result["rows"] == 1 and result["review_pairs"] == 3
+
+
+@pytest.mark.parametrize("drop, keep", [
+    (_r(1, "Michael", "Jansen"), _r(2, "Michael", "Hansen", True)),
+    (_r(1, "Peter", "Petersen"), _r(2, "Peter", "Pedersen", True)),
+    (_r(1, "Scott", "Gelbach"), _r(2, "Scott", "Gehlbach", True)),
+    (_r(1, "A.", "Chakraborti"), _r(2, "Anindya S", "Chakrabarti", True)),
+])
+def test_surnames_a_letter_apart_go_to_review(drop, keep):
+    assert repair._surname_typo(drop, keep)
+
+
+@pytest.mark.parametrize("drop, keep", [
+    (_r(1, "Bent E.", "Sorensen"), _r(2, "Bent E.", "Sørensen", True)),
+    (_r(1, "Ludger", "Wößmann"), _r(2, "Ludger", "Woessmann", True)),
+    (_r(1, "P.", "Orlowski"), _r(2, "Piotr", "Orłowski", True)),
+    (_r(1, "Veli", "Yılancı"), _r(2, "Veli", "Yilanci", True)),
+    (_r(1, "C.", "Yalç¼¶n"), _r(2, "Cihan", "Yalçın", True)),            # garbled
+    (_r(1, "Teresa", "H&uuml;tten"), _r(2, "Teresa", "Hötten", True)),
+    (_r(1, "Santiago", "Caicedo Soler"), _r(2, "Santiago", "Caicedo", True)),
+    (_r(1, "Gauriot", "Romain"), _r(2, "Romain", "Gauriot", True)),       # swapped
+    (_r(1, "F. D'Acunto", "Last_name"), _r(2, "Francesco", "D'Acunto", True)),
+    (_r(1, "Евгения", "Шенкман"), _r(2, "Evgeniya", "Shenkman", True)),
+    (_r(1, "Juliana Jaramillo", "Echeverri"), _r(2, "Juliana", "Jaramillo-Echeverri", True)),
+])
+def test_spelling_variants_are_not_surname_typos(drop, keep):
+    assert not repair._surname_typo(drop, keep)
+
+
+def test_reported_carrillo_pair_is_still_repaired(monkeypatch):
+    people = {r["id"]: r for r in [_r(88525, "M", "Carrillo"), _r(210457, "Mario", "Carillo"),
+                                   _r(5, "Scott", "Gelbach"), _r(6, "Scott", "Gehlbach", True)]}
+    monkeypatch.setattr(repair, "_researchers", lambda: people)
+    monkeypatch.setattr(repair, "_papers_authors", lambda: {560168: [88525, 210457], 406091: [5, 6]})
+    writes = []
+    monkeypatch.setattr(repair.rri, "_write", lambda label, fn: writes.append(label) or True)
+    monkeypatch.setattr(repair.rri, "APPLY", True)
+    result = repair.paper_author_twins()
+    assert writes == ["paper 560168: drop 88525"] and result["review_pairs"] == 1
