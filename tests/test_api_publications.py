@@ -167,27 +167,24 @@ class TestListPublications:
         response = client.get("/api/publications?page=-1")
         assert response.status_code == 400
 
-    def test_since_filter(self, client):
-        """?since= filters publications discovered after the given timestamp."""
+    def test_date_filters_are_ignored(self, client):
+        """?since=/?until= were removed (an event's date could be narrowed down
+        with them); old links still answer, unfiltered."""
         with (
-            patch("backend.api.search_feed_events", return_value=([SAMPLE_PUBLICATIONS[0]], 1)),
+            patch("backend.api.search_feed_events", return_value=([SAMPLE_PUBLICATIONS[0]], 1)) as search,
             patch("backend.api.get_authors_for_papers", return_value=AUTHORS_MAP_PUB1),
             patch("backend.api.get_coauthors_for_papers", return_value={}),
             patch("backend.api.get_links_for_papers", return_value={}),
         ):
-            response = client.get("/api/publications?since=2026-03-15T00:00:00Z")
+            response = client.get("/api/publications?since=not-a-date&until=2026-03-15")
 
         assert response.status_code == 200
-        body = response.json()
-        assert len(body["items"]) == 1
-
-    def test_since_invalid_format_returns_400(self, client):
-        """Invalid ?since= value returns 400."""
-        response = client.get("/api/publications?since=not-a-date")
-        assert response.status_code == 400
+        assert len(response.json()["items"]) == 1
+        kwargs = search.call_args.kwargs
+        assert kwargs.get("since") is None and kwargs.get("until") is None
 
     def test_publication_item_shape(self, client):
-        """Each item must have id, title, authors, year, venue, source_url, discovered_at."""
+        """Each item has id, title, authors, year, venue, source_url; no history."""
         with (
             patch("backend.api.search_feed_events", return_value=([SAMPLE_PUBLICATIONS[0]], 1)),
             patch("backend.api.get_authors_for_papers", return_value=AUTHORS_MAP_PUB1),
@@ -202,7 +199,8 @@ class TestListPublications:
         assert item["year"] == "2024"
         assert item["venue"] == "JLE"
         assert item["source_url"] == "https://example.com/pub"
-        assert "discovered_at" in item
+        for private in ("discovered_at", "event_date", "old_status", "old_title", "new_title"):
+            assert private not in item
         assert item["status"] == "working_paper"
         assert item["draft_url"] == "https://ssrn.com/abstract=1"
         assert item["draft_available"] is True
@@ -353,31 +351,15 @@ class TestPublicationOpenAlexFields:
 
 
 # ---------------------------------------------------------------------------
-# Task 1: GET /api/publications/{id}?include_history=true -- feed_events + extra fields
+# GET /api/publications/{id}: the paper as it is now, never its history
 # ---------------------------------------------------------------------------
 
-SAMPLE_FEED_EVENTS = [
-    {"id": 5, "event_type": "status_change", "old_status": "working_paper",
-     "new_status": "published", "old_title": None, "new_title": None,
-     "created_at": datetime(2026, 3, 20, 12, 0)},
-    {"id": 1, "event_type": "new_paper", "old_status": None,
-     "new_status": None, "old_title": None, "new_title": None,
-     "created_at": datetime(2026, 3, 15, 14, 30)},
-]
 
-SAMPLE_SNAPSHOTS = [
-    {"status": "published", "venue": "JLE", "abstract": None,
-     "draft_url": "https://ssrn.com/abstract=1", "draft_url_status": "valid",
-     "year": "2024", "scraped_at": datetime(2026, 3, 20, 12, 0),
-     "source_url": "https://example.com/pub"},
-]
+class TestPublicationDetailHasNoHistory:
+    """The public detail answer never carries a paper's history."""
 
-
-class TestGetPublicationHistory:
-    """Tests for GET /api/publications/{id}?include_history=true."""
-
-    def test_includes_feed_events(self, client):
-        """Response includes feed_events when include_history=true."""
+    def test_history_flag_is_ignored(self, client):
+        """?include_history=true (the old paper-page call) returns no history."""
         pub_detail = {**SAMPLE_PUB_DETAIL, "is_seed": False,
                       "title_hash": "abc123", "openalex_id": "W12345"}
         with (
@@ -385,55 +367,18 @@ class TestGetPublicationHistory:
             patch("backend.api.get_authors_for_papers", return_value={1: SAMPLE_AUTHORS_PUB1}),
             patch("backend.api.get_coauthors_for_papers", return_value={1: []}),
             patch("backend.api.get_links_for_papers", return_value={1: []}),
-            patch("backend.api.get_paper_snapshots", return_value=SAMPLE_SNAPSHOTS),
-            patch("backend.api.get_paper_history", return_value=SAMPLE_FEED_EVENTS),
         ):
             response = client.get("/api/publications/1?include_history=true")
 
         assert response.status_code == 200
         body = response.json()
-        assert "feed_events" in body
-        assert len(body["feed_events"]) == 2
-        assert body["feed_events"][0]["event_type"] == "status_change"
-        assert body["feed_events"][0]["old_status"] == "working_paper"
-        assert body["feed_events"][1]["event_type"] == "new_paper"
-        assert "history" in body
-        assert len(body["history"]) == 1
-
-    def test_includes_extra_fields(self, client):
-        """Response includes is_seed, title_hash, openalex_id when include_history=true."""
-        pub_detail = {**SAMPLE_PUB_DETAIL, "is_seed": False,
-                      "title_hash": "abc123", "openalex_id": "W12345"}
-        with (
-            patch("backend.api.get_paper_detail", return_value=pub_detail),
-            patch("backend.api.get_authors_for_papers", return_value={1: SAMPLE_AUTHORS_PUB1}),
-            patch("backend.api.get_coauthors_for_papers", return_value={1: []}),
-            patch("backend.api.get_links_for_papers", return_value={1: []}),
-            patch("backend.api.get_paper_snapshots", return_value=[]),
-            patch("backend.api.get_paper_history", return_value=[]),
-        ):
-            response = client.get("/api/publications/1?include_history=true")
-
-        assert response.status_code == 200
-        body = response.json()
-        assert body["is_seed"] is False
-        assert body["title_hash"] == "abc123"
+        for private in ("feed_events", "history", "is_seed", "title_hash", "discovered_at"):
+            assert private not in body
+        assert body["status"] == SAMPLE_PUB_DETAIL["status"]
         assert body["openalex_id"] == "W12345"
 
-    def test_no_history_without_flag(self, client):
-        """feed_events and history are not included without include_history=true."""
-        with (
-            patch("backend.api.get_paper_detail", return_value=SAMPLE_PUB_DETAIL),
-            patch("backend.api.get_authors_for_papers", return_value={1: SAMPLE_AUTHORS_PUB1}),
-            patch("backend.api.get_coauthors_for_papers", return_value={1: []}),
-            patch("backend.api.get_links_for_papers", return_value={1: []}),
-        ):
-            response = client.get("/api/publications/1")
-
-        assert response.status_code == 200
-        body = response.json()
-        assert "feed_events" not in body
-        assert "history" not in body
-        assert "is_seed" not in body
-        assert "title_hash" not in body
-        assert "openalex_id" not in body
+    def test_history_is_never_read(self, client):
+        """The detail endpoint does not query events or snapshots at all."""
+        import backend.api as api_mod
+        assert not hasattr(api_mod, "get_paper_history")
+        assert not hasattr(api_mod, "get_paper_snapshots")

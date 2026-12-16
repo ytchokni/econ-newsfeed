@@ -44,7 +44,6 @@ function pub(id: number, title: string): Publication {
     year: "2025",
     venue: "QJE",
     source_url: null,
-    discovered_at: "2026-03-15T14:30:00Z",
     status: null,
     abstract: null,
     draft_url: null,

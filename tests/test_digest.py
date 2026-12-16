@@ -202,8 +202,10 @@ def test_digest_labels_come_from_the_event_not_the_paper():
     assert "(New paper · Revise &amp; Resubmit at Econometrica)" in html
     assert "(New working paper)" in html
     assert "(New work in progress)" in html
-    assert "(Revise &amp; Resubmit → Accepted at Econometrica)" in html
-    assert "(Working Paper → Reject &amp; Resubmit at The Quarterly Journal of Economics)" in html
+    # Status changes say what the paper is now, never what it was before.
+    assert "(Now Accepted at Econometrica)" in html
+    assert "(Now Reject &amp; Resubmit at The Quarterly Journal of Economics)" in html
+    assert "→" not in html
     # Paper 5: one item, labelled new, at its latest status.
     assert html.count("Efficient Deployment of Police Resources") == 1
     assert "(New paper · Revise &amp; Resubmit at American Economic Review)" in html
@@ -217,7 +219,8 @@ def test_digest_text_part_uses_the_same_event_labels():
         _snapshot_events(), None, "https://example.invalid/unsub",
         datetime(2026, 11, 6, tzinfo=timezone.utc), datetime(2026, 11, 13, tzinfo=timezone.utc),
     )
-    assert "- Names and Assimilation (Revise & Resubmit → Accepted at Econometrica)" in text
+    assert "- Names and Assimilation (Now Accepted at Econometrica)" in text
+    assert "→" not in text
     assert "- Assimilation Across Destinations (New working paper)" in text
     assert text.count("Efficient Deployment of Police Resources") == 1
     assert "(New paper · Revise & Resubmit at American Economic Review)" in text
@@ -231,7 +234,7 @@ def test_digest_text_part_uses_the_same_event_labels():
     ([{"event_type": "status_change", "old_status": None, "new_status": "accepted",
        "venue": "JPE"}], "Now Accepted at Journal of Political Economy"),
     ([{"event_type": "status_change", "old_status": "accepted", "new_status": None,
-       "status": "published", "venue": "JPE"}], "Accepted → Published at Journal of Political Economy"),
+       "status": "published", "venue": "JPE"}], "Now Published at Journal of Political Economy"),
 ])
 def test_event_label_edge_cases(events, expected):
     assert _event_label(events) == expected

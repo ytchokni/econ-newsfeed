@@ -137,7 +137,7 @@ export function useJelCodes() {
 
 export function usePublication(id: number, fallbackData?: PublicationDetail) {
   return useSWR<PublicationDetail>(
-    `/api/publications/${id}?include_history=true`,
+    `/api/publications/${id}`,
     fetchJson,
     serverDataOptions(fallbackData),
   );

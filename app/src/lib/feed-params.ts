@@ -7,7 +7,7 @@ export type TabValue = "all" | "working_papers" | "publications" | "work_in_prog
 
 export const VALID_TABS: TabValue[] = ["all", "working_papers", "publications", "work_in_progress"];
 
-export const FILTER_PARAM_KEYS = ["institution", "preset", "search", "jel_code", "since", "until", "researcher_id", "journal"] as const satisfies readonly (keyof Omit<FeedFilters, "event_type" | "status" | "year">)[];
+export const FILTER_PARAM_KEYS = ["institution", "preset", "search", "jel_code", "researcher_id", "journal"] as const satisfies readonly (keyof Omit<FeedFilters, "event_type" | "status" | "year">)[];
 
 type FilterParamKey = (typeof FILTER_PARAM_KEYS)[number];
 
@@ -139,8 +139,6 @@ export function buildPublicationsUrl(
   if (filters?.search) params.set("search", filters.search);
   if (filters?.event_type) params.set("event_type", filters.event_type);
   if (filters?.jel_code) params.set("jel_code", filters.jel_code);
-  if (filters?.since) params.set("since", filters.since);
-  if (filters?.until) params.set("until", filters.until);
   if (filters?.researcher_id) params.set("researcher_id", filters.researcher_id);
   if (filters?.journal) params.set("journal", filters.journal);
   return `/api/publications?${params.toString()}`;

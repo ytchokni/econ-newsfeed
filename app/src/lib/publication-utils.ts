@@ -69,33 +69,3 @@ export function safeHttpUrl(value: string | null | undefined): string | null {
     return null;
   }
 }
-
-export function formatDate(iso: string): string {
-  const d = new Date(iso);
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const target = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  const diffDays = Math.round((today.getTime() - target.getTime()) / (1000 * 60 * 60 * 24));
-
-  if (diffDays === 0) return "Today";
-  if (diffDays === 1) return "Yesterday";
-
-  return d.toLocaleDateString("en-GB", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
-}
-
-/**
- * Calendar-day label fixed to UTC with no "Today"/"Yesterday", so server HTML
- * and the first client render agree (see useHydrated in NewsfeedContent).
- */
-export function formatDayUTC(iso: string): string {
-  return new Date(iso).toLocaleDateString("en-GB", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-    timeZone: "UTC",
-  });
-}

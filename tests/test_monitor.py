@@ -1,5 +1,6 @@
 """Tests for the pure decision logic in scripts/monitor.py."""
 import json
+import subprocess
 import os
 from datetime import datetime, timedelta, timezone
 
@@ -159,17 +160,58 @@ class TestDefaultView:
         assert not monitor.evaluate_default_view(value, now=self.NOW)["ok"]
 
     def test_check_reads_the_default_view_through_the_frontend(self, monkeypatch):
-        seen = []
+        """The site's answer has no event dates: the check takes the event id
+        from the public default view and the event's time from the database."""
+        seen, asked = [], []
 
         def fake_get(url, attempts=3, pause=10.0):
             seen.append(url)
-            return 200, json.dumps({"items": [{"event_date": "2026-11-29T01:28:43Z"}]}).encode()
+            return 200, json.dumps({"items": [{"event_id": 4711}]}).encode()
 
         monkeypatch.setattr(monitor, "http_get", fake_get)
+        monkeypatch.setattr(monitor, "event_time",
+                            lambda event_id: asked.append(event_id) or "2026-11-29T01:28:43Z")
         result = monitor.default_view_check()
         assert result["name"] == "homepage_default_view" and not result["ok"]
         assert seen == [monitor.FRONTEND_URL + monitor.DEFAULT_VIEW_QUERY]
+        assert asked == [4711]
         assert "preset=repec_top50" in seen[0] and "event_type=status_change" in seen[0]
+
+    def test_event_time_queries_the_database(self, monkeypatch):
+        calls = []
+
+        def fake_run(cmd, stdin=None, **kw):
+            calls.append((cmd, stdin))
+            return subprocess.CompletedProcess(cmd, 0, "2026-12-02T10:00:00Z\n", "")
+
+        monkeypatch.setattr(monitor, "run", fake_run)
+        assert monitor.event_time(4711) == "2026-12-02T10:00:00Z"
+        cmd, sql = calls[0]
+        assert monitor.DB_CONTAINER in cmd and "WHERE id = 4711" in sql
+
+    def test_item_without_event_id_fails(self, monkeypatch):
+        monkeypatch.setattr(monitor, "http_get",
+                            lambda url, **kw: (200, json.dumps({"items": [{"id": 1}]}).encode()))
+        assert not monitor.default_view_check()["ok"]
+
+    def test_empty_view_fails(self, monkeypatch):
+        monkeypatch.setattr(monitor, "http_get",
+                            lambda url, **kw: (200, json.dumps({"items": []}).encode()))
+        assert not monitor.default_view_check()["ok"]
+
+    def test_database_error_fails(self, monkeypatch):
+        monkeypatch.setattr(monitor, "http_get",
+                            lambda url, **kw: (200, json.dumps({"items": [{"event_id": 1}]}).encode()))
+        monkeypatch.setattr(monitor, "run",
+                            lambda cmd, stdin=None, **kw: subprocess.CompletedProcess(cmd, 1, "", "err"))
+        result = monitor.default_view_check()
+        assert not result["ok"] and "could not read event 1" in result["detail"]
+
+    def test_runs_on_the_server_not_the_runner(self, monkeypatch):
+        monkeypatch.setattr(monitor, "http_get", lambda url, **kw: (200, b'{"items": []}'))
+        monkeypatch.setattr(monitor, "tls_check", lambda url=None, name="tls_certificate", **kw:
+                            {"name": name, "ok": True})
+        assert "homepage_default_view" not in [r["name"] for r in monitor.external_checks()]
 
     def test_http_failure_fails(self, monkeypatch):
         monkeypatch.setattr(monitor, "http_get", lambda url, **kw: (None, b""))
@@ -540,7 +582,7 @@ class TestSelfHostedFrontend:
 
         def fake_get(url, attempts=3, pause=10.0):
             seen.append(url)
-            return 200, json.dumps({"items": [{"event_date": "2026-12-13T00:00:00Z"}]}).encode()
+            return 200, json.dumps({"items": [{"event_id": 1}]}).encode()
 
         tls_hosts = []
         monkeypatch.setattr(monitor, "http_get", fake_get)

@@ -299,7 +299,8 @@ class TestPublicationsSmoke:
         assert "id" in pub
         assert "title" in pub
         assert "authors" in pub
-        assert "discovered_at" in pub
+        # A paper's history (when it was found) is not published.
+        assert "discovered_at" not in pub
 
     @pytest.mark.timeout(5)
     def test_researchers_endpoint_responds_with_data(self, client):

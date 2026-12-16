@@ -4,21 +4,12 @@ import { useEffect, useRef } from "react";
 import ResearcherDropdown from "@/components/ResearcherDropdown";
 import SearchableCheckboxDropdown from "@/components/SearchableCheckboxDropdown";
 
-type DatePresetKey = "7d" | "month" | "quarter";
-
 interface FilterDrawerProps {
   open: boolean;
   onClose: () => void;
   presets: { value: string; label: string }[];
   activePreset: string | undefined;
   onPresetClick: (value: string) => void;
-  datePreset: DatePresetKey | null;
-  onDatePreset: (key: DatePresetKey) => void;
-  since: string | undefined;
-  until: string | undefined;
-  onSinceChange: (value: string) => void;
-  onUntilChange: (value: string) => void;
-  onAllTime: () => void;
   institutionOptions: { label: string; value: string }[];
   selectedInstitutions: string[];
   onInstitutionChange: (selected: string[]) => void;
@@ -29,14 +20,7 @@ interface FilterDrawerProps {
   onResearcherChange: (selected: string[]) => void;
   onResetAll: () => void;
   totalResults: number | null;
-  minDate: string;
 }
-
-const DATE_PRESETS: { key: DatePresetKey; label: string }[] = [
-  { key: "7d", label: "Last 7 days" },
-  { key: "month", label: "This month" },
-  { key: "quarter", label: "This quarter" },
-];
 
 export default function FilterDrawer({
   open,
@@ -44,13 +28,6 @@ export default function FilterDrawer({
   presets,
   activePreset,
   onPresetClick,
-  datePreset,
-  onDatePreset,
-  since,
-  until,
-  onSinceChange,
-  onUntilChange,
-  onAllTime,
   institutionOptions,
   selectedInstitutions,
   onInstitutionChange,
@@ -61,7 +38,6 @@ export default function FilterDrawer({
   onResearcherChange,
   onResetAll,
   totalResults,
-  minDate,
 }: FilterDrawerProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
@@ -113,8 +89,7 @@ export default function FilterDrawer({
 
   const hasActiveFilters = !!(
     activePreset || selectedInstitutions.length > 0 ||
-    selectedJelCodes.length > 0 || selectedResearchers.length > 0 ||
-    datePreset || since || until
+    selectedJelCodes.length > 0 || selectedResearchers.length > 0
   );
 
   return (
@@ -175,57 +150,7 @@ export default function FilterDrawer({
             </section>
           )}
 
-          {/* Date */}
-          <section>
-            <h3 className="text-[10px] font-bold tracking-[0.16em] uppercase text-[var(--muted)] mb-3">
-              Date
-            </h3>
-            <div className="flex flex-wrap gap-2 mb-4">
-              <button
-                onClick={onAllTime}
-                className={`text-xs font-medium px-[13px] py-[7px] rounded-sm cursor-pointer border transition-colors ${
-                  !datePreset && !since && !until
-                    ? "bg-[var(--accent)] text-white border-[var(--accent)]"
-                    : "bg-transparent text-[var(--ink2)] border-[var(--line2)] hover:border-[var(--muted)]"
-                }`}
-              >
-                All time
-              </button>
-              {DATE_PRESETS.map((dp) => (
-                <button
-                  key={dp.key}
-                  onClick={() => onDatePreset(dp.key)}
-                  className={`text-xs font-medium px-[13px] py-[7px] rounded-sm cursor-pointer border transition-colors ${
-                    datePreset === dp.key
-                      ? "bg-[var(--accent)] text-white border-[var(--accent)]"
-                      : "bg-transparent text-[var(--ink2)] border-[var(--line2)] hover:border-[var(--muted)]"
-                  }`}
-                >
-                  {dp.label}
-                </button>
-              ))}
-            </div>
-            <div className="flex items-center gap-[7px] text-[var(--muted)] text-xs">
-              <span>From</span>
-              <input
-                type="date"
-                aria-label="From date"
-                value={since ?? ""}
-                min={minDate}
-                onChange={(e) => onSinceChange(e.target.value)}
-                className="text-xs text-[var(--ink)] border border-[var(--line2)] rounded-sm px-2 py-1.5 bg-white flex-1"
-              />
-              <span>to</span>
-              <input
-                type="date"
-                aria-label="To date"
-                value={until ?? ""}
-                min={minDate}
-                onChange={(e) => onUntilChange(e.target.value)}
-                className="text-xs text-[var(--ink)] border border-[var(--line2)] rounded-sm px-2 py-1.5 bg-white flex-1"
-              />
-            </div>
-          </section>
+          {/* No date filter: when a paper appeared or changed status is not published. */}
 
           {/* Institution */}
           <section>

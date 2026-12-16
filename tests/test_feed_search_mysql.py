@@ -319,15 +319,11 @@ def test_short_abbreviations_match_only_in_capitals_in_mysql(db, journal, venue,
     assert bool(cur.fetchone()[0]) is wanted
 
 
-def test_search_combines_with_researcher_jel_and_dates(db):
-    from datetime import datetime
-
+def test_search_combines_with_researcher_and_jel(db):
     assert ids("wages", researcher_ids=[8]) == [12]
     assert ids("wages", researcher_ids=[10]) == [15]
     assert ids("institutions", jel_code="O") == [11]
     assert ids("institutions", jel_code="J") == []
-    assert ids("wage", since=datetime(2026, 11, 5)) == [12, 15]
-    assert ids("wage", until=datetime(2026, 11, 5)) == [18]
 
 
 def test_search_combines_with_following(db):

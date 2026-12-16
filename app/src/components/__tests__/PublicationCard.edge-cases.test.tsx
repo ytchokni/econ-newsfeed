@@ -19,7 +19,6 @@ const basePublication: Publication = {
   year: null,
   venue: null,
   source_url: null,
-  discovered_at: "2026-01-01T00:00:00Z",
   status: null,
   abstract: null,
   draft_url: null,
@@ -122,7 +121,6 @@ describe("PublicationCard status change events", () => {
         venue,
         year: "2026",
         event_type: "status_change",
-        old_status: "working_paper",
         new_status: "revise_and_resubmit",
       }} />
     );
@@ -139,7 +137,6 @@ describe("PublicationCard status change events", () => {
         event_venue: "Event Journal",
         year: "2026",
         event_type: "status_change",
-        old_status: "working_paper",
         new_status: "accepted",
       }} />
     );
@@ -156,7 +153,6 @@ describe("PublicationCard status change events", () => {
         venue: "Current Journal",
         event_venue: null,
         event_type: "status_change",
-        old_status: "working_paper",
         new_status: "revise_and_resubmit",
       }} />
     );
@@ -170,7 +166,6 @@ describe("PublicationCard status change events", () => {
         ...basePublication,
         venue: "Journal of Labor Economics",
         event_type: "status_change",
-        old_status: "working_paper",
         new_status: "accepted",
       }} />
     );
@@ -178,19 +173,22 @@ describe("PublicationCard status change events", () => {
     expect(screen.getByText("Journal of Labor Economics")).toBeInTheDocument();
   });
 
-  it("renders status change transition chips", () => {
+  it("shows only the status the paper has now, never the earlier one", () => {
     render(
       <PublicationCard
         publication={{
           ...basePublication,
           event_type: "status_change",
-          old_status: "working_paper",
           new_status: "accepted",
+          // An older API answer could still carry it; the card ignores it.
+          ...({ old_status: "working_paper", event_date: "2026-03-20T12:00:00Z" } as object),
         }}
       />
     );
-    expect(screen.getByText("Working Paper")).toBeInTheDocument();
     expect(screen.getByText("Accepted")).toBeInTheDocument();
+    expect(screen.queryByText("Working Paper")).not.toBeInTheDocument();
+    expect(screen.queryByText("→")).not.toBeInTheDocument();
+    expect(screen.queryByText(/2026-03-20|Mar 20/)).not.toBeInTheDocument();
   });
 
   it("does not render status change transition for new_paper events", () => {
@@ -212,7 +210,6 @@ describe("PublicationCard status change events", () => {
         publication={{
           ...basePublication,
           event_type: "status_change",
-          old_status: "working_paper",
           new_status: "accepted",
           status: "accepted",
         }}

@@ -84,7 +84,7 @@ export const ME_ROUTES: readonly MeRoute[] = [
     // What buildPublicationsUrl (lib/feed-params.ts) sends besides the preset.
     optionalQuery: [
       "page", "per_page", "status", "institution", "year", "search", "event_type",
-      "jel_code", "since", "until", "researcher_id", "journal",
+      "jel_code", "researcher_id", "journal",
     ],
   },
 ];

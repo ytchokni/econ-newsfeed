@@ -21,7 +21,6 @@ function pub(id: number, title: string, last: string): Publication {
     year: "2025",
     venue: null,
     source_url: null,
-    discovered_at: "2026-11-15T10:00:00Z",
     status: null,
     abstract: null,
     draft_url: null,

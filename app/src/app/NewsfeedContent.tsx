@@ -1,13 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import Link from "next/link";
 import { useSearchParams, usePathname } from "next/navigation";
 import { usePublications, useJelCodes, useFilterOptions, useResearcherOptions, useFollowing, useTrackedPapers } from "@/lib/api";
 import { useAuth, useLoginModal } from "@/lib/auth";
-import { formatDate, formatDayUTC } from "@/lib/publication-utils";
-import type { FeedFilters, Publication } from "@/lib/types";
+import type { FeedFilters } from "@/lib/types";
 import { joinInstitutions, splitInstitutions } from "@/lib/institution-list";
 import { searchTerms } from "@/lib/highlight";
 import {
@@ -33,34 +32,6 @@ import ActiveFilterChips from "@/components/ActiveFilterChips";
 import type { FilterChip } from "@/components/ActiveFilterChips";
 
 /* ---------- helpers ---------- */
-
-const noopSubscribe = () => () => {};
-
-/**
- * False while hydrating server HTML, true afterwards. Date headings depend on
- * the visitor's clock and time zone, so the server and the first client
- * render use fixed UTC labels; relative local labels follow right after.
- */
-function useHydrated(): boolean {
-  return useSyncExternalStore(noopSubscribe, () => true, () => false);
-}
-
-function groupByDate(publications: Publication[], localLabels: boolean) {
-  const groups: Map<string, Publication[]> = new Map();
-  for (const pub of publications) {
-    const dateStr = pub.event_date ?? pub.discovered_at;
-    const key = localLabels ? formatDate(dateStr) : formatDayUTC(dateStr);
-    const group = groups.get(key);
-    if (group) {
-      group.push(pub);
-    } else {
-      groups.set(key, [pub]);
-    }
-  }
-  return groups;
-}
-
-
 
 function filtersToParams(
   filters: FeedFilters,
@@ -88,25 +59,7 @@ function viewQueryFromUrl(params: URLSearchParams): string {
   ).toString();
 }
 
-function toLocalDate(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-function quarterStart(d: Date): Date {
-  const month = d.getMonth();
-  const qMonth = month - (month % 3);
-  return new Date(d.getFullYear(), qMonth, 1);
-}
-
-function formatChipDate(iso: string): string {
-  const d = new Date(iso + "T00:00:00");
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-}
-
 /* ---------- constants ---------- */
-
-const MIN_DATE = "2026-06-15";
-
 
 const PRESET_LABELS: Record<string, string> = {
   top20: "Top-20 Departments",
@@ -125,29 +78,6 @@ const PRESET_LABELS: Record<string, string> = {
 const JOURNAL_SET_PRESETS = new Set([
   "repec_top50", "top5_and_field", "top5_journals", "top100_repec", "top5_rr_accepted",
 ]);
-
-type DatePresetKey = "7d" | "month" | "quarter";
-
-const DATE_PRESETS: { key: DatePresetKey; label: string }[] = [
-  { key: "7d", label: "Last 7 days" },
-  { key: "month", label: "This month" },
-  { key: "quarter", label: "This quarter" },
-];
-
-function datePresetToSince(key: DatePresetKey): string {
-  const now = new Date();
-  switch (key) {
-    case "7d": {
-      const d = new Date(now);
-      d.setDate(d.getDate() - 7);
-      return toLocalDate(d);
-    }
-    case "month":
-      return toLocalDate(new Date(now.getFullYear(), now.getMonth(), 1));
-    case "quarter":
-      return toLocalDate(quarterStart(now));
-  }
-}
 
 /* ---------- types ---------- */
 
@@ -216,7 +146,6 @@ export default function NewsfeedContent() {
   // Presets belong to For You; Following, Tracked and All set them aside (kept in the URL).
   const presetsApply = view === "for_you";
   const feedTabRefs = useRef<Partial<Record<FeedView, HTMLButtonElement | null>>>({});
-  const [datePreset, setDatePreset] = useState<DatePresetKey | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   // State is read from the URL on mount and written back to it below. When
@@ -236,7 +165,6 @@ export default function NewsfeedContent() {
       setPage(parsePage(url));
       setFilters(next);
       setFeedView(parseFeedView(url));
-      if (next.since !== filters.since || next.until !== filters.until) setDatePreset(null);
     }
   }
 
@@ -264,7 +192,6 @@ export default function NewsfeedContent() {
     window.history.replaceState(null, "", next);
   }, [filters, activeTab, page, feedView, pathname]);
 
-  const hydrated = useHydrated();
   const mergedFilters = useMemo<FeedFilters>(
     () => feedRequestFilters(filters, activeTab, view),
     [filters, activeTab, view],
@@ -426,49 +353,13 @@ export default function NewsfeedContent() {
     [filters, handleFilterChange]
   );
 
-  const handleDatePreset = useCallback(
-    (key: DatePresetKey) => {
-      if (datePreset === key) {
-        setDatePreset(null);
-        handleFilterChange({ ...filters, since: undefined, until: undefined });
-      } else {
-        setDatePreset(key);
-        handleFilterChange({ ...filters, since: datePresetToSince(key), until: undefined });
-      }
-    },
-    [datePreset, filters, handleFilterChange]
-  );
-
-  const handleSinceChange = useCallback(
-    (value: string) => {
-      setDatePreset(null);
-      handleFilterChange({ ...filters, since: value || undefined });
-    },
-    [filters, handleFilterChange]
-  );
-
-  const handleUntilChange = useCallback(
-    (value: string) => {
-      setDatePreset(null);
-      handleFilterChange({ ...filters, until: value || undefined });
-    },
-    [filters, handleFilterChange]
-  );
-
-  const handleAllTime = useCallback(() => {
-    setDatePreset(null);
-    handleFilterChange({ ...filters, since: undefined, until: undefined });
-  }, [filters, handleFilterChange]);
-
   // Following, Tracked and All ignore presets, so their "clear" keeps the For You preset for later.
   const clearAll = useCallback(() => {
-    setDatePreset(null);
     handleFilterChange(!presetsApply && filters.preset ? { preset: filters.preset } : {});
   }, [presetsApply, filters.preset, handleFilterChange]);
 
   // A search with no results: keep the words, drop the tab and other filters.
   const searchEverything = useCallback(() => {
-    setDatePreset(null);
     setActiveTab("all");
     handleFilterChange({ search: filters.search });
   }, [filters.search, handleFilterChange]);
@@ -543,33 +434,6 @@ export default function NewsfeedContent() {
       });
     }
 
-    if (datePreset) {
-      const presetDef = DATE_PRESETS.find((d) => d.key === datePreset);
-      result.push({
-        key: "date_preset",
-        label: presetDef?.label ?? datePreset,
-        onRemove: () => {
-          setDatePreset(null);
-          handleFilterChange({ ...filters, since: undefined, until: undefined });
-        },
-      });
-    } else {
-      if (filters.since) {
-        result.push({
-          key: "since",
-          label: `Since ${formatChipDate(filters.since)}`,
-          onRemove: () => handleFilterChange({ ...filters, since: undefined }),
-        });
-      }
-      if (filters.until) {
-        result.push({
-          key: "until",
-          label: `Until ${formatChipDate(filters.until)}`,
-          onRemove: () => handleFilterChange({ ...filters, until: undefined }),
-        });
-      }
-    }
-
     if (filters.search) {
       result.push({
         key: "search",
@@ -579,7 +443,7 @@ export default function NewsfeedContent() {
     }
 
     return result;
-  }, [filters, presetsApply, selectedInstitutions, selectedJelCodes, jelLabelMap, selectedResearchers, researcherLabelMap, datePreset, handleFilterChange, journalName]);
+  }, [filters, presetsApply, selectedInstitutions, selectedJelCodes, jelLabelMap, selectedResearchers, researcherLabelMap, handleFilterChange, journalName]);
 
   return (
     <div className="max-w-[800px] mx-auto px-6">
@@ -821,32 +685,18 @@ export default function NewsfeedContent() {
 
         {data && data.items.length > 0 && (
           <div className={isValidating && !isLoading ? "opacity-60 transition-opacity duration-200" : "transition-opacity duration-200"}>
-            {Array.from(groupByDate(data.items, hydrated).entries()).map(([date, pubs]) => (
-              <section key={date} className="mt-[34px]">
-                <div className="flex items-center gap-[14px] mb-1.5">
-                  {date === "Today" && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] inline-block" />
-                  )}
-                  <span className="text-xs font-bold tracking-[0.14em] uppercase text-[var(--ink)] whitespace-nowrap">
-                    {date}
-                  </span>
-                  <span className="flex-1 h-px bg-[var(--line2)]" />
-                  <span className="text-[11px] text-[var(--muted)] whitespace-nowrap">
-                    {pubs.length} {pubs.length === 1 ? "item" : "items"}
-                  </span>
-                </div>
-
-                {pubs.map((pub) => (
-                  <PublicationCard
-                    key={pub.event_id ?? pub.id}
-                    publication={pub}
-                    highlight={highlightTerms}
-                    onJournalClick={handleJournalClick}
-                  />
-                ))}
-              </section>
-            ))}
-
+            {/* No day headings: when a paper appeared or changed status is not
+                published. The list is still newest first. */}
+            <section className="mt-[34px]">
+              {data.items.map((pub) => (
+                <PublicationCard
+                  key={pub.event_id ?? pub.id}
+                  publication={pub}
+                  highlight={highlightTerms}
+                  onJournalClick={handleJournalClick}
+                />
+              ))}
+            </section>
           </div>
         )}
         {data && (data.pages > 1 || page > 1) && (
@@ -887,13 +737,6 @@ export default function NewsfeedContent() {
         presets={drawerPresets}
         activePreset={filters.preset}
         onPresetClick={handlePresetClick}
-        datePreset={datePreset}
-        onDatePreset={handleDatePreset}
-        since={filters.since}
-        until={filters.until}
-        onSinceChange={handleSinceChange}
-        onUntilChange={handleUntilChange}
-        onAllTime={handleAllTime}
         institutionOptions={institutionOptions}
         selectedInstitutions={selectedInstitutions}
         onInstitutionChange={handleInstitutionChange}
@@ -904,7 +747,6 @@ export default function NewsfeedContent() {
         onResearcherChange={handleResearcherChange}
         onResetAll={clearAll}
         totalResults={data?.total ?? null}
-        minDate={MIN_DATE}
       />
     </div>
   );

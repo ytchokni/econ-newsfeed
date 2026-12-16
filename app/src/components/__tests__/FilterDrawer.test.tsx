@@ -13,13 +13,10 @@ function Filters() {
     <FilterDrawer
       open={open} onClose={() => setOpen(false)}
       presets={[]} activePreset={undefined} onPresetClick={noop}
-      datePreset={null} onDatePreset={noop}
-      since={undefined} until={undefined}
-      onSinceChange={noop} onUntilChange={noop} onAllTime={noop}
       institutionOptions={[]} selectedInstitutions={[]} onInstitutionChange={noop}
       jelOptions={[]} selectedJelCodes={[]} onJelChange={noop}
       selectedResearchers={[]} onResearcherChange={noop}
-      onResetAll={noop} totalResults={0} minDate="2026-06-15"
+      onResetAll={noop} totalResults={0}
     />
   </>;
 }
