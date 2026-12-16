@@ -36,6 +36,36 @@ def test_drop_side_leaves_unclear_pairs_for_review(a, b):
     assert repair._drop_side(a, b) is None
 
 
+@pytest.mark.parametrize("drop, keep", [
+    (_r(1, "Amy Finkelstein Liran", "Einav"), _r(2, "Amy", "Finkelstein", True)),
+    (_r(1, "Amy", "Finkelstein Liran Einav"), _r(2, "Amy", "Finkelstein", True)),
+    (_r(1, "Dimitris Papanikolaou Vasia", "Panousi"), _r(2, "Dimitris", "Papanikolaou", True)),
+    (_r(1, "Michael Jeffrey Andrews Aaron K.", "Chatterji"), _r(2, "Michael J.", "Andrews", True)),
+    (_r(1, "Ramón Adalid Y±diz", "Akkaya"), _r(2, "Ramón", "Adalid", True)),
+    (_r(1, "Diego Kaenzig Adrien", "Bilal"), _r(2, "Diego Raoul", "Känzig", True)),
+    (_r(1, "Davide Ticchi,rea", "Vindigni"), _r(2, "Davide", "Ticchi", True)),
+])
+def test_records_that_hold_a_second_person_are_not_dropped(drop, keep):
+    assert repair._names_another_person(drop, keep)
+
+
+@pytest.mark.parametrize("drop, keep", [
+    (_r(1, "Edward S. Knotek II", "Knotek"), _r(2, "Edward S.", "Knotek II", True)),
+    (_r(1, "Santiago", "Caicedo Soler"), _r(2, "Santiago", "Caicedo", True)),
+    (_r(1, "Heinemann", "Friedrich"), _r(2, "Friedrich", "Heinemann", True)),
+    (_r(1, "R.", "Blundell et al."), _r(2, "Richard", "Blundell", True)),
+    (_r(1, "F. D'Acunto", "Last_name"), _r(2, "Francesco", "D'Acunto", True)),
+    (_r(1, "Дмитрий", "Кирпищиков"), _r(2, "Dmitry", "Kirpishchikov", True)),
+    (_r(1, "Arthur Guillouzouic", "Le Corff"), _r(2, "Arthur", "Guillouzouic", True)),
+    (_r(1, "Patricio", "Domínguez"), _r(2, "Patricio", "Dominguez Rivera", True)),
+    (_r(1, "C.", "Gibbs"), _r(2, "Chris", "Gibbs")),
+    (_r(1, "Jose-Victor", "Ríos Rull"), _r(2, "Jose-Victor", "Rios-Rull", True)),
+    (_r(1, "Gabriel Chodorow", "Reich"), _r(2, "Gabriel", "Chodorow-Reich", True)),
+])
+def test_twins_with_one_person_in_the_name_are_still_dropped(drop, keep):
+    assert not repair._names_another_person(drop, keep)
+
+
 @pytest.mark.parametrize("given, looks, sure", [
     ("Ks", True, True), ("D R", True, True), ("Ac", True, False), ("M", True, False),
     ("Ed", False, False), ("Michael", False, False), ("Nancy N.", False, False),
@@ -56,3 +86,20 @@ def test_media_items_never_applies_without_reviewed_event_ids(monkeypatch):
     monkeypatch.setattr(repair, "MEDIA_EVENT_IDS", set())
     result = repair.media_items()
     assert result["events"] == 1 and result["allowed"] == 0 and writes == []
+
+
+def test_paper_author_twins_holds_two_people_and_fused_names(monkeypatch):
+    people = {r["id"]: r for r in [
+        _r(66327, "Anindya S", "Chakrabarti", True), _r(150614, "A.", "Chakraborti"),
+        _r(1, "Amy", "Finkelstein", True), _r(2, "Amy", "Finkelstein Liran Einav"),
+        _r(80843, "Chris", "Gibbs"), _r(108249, "C.", "Gibbs"),
+    ]}
+    monkeypatch.setattr(repair, "_researchers", lambda: people)
+    monkeypatch.setattr(repair, "_papers_authors",
+                        lambda: {380357: [66327, 150614], 513891: [1, 2], 7: [80843, 108249]})
+    writes = []
+    monkeypatch.setattr(repair.rri, "_write", lambda label, fn: writes.append(label) or True)
+    monkeypatch.setattr(repair.rri, "APPLY", True)
+    result = repair.paper_author_twins()
+    assert writes == ["paper 7: drop 108249"]
+    assert result["rows"] == 1 and result["review_pairs"] == 2

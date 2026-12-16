@@ -11,7 +11,8 @@ find the reported rows and every other row with the same fault.
                           authorship row on that paper is deleted: an untracked
                           twin of a tracked researcher, an initials-only twin of a
                           full name, or a garbled twin of a clean name. Other
-                          pairs are listed for review. No researcher is merged or
+                          pairs are listed for review, as are records that run
+                          two people together ("Amy Finkelstein Liran Einav"). No researcher is merged or
                           deleted: the merge list is printed for the owner.
   wrong_openalex_ids      clears OpenAlex author IDs known to name someone else
                           (33620 "Claudia C. Williamson" holds Charles
@@ -52,8 +53,10 @@ import argparse
 import collections
 import json
 import logging
+import re
 import sys
 import time
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 
@@ -177,6 +180,42 @@ def _drop_side(a: dict, b: dict) -> tuple[dict, str] | None:
     return None
 
 
+# Pairs the typo rule matches that are two people (checked by hand on the
+# 16 Dec 2026 dry run): Anirban Chakraborti next to Anindya S. Chakrabarti,
+# M. Nakazawa next to Mariko Nakagawa.
+NOT_SAME_PERSON = {frozenset({150614, 66327}), frozenset({85189, 85191})}
+
+_NOT_A_NAME_WORD = {"ii", "iii", "iv", "jr", "sr", "et", "al", "last_name", "de", "da", "do", "dos", "das",
+                    "del", "della", "der", "den", "di", "du", "la", "le", "van", "von", "y", "e", "and"}
+
+
+_NAME_SPLIT = re.compile(r"[\s,;\-\u2010-\u2015]+")
+
+
+def _fold(word: str) -> str:
+    word = unicodedata.normalize("NFKD", word).encode("ascii", "ignore").decode().casefold()
+    # Kaenzig and Känzig, Woessmann and Wößmann are one word.
+    return word.strip(".,;:()").replace("ae", "a").replace("oe", "o").replace("ue", "u").replace("ss", "s")
+
+
+def _names_another_person(drop: dict, keep: dict) -> bool:
+    """True when the record to drop is two people run together ("Amy Finkelstein
+    Liran Einav" next to Amy Finkelstein): two or more name words follow the
+    kept researcher's surname, so deleting the row would lose the second person."""
+    def split(text: str) -> list[str]:
+        return [w for w in (_fold(x) for x in _NAME_SPLIT.split(text or "")) if w]
+
+    words = split(f"{drop['first_name'] or ''} {drop['last_name'] or ''}")
+    keep_words = set(split(f"{keep['first_name'] or ''} {keep['last_name'] or ''}"))
+    surnames = [w for w in split(keep["last_name"]) if w not in _NOT_A_NAME_WORD]
+    if not surnames or surnames[-1] not in words:
+        return False
+    surname = surnames[-1]
+    after = words[words.index(surname) + 1:]
+    extra = [w for w in after if len(w) >= 2 and w not in keep_words and w not in _NOT_A_NAME_WORD]
+    return len(extra) >= 2
+
+
 def paper_author_twins() -> dict:
     people = _researchers()
     papers = _papers_authors()
@@ -204,6 +243,14 @@ def paper_author_twins() -> dict:
                 continue
             drop, why = decision
             keep = b if drop is a else a
+            if frozenset({a["id"], b["id"]}) in NOT_SAME_PERSON:
+                review.append({"paper": pid, "a": (a["id"], _name(a)), "b": (b["id"], _name(b)),
+                               "why": "two people (checked by hand)"})
+                continue
+            if _names_another_person(drop, keep):
+                review.append({"paper": pid, "a": (a["id"], _name(a)), "b": (b["id"], _name(b)),
+                               "why": "name holds a second person"})
+                continue
             if partners[drop["id"]] > 1:
                 review.append({"paper": pid, "a": (a["id"], _name(a)), "b": (b["id"], _name(b)),
                                "why": "matches several authors"})
