@@ -79,8 +79,9 @@ export default function PrivacyPage() {
           picture link (from Google), the researchers you follow, the papers you track, your
           digest setting and when you last chose it, and which feed items were already sent to
           you. The papers you track are visible only to you. If you import papers from a BibTeX
-          file, your browser sends only the entries&rsquo; titles, authors, years and links to
-          find them; we do not store the file.
+          file, your browser removes abstracts, notes and file paths before sending the entries
+          to find them (a file in a layout it does not recognise is sent as it is), and we do
+          not keep the file.
         </p>
         <p>
           <strong>Weekly digest:</strong> for accounts created from 16 December 2026 the digest

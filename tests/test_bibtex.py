@@ -72,3 +72,31 @@ def test_garbage_and_limits(monkeypatch):
     monkeypatch.setattr(bibtex, "MAX_ENTRIES", 2)
     many = "".join(f"@misc{{k{i}, title={{T{i}}}}}\n" for i in range(5))
     assert len(parse_bibtex(many)) == 2
+
+
+def test_string_macros_that_double_stay_bounded_and_fast():
+    """@string{a1 = a0 # a0}, @string{a2 = a1 # a1}, ... doubles per line:
+    unbounded, 572 bytes expanded to 84 MB and 800 bytes to ~20 GB."""
+    import time
+
+    lines = ['@string{a0 = "xxxxxxxxxx"}']
+    lines += [f"@string{{a{i} = a{i - 1} # a{i - 1}}}" for i in range(1, 60)]
+    # Many fields and entries pasting the biggest macro in.
+    fields = ", ".join(f"f{i} = a59 # a59" for i in range(200))
+    lines += [f"@article{{k{j}, title = a59 # a59, author = a59, {fields}}}" for j in range(50)]
+    text = "\n".join(lines)
+    assert len(text) < 200_000
+    started = time.monotonic()
+    entries = parse_bibtex(text)
+    assert time.monotonic() - started < 5
+    # Entry 0 spends the file's expansion budget; later titles expand to
+    # nothing and are skipped as entries without a title.
+    assert 1 <= len(entries) <= 50
+    assert all(len(e.title) <= bibtex.MAX_VALUE_CHARS for e in entries)
+    assert entries[0].title == "x" * bibtex.MAX_VALUE_CHARS
+
+
+def test_only_needed_fields_are_kept():
+    reader = bibtex._Reader("@misc{k, title = {T}, abstract = {long}, file = {x.pdf}}")
+    reader.pos = reader.text.index(",") + 1
+    assert reader._fields("}", bibtex._KEEP_FIELDS) == {"title": "T"}

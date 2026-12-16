@@ -17,6 +17,14 @@ from dataclasses import dataclass, field
 
 # Most entries read from one file; the rest are ignored.
 MAX_ENTRIES = 2000
+# Limits on @string expansion: abbreviations that use each other with ``#``
+# double in size per line (a 600-byte file could expand to gigabytes). A value
+# stops growing at MAX_VALUE_CHARS, and once MAX_EXPANSION_CHARS of macro text
+# has been pasted in for one file, further macros expand to nothing.
+MAX_VALUE_CHARS = 10_000
+MAX_EXPANSION_CHARS = 2_000_000
+# Fields kept from an entry (the others are read past and dropped).
+_KEEP_FIELDS = {"title", "author", "year", "date", "doi", "url"}
 
 _SKIP_TYPES = {"comment", "preamble"}
 _ACCENTS = {
@@ -93,6 +101,7 @@ class _Reader:
         self.text = text
         self.pos = 0
         self.strings: dict[str, str] = {}
+        self.expansion_left = MAX_EXPANSION_CHARS
 
     def _skip_space(self) -> None:
         while self.pos < len(self.text) and self.text[self.pos].isspace():
@@ -136,23 +145,32 @@ class _Reader:
         return self.text[start:]
 
     def _value(self) -> str:
-        parts = []
+        parts: list[str] = []
+        size = 0
         while True:
             self._skip_space()
             if self.pos >= len(self.text):
                 break
             ch = self.text[self.pos]
             if ch == "{":
-                parts.append(self._braced())
+                part = self._braced()
             elif ch == '"':
-                parts.append(self._quoted())
+                part = self._quoted()
             else:
                 m = re.compile(r"[^\s,#}]+").match(self.text, self.pos)
                 if not m:
                     break
                 word = m.group(0)
                 self.pos = m.end()
-                parts.append(self.strings.get(word.lower(), word))
+                part = self.strings.get(word.lower())
+                if part is None:
+                    part = word
+                else:
+                    part = part[:max(0, min(self.expansion_left, MAX_VALUE_CHARS - size))]
+                    self.expansion_left -= len(part)
+            part = part[:max(0, MAX_VALUE_CHARS - size)]
+            parts.append(part)
+            size += len(part)
             self._skip_space()
             if self.pos < len(self.text) and self.text[self.pos] == "#":
                 self.pos += 1
@@ -160,7 +178,8 @@ class _Reader:
             break
         return "".join(parts)
 
-    def _fields(self, closer: str) -> dict[str, str]:
+    def _fields(self, closer: str, keep: set[str] | None = None) -> dict[str, str]:
+        """Fields up to the entry's closer; only the names in ``keep``, if given."""
         fields: dict[str, str] = {}
         while self.pos < len(self.text):
             self._skip_space()
@@ -179,7 +198,10 @@ class _Reader:
                 self.pos = nxt.start() if nxt else len(self.text)
                 continue
             self.pos = m.end()
-            fields[m.group(1).lower()] = self._value()
+            name = m.group(1).lower()
+            value = self._value()
+            if keep is None or name in keep:
+                fields[name] = value
         return fields
 
     def entries(self) -> list[BibEntry]:
@@ -206,7 +228,7 @@ class _Reader:
             if key_match:
                 key = key_match.group(1)
                 self.pos = key_match.end()
-            fields = self._fields(closer)
+            fields = self._fields(closer, _KEEP_FIELDS)
             title = latex_to_text(fields.get("title", ""))
             if not title:
                 continue

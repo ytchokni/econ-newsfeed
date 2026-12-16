@@ -200,6 +200,8 @@ export interface BibImportMatch {
   key: string;
   /** How it was found: same DOI, same title, or a similar title with the same authors. */
   match: "doi" | "title" | "similar_title";
+  /** Found by a short or generic title with no authors to confirm it: not ticked. */
+  review: boolean;
   tracked: boolean;
   paper: Omit<TrackedPaper, "doi">;
 }
@@ -207,7 +209,8 @@ export interface BibImportMatch {
 export interface BibImportPreview {
   entries: number;
   matched: BibImportMatch[];
-  unmatched: { key: string; title: string; year: string | null }[];
+  /** checked=false: the time limit for one file ran out before this entry was looked up. */
+  unmatched: { key: string; title: string; year: string | null; checked: boolean }[];
   tracked_count: number;
   max: number;
 }

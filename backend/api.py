@@ -939,6 +939,12 @@ def get_tracked_papers(request: Request, user: dict = Depends(get_current_user))
 # ones in one call. The file is read in memory and never stored or logged.
 BIB_IMPORT_MAX_CHARS = 1_000_000  # Caddy takes request bodies up to 1 MB
 BIB_IMPORT_LIMIT = "10/minute;60/hour"
+# Matching holds one request-pool connection for up to the time budget, so a
+# process runs at most this many previews at once (the others get 429 and
+# retry); DB_POOL_SIZE stays free for page requests.
+BIB_IMPORT_CONCURRENCY = 2
+BIB_IMPORT_TIME_BUDGET_SECONDS = 10.0
+_bib_import_slots = threading.BoundedSemaphore(BIB_IMPORT_CONCURRENCY)
 
 
 class BibImportRequest(BaseModel):
@@ -961,25 +967,35 @@ def preview_bib_import(request: Request, body: BibImportRequest,
     from backend.bibtex import parse_bibtex
     from backend.database.bib_import import get_paper_summaries, match_bib_entries
 
-    entries = parse_bibtex(body.bibtex)
-    with connection_scope():
-        matches = match_bib_entries(entries)
-        ids = list(dict.fromkeys(pid for pid, _ in matches if pid))
-        papers = get_paper_summaries(ids)
-        authors_by_pub = get_authors_for_papers(ids)
-        tracked = set(Database.get_tracked_paper_ids(user["id"]))
+    if not _bib_import_slots.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="Other imports are running; try again in a moment",
+                            headers={"Retry-After": "10"})
+    try:
+        entries = parse_bibtex(body.bibtex)
+        deadline = time.monotonic() + BIB_IMPORT_TIME_BUDGET_SECONDS
+        with connection_scope():
+            matches = match_bib_entries(entries, deadline=deadline)
+            ids = list(dict.fromkeys(m.paper_id for m in matches if m.paper_id))
+            papers = get_paper_summaries(ids)
+            authors_by_pub = get_authors_for_papers(ids)
+            tracked = set(Database.get_tracked_paper_ids(user["id"]))
+    finally:
+        _bib_import_slots.release()
     matched, unmatched, seen = [], [], set()
-    for entry, (paper_id, how) in zip(entries, matches):
+    for entry, match in zip(entries, matches):
+        paper_id = match.paper_id
         paper = papers.get(paper_id) if paper_id else None
         if paper is None:
-            unmatched.append({"key": entry.key, "title": entry.title, "year": entry.year})
+            unmatched.append({"key": entry.key, "title": entry.title, "year": entry.year,
+                              "checked": match.how != "not_checked"})
             continue
         if paper_id in seen:
             continue  # the file lists the paper twice
         seen.add(paper_id)
         matched.append({
             "key": entry.key,
-            "match": how,
+            "match": match.how,
+            "review": match.review,
             "tracked": paper_id in tracked,
             "paper": {
                 "id": paper_id,
@@ -994,7 +1010,8 @@ def preview_bib_import(request: Request, body: BibImportRequest,
             },
         })
     logging.getLogger("backend.api").info(
-        "bib import preview user=%s entries=%d matched=%d", user["id"], len(entries), len(matched))
+        "bib import preview user=%s entries=%d matched=%d not_checked=%d", user["id"], len(entries),
+        len(matched), sum(1 for u in unmatched if not u["checked"]))
     return {
         "entries": len(entries),
         "matched": matched,

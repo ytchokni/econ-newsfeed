@@ -286,6 +286,8 @@ def test_track_paper_refuses_past_the_limit_but_keeps_existing():
 
 # --- .bib import -----------------------------------------------------------
 
+from backend.database.bib_import import BibMatch  # noqa: E402
+
 BIB = """
 @article{a, title = {Firms and Workers}, author = {Lee, Ana}, doi = {10.1/x}}
 @article{b, title = {Firms and workers}, author = {Lee, Ana}}
@@ -303,7 +305,7 @@ def test_bib_preview_lists_matches_once_with_full_journal_names(client, signed_i
     summaries = {7: {"id": 7, "title": "Firms and Workers", "status": "revise_and_resubmit",
                      "venue": "ReStud", "year": "2026"}}
     with patch("backend.database.bib_import.match_bib_entries",
-               return_value=[(7, "doi"), (7, "title"), (None, None)]) as match, \
+               return_value=[BibMatch(7, "doi"), BibMatch(7, "title"), BibMatch()]) as match, \
          patch("backend.database.bib_import.get_paper_summaries", return_value=summaries), \
          patch("backend.api.get_authors_for_papers",
                return_value={7: [{"id": 2, "first_name": "Ana", "last_name": "Lee", "affiliation": None}]}), \
@@ -316,12 +318,13 @@ def test_bib_preview_lists_matches_once_with_full_journal_names(client, signed_i
     assert body["entries"] == 3
     assert body["tracked_count"] == 1 and body["max"] == 500
     assert body["matched"] == [{
-        "key": "a", "match": "doi", "tracked": False,
+        "key": "a", "match": "doi", "review": False, "tracked": False,
         "paper": {"id": 7, "title": "Firms and Workers", "status": "revise_and_resubmit",
                   "venue": "The Review of Economic Studies", "year": "2026",
                   "authors": [{"id": 2, "first_name": "Ana", "last_name": "Lee"}]},
     }]
-    assert body["unmatched"] == [{"key": "c", "title": "Not Here", "year": "2020"}]
+    assert body["unmatched"] == [{"key": "c", "title": "Not Here", "year": "2020", "checked": True}]
+    assert match.call_args.kwargs["deadline"] > 0
     # Counts only: the file's titles never reach the log.
     assert "Not Here" not in caplog.text and "Firms" not in caplog.text
 
@@ -345,3 +348,31 @@ def test_bulk_track_takes_at_most_the_limit_of_ids(client, signed_in):
                        headers=_auth_header())
     assert resp.status_code == 400
     signed_in.track_papers.assert_not_called()
+
+
+def test_bib_preview_reports_unchecked_entries_and_review_flags(client, signed_in):
+    signed_in.get_tracked_paper_ids.return_value = []
+    summaries = {7: {"id": 7, "title": "Introduction", "status": "working_paper", "venue": None, "year": None}}
+    with patch("backend.database.bib_import.match_bib_entries",
+               return_value=[BibMatch(7, "title", review=True), BibMatch(how="not_checked"), BibMatch()]), \
+         patch("backend.database.bib_import.get_paper_summaries", return_value=summaries), \
+         patch("backend.api.get_authors_for_papers", return_value={}):
+        body = client.post("/api/users/tracked-papers/import/preview", json={"bibtex": BIB},
+                           headers=_auth_header()).json()
+    assert body["matched"][0]["review"] is True
+    assert [u["checked"] for u in body["unmatched"]] == [False, True]
+
+
+def test_bib_preview_runs_a_few_at_a_time(client, signed_in):
+    import backend.api as api_module
+
+    taken = [api_module._bib_import_slots.acquire(blocking=False) for _ in range(api_module.BIB_IMPORT_CONCURRENCY)]
+    try:
+        assert all(taken)
+        resp = client.post("/api/users/tracked-papers/import/preview", json={"bibtex": BIB},
+                           headers=_auth_header())
+        assert resp.status_code == 429
+        assert resp.headers["Retry-After"] == "10"
+    finally:
+        for _ in taken:
+            api_module._bib_import_slots.release()

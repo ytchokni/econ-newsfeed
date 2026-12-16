@@ -14,11 +14,26 @@ Each entry is matched in three steps, stopping at the first that finds one:
    Judges" -> "Asylum Courts"). An entry without authors needs
    ``same_paper_title``: "Revisiting the impact of X" is not "The impact of X".
 
+Title matches (steps 2 and 3) of an entry with authors also need a shared
+surname: "Introduction" or "Essays in Macroeconomics" are the titles of many
+papers. Without authors there is nothing to check, so a short or generic
+title is matched but flagged ``review`` (the page does not tick it).
+
+Surnames compare as folded words without particles (van, de, von, ...);
+OpenAlex co-authors count only with their last name word, so first names
+such as "James" never make two author lists overlap.
+
+Step 3 runs at most MAX_SIMILAR_LOOKUPS FULLTEXT queries and stops at the
+caller's deadline; the entries it did not reach are reported ``not_checked``.
+
 The file itself is never stored: only matched paper ids leave this module.
 """
 from __future__ import annotations
 
+import re
+import time
 import unicodedata
+from dataclasses import dataclass
 
 from backend.bibtex import BibEntry
 from backend.database.connection import fetch_all
@@ -29,13 +44,83 @@ SIMILAR_TITLE_MIN = 0.9
 # ... or this close when every author of the entry (at least two) is on the paper.
 SAME_AUTHORS_TITLE_MIN = 0.8
 # FULLTEXT lookups per file (one per entry not matched by DOI or title).
-MAX_SIMILAR_LOOKUPS = 500
+MAX_SIMILAR_LOOKUPS = 100
 _CANDIDATES_PER_ENTRY = 5
+
+_PARTICLES = frozenset({
+    "van", "de", "der", "den", "von", "da", "di", "du", "le", "la", "del", "della",
+    "des", "dos", "das", "ten", "ter", "zu", "af", "al", "el", "bin", "ibn", "st",
+})
+# Titles shared by many works: a match on these alone is only a guess.
+_GENERIC_START = re.compile(
+    r"^(essays?|introduction|chapter|preface|conclusions?|appendix|abstract|"
+    r"foreword|editorial|comment|reply|discussion|book review|review of)\b",
+    re.IGNORECASE,
+)
+_GENERIC_MAX_WORDS = 4
+
+
+@dataclass(frozen=True)
+class BibMatch:
+    """How one entry was found: ``how`` is doi, title or similar_title with a
+    ``paper_id``; not_checked (time or lookup limit) or None without one.
+    ``review``: matched by a short or generic title alone, not preselected."""
+
+    paper_id: int | None = None
+    how: str | None = None
+    review: bool = False
 
 
 def _fold(name: str) -> str:
     text = unicodedata.normalize("NFKD", name or "")
     return "".join(c for c in text if not unicodedata.combining(c)).casefold().strip()
+
+
+def surname_words(name: str) -> set[str]:
+    """Comparable words of a surname: folded, hyphens split, no particles."""
+    words = re.split(r"[\s,\-\u2010-\u2015'\u2019.]+", _fold(name))
+    return {w for w in words if len(w) > 1 and w not in _PARTICLES}
+
+
+def _display_name_surname(display_name: str) -> set[str]:
+    """The last name word of an OpenAlex "First Middle Last" display name."""
+    words = [w for w in re.split(r"[\s.]+", _fold(display_name)) if w]
+    words = [w for w in words if w not in _PARTICLES and len(w) > 1]
+    return surname_words(words[-1]) if words else set()
+
+
+def is_generic_title(title: str) -> bool:
+    words = re.findall(r"\w+", title or "")
+    return len(words) <= _GENERIC_MAX_WORDS or bool(_GENERIC_START.match(title.strip()))
+
+
+def _paper_surnames(paper_ids: list[int]) -> dict[int, set[str]]:
+    if not paper_ids:
+        return {}
+    placeholders = ",".join(["%s"] * len(paper_ids))
+    names: dict[int, set[str]] = {}
+    for row in fetch_all(
+        f"""SELECT a.publication_id AS paper_id, r.last_name AS name
+            FROM authorship a JOIN researchers r ON r.id = a.researcher_id
+            WHERE a.publication_id IN ({placeholders})""",
+        tuple(paper_ids),
+    ):
+        names.setdefault(int(row["paper_id"]), set()).update(surname_words(row["name"] or ""))
+    for row in fetch_all(
+        f"""SELECT paper_id, display_name AS name FROM openalex_coauthors
+            WHERE paper_id IN ({placeholders})""",
+        tuple(paper_ids),
+    ):
+        names.setdefault(int(row["paper_id"]), set()).update(_display_name_surname(row["name"] or ""))
+    return names
+
+
+def _entry_surnames(entry: BibEntry) -> list[set[str]]:
+    return [words for words in (surname_words(a) for a in entry.authors) if words]
+
+
+def _shared_authors(bib_names: list[set[str]], paper_names: set[str]) -> int:
+    return sum(1 for words in bib_names if words & paper_names)
 
 
 def _match_dois(entries: list[BibEntry]) -> dict[int, int]:
@@ -63,75 +148,72 @@ def _match_dois(entries: list[BibEntry]) -> dict[int, int]:
     return found
 
 
-def _author_surnames(paper_ids: list[int]) -> dict[int, set[str]]:
-    if not paper_ids:
-        return {}
-    placeholders = ",".join(["%s"] * len(paper_ids))
-    rows = fetch_all(
-        f"""SELECT a.publication_id AS paper_id, r.last_name AS name
-            FROM authorship a JOIN researchers r ON r.id = a.researcher_id
-            WHERE a.publication_id IN ({placeholders})
-            UNION ALL
-            SELECT paper_id, display_name AS name FROM openalex_coauthors
-            WHERE paper_id IN ({placeholders})""",
-        tuple(paper_ids) * 2,
-    )
-    names: dict[int, set[str]] = {}
-    for row in rows:
-        words = _fold(row["name"] or "").replace("-", " ").split()
-        names.setdefault(int(row["paper_id"]), set()).update(words)
-    return names
+def _title_match(entry: BibEntry, paper_id: int, how: str, surnames: dict[int, set[str]]) -> BibMatch | None:
+    """A title match, checked against the entry's authors when it has any."""
+    bib_names = _entry_surnames(entry)
+    if bib_names:
+        if not _shared_authors(bib_names, surnames.get(paper_id, set())):
+            return None
+        return BibMatch(paper_id, how)
+    return BibMatch(paper_id, how, review=is_generic_title(entry.title))
 
 
-def _match_similar(entries: list[BibEntry], todo: list[int]) -> dict[int, int]:
+def _match_similar(entries: list[BibEntry], todo: list[int], deadline: float | None) -> dict[int, BibMatch]:
     from backend.enrichment.paper_merge import _title_similarity, same_paper_title
 
     candidates: dict[int, list[dict]] = {}
-    for i in todo[:MAX_SIMILAR_LOOKUPS]:
+    found: dict[int, BibMatch] = {}
+    for n, i in enumerate(todo):
+        if n >= MAX_SIMILAR_LOOKUPS or (deadline is not None and time.monotonic() >= deadline):
+            found[i] = BibMatch(how="not_checked")
+            continue
         candidates[i] = fetch_all(
             """SELECT id, title FROM papers
                WHERE MATCH(title, abstract) AGAINST (%s IN NATURAL LANGUAGE MODE)
                LIMIT %s""",
             (entries[i].title, _CANDIDATES_PER_ENTRY),
         )
-    surnames = _author_surnames(sorted({c["id"] for rows in candidates.values() for c in rows}))
-    found: dict[int, int] = {}
+    surnames = _paper_surnames(sorted({c["id"] for rows in candidates.values() for c in rows}))
     for i, rows in candidates.items():
         entry = entries[i]
-        bib_words = [set(_fold(name).replace("-", " ").split()) for name in entry.authors]
+        bib_names = _entry_surnames(entry)
         for row in rows:
+            paper_id = int(row["id"])
             if same_paper_title(row["title"], entry.title):
-                found[i] = row["id"]
-                break
-            names = surnames.get(row["id"], set())
-            shared = [words for words in bib_words if words & names]
+                match = _title_match(entry, paper_id, "similar_title", surnames)
+                if match:
+                    found[i] = match
+                    break
+                continue
+            shared = _shared_authors(bib_names, surnames.get(paper_id, set()))
             if not shared:
                 continue
             similarity = _title_similarity(row["title"], entry.title)
-            all_authors = len(bib_words) >= 2 and len(shared) == len(bib_words)
+            all_authors = len(bib_names) >= 2 and shared == len(bib_names)
             if similarity >= SIMILAR_TITLE_MIN or (all_authors and similarity >= SAME_AUTHORS_TITLE_MIN):
-                found[i] = row["id"]
+                found[i] = BibMatch(paper_id, "similar_title")
                 break
     return found
 
 
-def match_bib_entries(entries: list[BibEntry]) -> list[tuple[int | None, str | None]]:
-    """For each entry, ``(paper_id, how)`` with how in doi/title/similar_title,
-    or ``(None, None)`` when the site does not have the paper."""
-    result: list[tuple[int | None, str | None]] = [(None, None)] * len(entries)
+def match_bib_entries(entries: list[BibEntry], *, deadline: float | None = None) -> list[BibMatch]:
+    """One BibMatch per entry. ``deadline`` (time.monotonic()) bounds step 3."""
+    result = [BibMatch() for _ in entries]
     for i, paper_id in _match_dois(entries).items():
-        result[i] = (paper_id, "doi")
+        result[i] = BibMatch(int(paper_id), "doi")
 
-    todo = [i for i, (pid, _) in enumerate(result) if pid is None and has_title_identity(entries[i].title)]
+    todo = [i for i, m in enumerate(result) if m.paper_id is None and has_title_identity(entries[i].title)]
     by_title = find_papers_by_titles([entries[i].title for i in todo])
-    for i in todo:
-        row = by_title.get(entries[i].title)
-        if row:
-            result[i] = (int(row["id"]), "title")
+    title_ids = {i: int(by_title[entries[i].title]["id"]) for i in todo if by_title.get(entries[i].title)}
+    surnames = _paper_surnames(sorted(set(title_ids.values())))
+    for i, paper_id in title_ids.items():
+        match = _title_match(entries[i], paper_id, "title", surnames)
+        if match:
+            result[i] = match
 
-    todo = [i for i in todo if result[i][0] is None]
-    for i, paper_id in _match_similar(entries, todo).items():
-        result[i] = (int(paper_id), "similar_title")
+    todo = [i for i in todo if result[i].paper_id is None]
+    for i, match in _match_similar(entries, todo, deadline).items():
+        result[i] = match
     return result
 
 

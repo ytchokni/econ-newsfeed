@@ -18,10 +18,16 @@ type State =
   | { step: "preview"; fileName: string; preview: BibImportPreview; selected: Set<number> }
   | { step: "done"; message: string };
 
-/** Ticked at first: papers there is something left to track, not tracked yet. */
+/**
+ * Ticked at first: papers not tracked yet that have something left to track,
+ * unless only a short or generic title ("Introduction") with no authors in the
+ * file connects the entry to the paper.
+ */
 function preselect(matches: BibImportMatch[]): Set<number> {
   return new Set(
-    matches.filter((m) => !m.tracked && m.paper.status !== "published").map((m) => m.paper.id),
+    matches
+      .filter((m) => !m.tracked && !m.review && m.paper.status !== "published")
+      .map((m) => m.paper.id),
   );
 }
 
@@ -189,8 +195,9 @@ export default function BibImport({
             >
               choose a file
             </button>
-            . We find the papers that are on Econ Newsfeed and you pick which to track. Only titles,
-            authors, years and DOIs are sent; the file is not stored.
+            . We find the papers that are on Econ Newsfeed and you pick which to track. Abstracts,
+            notes and file paths are removed in your browser before the titles, authors, years and
+            links are matched; the file is not kept.
           </p>
           <input
             ref={inputRef}
@@ -236,6 +243,8 @@ function PreviewList({
   const { preview, selected, fileName } = state;
   const selectable = preview.matched.filter((m) => !m.tracked);
   const room = Math.max(0, preview.max - preview.tracked_count);
+  const notFound = preview.unmatched.filter((u) => u.checked);
+  const notChecked = preview.unmatched.filter((u) => !u.checked);
   return (
     <div className="mt-3">
       <p role="status" className="m-0 text-sm text-[var(--ink)]">
@@ -294,6 +303,7 @@ function PreviewList({
                       <span>{m.paper.authors.map((a) => a.last_name).join(", ")}</span>
                     )}
                     {m.match === "similar_title" && <span className="italic">similar title</span>}
+                    {m.review && <span className="italic">same title, no authors in the file to confirm</span>}
                     {m.tracked && <span className="font-semibold">already tracking</span>}
                   </span>
                 </label>
@@ -303,13 +313,20 @@ function PreviewList({
         </ul>
       )}
 
-      {preview.unmatched.length > 0 && (
+      {notChecked.length > 0 && (
+        <p className="mt-3 mb-0 text-xs text-[var(--muted)]">
+          {notChecked.length === 1 ? "1 entry was" : `${notChecked.length} entries were`} not checked:
+          one import looks up a limited number of titles. Import them again in a smaller file.
+        </p>
+      )}
+
+      {notFound.length > 0 && (
         <details className="mt-3">
           <summary className="text-xs text-[var(--muted)] cursor-pointer">
-            Not on Econ Newsfeed ({preview.unmatched.length})
+            Not on Econ Newsfeed ({notFound.length})
           </summary>
           <ul className="mt-2 mb-0 pl-5 text-xs text-[var(--muted)] space-y-1 max-h-[240px] overflow-y-auto">
-            {preview.unmatched.map((u, i) => (
+            {notFound.map((u, i) => (
               <li key={`${u.key}-${i}`}>{u.title}{u.year ? ` (${u.year})` : ""}</li>
             ))}
           </ul>
