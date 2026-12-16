@@ -149,14 +149,16 @@ export function useAuth() {
   const user = session?.user as
     | ({ name?: string | null; email?: string | null; image?: string | null } & {
         id?: string;
-        accessToken?: string;
       })
     | null;
+  const isAuthenticated = status === "authenticated";
 
   return {
     user: user ?? null,
-    isAuthenticated: status === "authenticated",
+    isAuthenticated,
     isLoading: status === "loading",
-    accessToken: user?.accessToken ?? null,
+    // Keys the signed-in SWR caches. There is no API token on the client:
+    // /api/me/* authenticates with the httpOnly session cookie.
+    userId: isAuthenticated ? user?.id ?? null : null,
   };
 }

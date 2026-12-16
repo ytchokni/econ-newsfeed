@@ -39,7 +39,7 @@ it("matches a dropped file, preselects papers with something left to track, and 
   (previewBibImport as jest.Mock).mockResolvedValue(preview);
   (trackPapers as jest.Mock).mockResolvedValue({ tracked: [7, 8], already_tracked: 0, over_limit: 0, not_found: 0, max: 500 });
   const onTracked = jest.fn();
-  render(<BibImport accessToken="tok" onTracked={onTracked} />);
+  render(<BibImport onTracked={onTracked} />);
 
   fireEvent.drop(screen.getByTestId("bib-dropzone"), { dataTransfer: { files: [bibFile()] } });
 
@@ -58,7 +58,7 @@ it("matches a dropped file, preselects papers with something left to track, and 
   expect(screen.getByText(/1 entry was not checked/)).toBeInTheDocument();
 
   await userEvent.setup().click(screen.getByRole("button", { name: "Track 2 papers" }));
-  expect(trackPapers).toHaveBeenCalledWith([7, 8], "tok");
+  expect(trackPapers).toHaveBeenCalledWith([7, 8]);
   expect(await screen.findByText("Now tracking 2 more papers.")).toBeInTheDocument();
   expect(onTracked).toHaveBeenCalledTimes(1);
 });
@@ -66,7 +66,7 @@ it("matches a dropped file, preselects papers with something left to track, and 
 it("lets the user change the selection", async () => {
   (previewBibImport as jest.Mock).mockResolvedValue(preview);
   (trackPapers as jest.Mock).mockResolvedValue({ tracked: [7, 8, 9], already_tracked: 0, over_limit: 0, not_found: 0, max: 500 });
-  render(<BibImport accessToken="tok" onTracked={jest.fn()} />);
+  render(<BibImport onTracked={jest.fn()} />);
   const user = userEvent.setup();
   await user.upload(screen.getByLabelText("BibTeX file"), bibFile());
   await screen.findByText(/Found 4 of 4/);
@@ -75,11 +75,11 @@ it("lets the user change the selection", async () => {
   expect(screen.getByRole("button", { name: "Track 0 papers" })).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "Select all" }));
   await user.click(screen.getByRole("button", { name: "Track 3 papers" }));
-  expect(trackPapers).toHaveBeenCalledWith([7, 8, 9], "tok");
+  expect(trackPapers).toHaveBeenCalledWith([7, 8, 9]);
 });
 
 it("refuses files that are not BibTeX without sending them", async () => {
-  render(<BibImport accessToken="tok" onTracked={jest.fn()} />);
+  render(<BibImport onTracked={jest.fn()} />);
   fireEvent.drop(screen.getByTestId("bib-dropzone"), { dataTransfer: { files: [bibFile("x", "paper.pdf")] } });
   expect(await screen.findByRole("alert")).toHaveTextContent("Please choose a BibTeX file (.bib).");
   expect(previewBibImport).not.toHaveBeenCalled();
@@ -87,7 +87,7 @@ it("refuses files that are not BibTeX without sending them", async () => {
 
 it("says so when the API is busy", async () => {
   (previewBibImport as jest.Mock).mockRejectedValue(new Error("API error: 429 Too Many Requests"));
-  render(<BibImport accessToken="tok" onTracked={jest.fn()} />);
+  render(<BibImport onTracked={jest.fn()} />);
   fireEvent.drop(screen.getByTestId("bib-dropzone"), { dataTransfer: { files: [bibFile()] } });
   expect(await screen.findByRole("alert")).toHaveTextContent("Too many imports");
   await waitFor(() => expect(screen.getByTestId("bib-dropzone")).toBeInTheDocument());
@@ -95,7 +95,7 @@ it("says so when the API is busy", async () => {
 
 it("explains an empty file", async () => {
   (previewBibImport as jest.Mock).mockResolvedValue({ ...preview, entries: 0, matched: [], unmatched: [] });
-  render(<BibImport accessToken="tok" onTracked={jest.fn()} />);
+  render(<BibImport onTracked={jest.fn()} />);
   fireEvent.drop(screen.getByTestId("bib-dropzone"), { dataTransfer: { files: [bibFile()] } });
   expect(await screen.findByRole("alert")).toHaveTextContent("No BibTeX entries with a title");
 });
@@ -106,7 +106,7 @@ it("does not tick a match found only by a generic title", async () => {
     paper: { id: 11, title: "Introduction", status: "working_paper" as const, venue: null, year: null, authors: [] },
   };
   (previewBibImport as jest.Mock).mockResolvedValue({ ...preview, entries: 1, matched: [generic], unmatched: [] });
-  render(<BibImport accessToken="tok" onTracked={jest.fn()} />);
+  render(<BibImport onTracked={jest.fn()} />);
   fireEvent.drop(screen.getByTestId("bib-dropzone"), { dataTransfer: { files: [bibFile()] } });
   expect(await screen.findByRole("checkbox", { name: /Introduction/ })).not.toBeChecked();
   expect(screen.getByText("same title, no authors in the file to confirm")).toBeInTheDocument();

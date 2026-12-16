@@ -133,9 +133,10 @@ export function buildAuthOptions(state: AuthRequestState, secret: string): NextA
           session.expires = new Date(Date.now() + sessionMaxAgeFor(false) * 1000).toISOString();
         }
         if (session.user) {
+          // No backend token here: the session is readable by page JavaScript.
+          // Signed-in API calls go through /api/me/*, which mints one on the
+          // server from the httpOnly session cookie (lib/me-proxy.ts).
           (session.user as { id?: string }).id = token.sub;
-          (session.user as { accessToken?: string }).accessToken =
-            encodeBackendJwt(token, secret);
         }
         return session;
       },

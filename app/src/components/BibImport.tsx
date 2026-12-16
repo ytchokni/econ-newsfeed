@@ -67,13 +67,7 @@ function errorText(e: unknown): string {
  * track the chosen ones. Abstracts and other fields are removed in the browser
  * before matching (lib/bibtex-slim.ts); the file is never stored.
  */
-export default function BibImport({
-  accessToken,
-  onTracked,
-}: {
-  accessToken: string;
-  onTracked: () => void;
-}) {
+export default function BibImport({ onTracked }: { onTracked: () => void }) {
   const [state, setState] = useState<State>({ step: "idle" });
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -100,7 +94,7 @@ export default function BibImport({
           return;
         }
         setState({ step: "working", message: "Looking for these papers on Econ Newsfeed…" });
-        const preview = await previewBibImport(bibtex, accessToken);
+        const preview = await previewBibImport(bibtex);
         if (preview.entries === 0) {
           setState({ step: "idle" });
           setError("No BibTeX entries with a title were found in this file.");
@@ -112,7 +106,7 @@ export default function BibImport({
         setError(errorText(e));
       }
     },
-    [accessToken],
+    [],
   );
 
   const onDrop = useCallback(
@@ -141,7 +135,7 @@ export default function BibImport({
     setError(null);
     setState({ step: "working", message: "Tracking papers…" });
     try {
-      const result = await trackPapers(ids, accessToken);
+      const result = await trackPapers(ids);
       const n = result.tracked.length;
       let message = n === 1 ? "Now tracking 1 more paper." : `Now tracking ${n} more papers.`;
       if (result.over_limit > 0) {
@@ -153,7 +147,7 @@ export default function BibImport({
       setState(state);
       setError(errorText(e));
     }
-  }, [accessToken, onTracked, state]);
+  }, [onTracked, state]);
 
   const reset = useCallback(() => {
     setError(null);

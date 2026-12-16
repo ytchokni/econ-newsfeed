@@ -195,7 +195,7 @@ export interface TrackedPaper {
   authors: { id: number; first_name: string; last_name: string }[];
 }
 
-/** A .bib entry found on the site (POST /api/users/tracked-papers/import/preview). */
+/** A .bib entry found on the site (POST /api/me/tracked-papers/import/preview). */
 export interface BibImportMatch {
   key: string;
   /** How it was found: same DOI, same title, or a similar title with the same authors. */

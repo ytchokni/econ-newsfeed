@@ -42,9 +42,12 @@ const nextConfig = {
   },
 
   async rewrites() {
+    // auth, admin and me/ are route handlers in this app. A rewrite listed here
+    // runs before dynamic routes such as api/me/[...path], so they must be
+    // left out of its pattern or the backend would answer them instead.
     return [
       {
-        source: "/api/:path((?!auth|admin).*)",
+        source: "/api/:path((?!auth|admin|me/).*)",
         destination: `${process.env.API_INTERNAL_URL || "http://localhost:8000"}/api/:path*`,
       },
     ];

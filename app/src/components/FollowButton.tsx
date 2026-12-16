@@ -12,9 +12,9 @@ export default function FollowButton({
   researcherId: number;
   size?: "sm" | "md";
 }) {
-  const { isAuthenticated, accessToken } = useAuth();
+  const { isAuthenticated, userId } = useAuth();
   const { openLoginModal } = useLoginModal();
-  const { data } = useFollowing(accessToken);
+  const { data } = useFollowing(userId);
 
   const isFollowing = data?.researcher_ids?.includes(researcherId) ?? false;
 
@@ -22,9 +22,9 @@ export default function FollowButton({
     async (e: React.MouseEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      if (!accessToken) return;
+      if (!userId) return;
 
-      const key = followingSwrKey(accessToken);
+      const key = followingSwrKey(userId);
       const currentIds = data?.researcher_ids ?? [];
 
       const newIds = isFollowing
@@ -34,16 +34,16 @@ export default function FollowButton({
 
       try {
         if (isFollowing) {
-          await unfollowResearcher(researcherId, accessToken);
+          await unfollowResearcher(researcherId);
         } else {
-          await followResearcher(researcherId, accessToken);
+          await followResearcher(researcherId);
         }
         mutate(key);
       } catch {
         mutate(key);
       }
     },
-    [accessToken, data, isFollowing, researcherId],
+    [userId, data, isFollowing, researcherId],
   );
 
   const sizeClasses =

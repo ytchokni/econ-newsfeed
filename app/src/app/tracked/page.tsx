@@ -98,29 +98,29 @@ function TrackedRow({ paper, onUntrack }: { paper: TrackedPaper; onUntrack: (id:
 }
 
 export default function TrackedPapersPage() {
-  const { isAuthenticated, isLoading, accessToken } = useAuth();
+  const { isAuthenticated, isLoading, userId } = useAuth();
   const { openLoginModal } = useLoginModal();
   const { mutate } = useSWRConfig();
-  const { data, error, mutate: mutateDetails } = useTrackedPaperDetails(accessToken);
-  const { data: prefs } = useNotificationPrefs(accessToken);
+  const { data, error, mutate: mutateDetails } = useTrackedPaperDetails(userId);
+  const { data: prefs } = useNotificationPrefs(userId);
   const { data: capabilities } = useCapabilities();
   const [untrackError, setUntrackError] = useState<string | null>(null);
 
   const handleUntrack = useCallback(
     async (paperId: number) => {
-      if (!accessToken || !data) return;
+      if (!userId || !data) return;
       setUntrackError(null);
       mutateDetails({ ...data, items: data.items.filter((p) => p.id !== paperId) }, false);
       try {
-        await untrackPaper(paperId, accessToken);
+        await untrackPaper(paperId);
       } catch {
         setUntrackError("Could not untrack that paper. Please try again.");
       } finally {
         mutateDetails();
-        mutate(trackedPapersSwrKey(accessToken));
+        mutate(trackedPapersSwrKey(userId));
       }
     },
-    [accessToken, data, mutate, mutateDetails],
+    [userId, data, mutate, mutateDetails],
   );
 
   if (isLoading) return null;
@@ -163,12 +163,11 @@ export default function TrackedPapersPage() {
         </p>
       )}
 
-      {accessToken && (
+      {userId && (
         <BibImport
-          accessToken={accessToken}
           onTracked={() => {
             mutateDetails();
-            mutate(trackedPapersSwrKey(accessToken));
+            mutate(trackedPapersSwrKey(userId));
           }}
         />
       )}

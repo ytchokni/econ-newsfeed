@@ -139,13 +139,13 @@ export function proxy(request: NextRequest) {
   return handlePage(request);
 }
 
-// /api/* (auth and admin are route handlers in this app, not proxied) keeps the
-// internal-key injection; every other path gets a CSP. Static assets, Next
+// /api/* (auth, admin and me/ are route handlers in this app, not proxied) keeps
+// the internal-key injection; every other path gets a CSP. Static assets, Next
 // internals and image/metadata files are excluded so they stay cacheable and
 // need no CSP. Matchers must be literals.
 export const config = {
   matcher: [
-    "/api/:path((?!auth|admin).*)",
+    "/api/:path((?!auth|admin|me/).*)",
     "/((?!api/|_next/static|_next/image|favicon.ico|icon.svg|apple-icon.png|robots.txt|sitemap.xml|sitemaps/).*)",
   ],
 };
