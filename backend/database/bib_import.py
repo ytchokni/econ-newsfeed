@@ -44,7 +44,7 @@ SIMILAR_TITLE_MIN = 0.9
 # ... or this close when every author of the entry (at least two) is on the paper.
 SAME_AUTHORS_TITLE_MIN = 0.8
 # FULLTEXT lookups per file (one per entry not matched by DOI or title).
-MAX_SIMILAR_LOOKUPS = 100
+MAX_SIMILAR_LOOKUPS = 250
 _CANDIDATES_PER_ENTRY = 5
 
 _PARTICLES = frozenset({
