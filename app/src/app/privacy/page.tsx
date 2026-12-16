@@ -93,6 +93,12 @@ export default function PrivacyPage() {
           about a day.
         </p>
         <p>
+          <strong>Signing out:</strong> when you sign out, we store a random identifier of that
+          sign-in with your account so it cannot be used again, and delete it after about 13
+          months. &ldquo;Sign out of all devices&rdquo; in your settings stores the time you
+          used it with your account.
+        </p>
+        <p>
           <strong>Legal basis:</strong> for your account and follows, providing the service you
           signed up for (Art. 6(1)(b) GDPR); for the weekly digest, if you asked for it, your
           consent (Art. 6(1)(a) GDPR), otherwise for accounts created before 16 December 2026
@@ -103,7 +109,12 @@ export default function PrivacyPage() {
         </p>
         <p>
           <strong>Cookies:</strong> we only set cookies needed to keep you signed in (and, for
-          administrators, an admin session) (§ 25(2) no. 2 TDDDG). If you answer the digest
+          administrators, an admin session) (§ 25(2) no. 2 TDDDG). The sign-in cookie lasts
+          until you close your browser and expires after 12 hours without a visit; if you tick
+          &ldquo;Remember me&rdquo;, it lasts 30 days from your last visit. Either way you must
+          sign in again a year after you signed in, and signing out deletes it at once. While
+          you sign in with Google, a cookie keeps your &ldquo;Remember me&rdquo; choice for at
+          most 10 minutes. If you answer the digest
           question with &ldquo;Not now&rdquo;, your browser&rsquo;s session storage remembers that
           until you close the tab, so we don&rsquo;t ask again on every page. There are no
           advertising or tracking cookies; the visitor statistics below use none.

@@ -151,6 +151,13 @@ class Settings:
                 (USER, "options"): "120/minute;2000/hour",
                 (LEGACY, "options"): "120/minute",
                 (SSR, "options"): "120/minute",
+                # Feed free-text search, on top of the data budget: each
+                # query runs FULLTEXT lookups and per-paper name matching.
+                (VISITOR, "search"): _env("RATE_LIMIT_SEARCH", "30/minute;300/hour"),
+                (DIRECT, "search"): _env("RATE_LIMIT_SEARCH_DIRECT", "10/minute;100/hour"),
+                (USER, "search"): "60/minute;1000/hour",
+                (LEGACY, "search"): "120/minute",
+                (SSR, "search"): "60/minute",
             },
         )
 
@@ -310,6 +317,16 @@ def _tier_of_key(key: str) -> str:
 def data_limit(key: str) -> str:
     tier = _tier_of_key(key)
     return settings.limits.get((tier, "data")) or settings.limits[(VISITOR, "data")]
+
+
+def search_limit(key: str) -> str:
+    tier = _tier_of_key(key)
+    return settings.limits.get((tier, "search")) or settings.limits[(VISITOR, "search")]
+
+
+def is_internal_or_not_search(request: Request) -> bool:
+    """Exempt from the search limit: internal calls and feed requests without a query."""
+    return not (request.query_params.get("search") or "").strip() or is_internal(request)
 
 
 def options_limit(key: str) -> str:

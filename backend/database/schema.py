@@ -76,15 +76,21 @@ REQUIRED_SCHEMA_QUERY = """SELECT (
             (TABLE_NAME = 'html_content' AND COLUMN_NAME = 'extracted_untruncated') OR
             (TABLE_NAME = 'researchers' AND COLUMN_NAME = 'hidden') OR
             (TABLE_NAME = 'researchers' AND COLUMN_NAME = 'institution_id') OR
-            (TABLE_NAME = 'user_notification_prefs' AND COLUMN_NAME = 'digest_choice_pending'))) = 7
+            (TABLE_NAME = 'user_notification_prefs' AND COLUMN_NAME = 'digest_choice_pending') OR
+            (TABLE_NAME = 'users' AND COLUMN_NAME = 'sessions_revoked_at'))) = 8
     AND (SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'html_content'
            AND INDEX_NAME IN ('idx_extraction_state', 'idx_extracted_at')) = 2
+    AND (SELECT COUNT(DISTINCT TABLE_NAME, INDEX_NAME) FROM information_schema.STATISTICS
+         WHERE TABLE_SCHEMA = DATABASE() AND INDEX_TYPE = 'FULLTEXT' AND
+           ((TABLE_NAME = 'papers' AND INDEX_NAME = 'ft_title_abstract') OR
+            (TABLE_NAME = 'researchers' AND INDEX_NAME = 'ft_name'))) = 2
     AND (SELECT COUNT(*) FROM information_schema.TABLES
          WHERE TABLE_SCHEMA = DATABASE()
            AND TABLE_NAME IN ('digest_deliveries', 'enrichment_daily_budget', 'institutions',
                               'researcher_affiliation_checks',
-                              'researcher_affiliation_changes', 'researcher_bio_quotes')) = 6
+                              'researcher_affiliation_changes', 'researcher_bio_quotes',
+                              'revoked_sessions')) = 7
 ) AS schema_ready"""
 
 
@@ -621,6 +627,8 @@ _TABLE_DEFINITIONS = {
             picture_url TEXT,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            -- "Sign out of all devices": sessions signed in until then are refused.
+            sessions_revoked_at DATETIME DEFAULT NULL,
             UNIQUE KEY uq_google_id (google_id),
             INDEX idx_email (email)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -656,6 +664,16 @@ _TABLE_DEFINITIONS = {
             PRIMARY KEY (user_id, event_id),
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
             FOREIGN KEY (event_id) REFERENCES feed_events(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """,
+    # Signed-out session ids (backend/database/sessions.py).
+    "revoked_sessions": """
+        CREATE TABLE IF NOT EXISTS revoked_sessions (
+            sid VARCHAR(64) NOT NULL PRIMARY KEY,
+            user_id INT NOT NULL,
+            revoked_at DATETIME NOT NULL,
+            INDEX idx_revoked_at (revoked_at),
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,
     "email_login_codes": """
@@ -812,6 +830,8 @@ def create_tables() -> None:
                         ("researcher_urls", "scrape_checked_at", "DATETIME DEFAULT NULL"),
                         ("scrape_log", "is_fetch_run", "BOOLEAN NOT NULL DEFAULT FALSE"),
                         ("scrape_log", "resumed_count", "INT NOT NULL DEFAULT 0"),
+                        # "Sign out of all devices" (backend/database/sessions.py).
+                        ("users", "sessions_revoked_at", "DATETIME DEFAULT NULL"),
                     ]
                     for table, col, definition in _migrations:
                         try:

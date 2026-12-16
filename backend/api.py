@@ -65,7 +65,8 @@ from backend.database import (
     reject_discovery as db_reject_discovery,
     get_recent_discoveries as db_get_recent_discoveries,
 )
-from backend.auth import get_current_user, optional_user_sync
+from backend.auth import current_session_sync, get_current_user, optional_user_sync
+from backend.database import sessions as session_store
 import backend.email_login as email_login
 import mysql.connector
 from backend import api_protection
@@ -74,9 +75,12 @@ from backend.api_protection import (
     data_limit,
     enforce_paging,
     is_internal,
+    is_internal_or_not_search,
     options_limit,
     rate_limit_key,
+    search_limit,
 )
+from backend.database.feed_search import MAX_QUERY_CHARS
 from backend.database.snapshots import STATUS_ORDER
 from backend.database.researchers import (
     get_bio_quote_sources,
@@ -831,6 +835,34 @@ async def get_me(user: dict = Depends(get_current_user)):
     }
 
 
+def _utcnow_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+@app.post("/api/users/sessions/end", status_code=204)
+def end_session(request: Request):
+    """Sign-out: refuse this session's tokens from now on.
+
+    The frontend calls it server-side when NextAuth signs a session out, so
+    a copy of the API token (it is readable by the page) stops working at
+    once instead of when it expires.
+    """
+    user, payload = current_session_sync(request)
+    sid = payload.get("sid")
+    if isinstance(sid, str) and sid:
+        with connection_scope():
+            session_store.revoke_session(sid, user["id"], _utcnow_naive())
+
+
+@app.post("/api/users/sessions/revoke-all", status_code=204)
+def revoke_all_sessions(request: Request):
+    """"Sign out of all devices": refuse every session signed in until now."""
+    user, _payload = current_session_sync(request)
+    with connection_scope():
+        session_store.revoke_all_sessions(user["id"], _utcnow_naive())
+    logging.getLogger("backend.api").info("User %s signed out of all devices", user["id"])
+
+
 @app.get("/api/users/following")
 def get_following(user: dict = Depends(get_current_user)):
     """List researcher IDs the current user follows."""
@@ -1033,6 +1065,7 @@ def verify_email_login_code(request: Request, body: EmailCodeVerifyBody):
 
 @app.get("/api/publications", response_model=PaginatedPublications)
 @limiter.shared_limit(data_limit, scope="data", exempt_when=is_internal)
+@limiter.limit(search_limit, exempt_when=is_internal_or_not_search)
 def list_publications(
     request: Request,
     response: Response,
@@ -1045,11 +1078,15 @@ def list_publications(
     until: str | None = Query(None),
     institution: str | None = Query(None),
     preset: str | None = Query(None),
-    search: str | None = Query(None, max_length=200),
+    search: str | None = Query(None, max_length=MAX_QUERY_CHARS),
     event_type: str | None = Query(None),
     jel_code: str | None = Query(None),
 ):
     """List feed events (new papers and status changes).
+
+    ``search`` finds words in titles, abstracts and author names (see
+    backend/database/feed_search.py); it has its own rate limit on top of the
+    shared data budget.
 
     Queries the feed_events table joined to papers. Only non-seed,
     non-published papers with known status generate events, so no

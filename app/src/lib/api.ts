@@ -413,6 +413,17 @@ export function useReviews(params: { has_corrections?: boolean; limit?: number; 
 
 // --- Authenticated API helpers ---
 
+let sessionEndedHandler: (() => void) | null = null;
+
+/**
+ * Called when the backend refuses this browser's session token: it expired,
+ * the account signed out of all devices, or the account is gone. AuthProvider
+ * signs the page out, so it stops showing a session that no longer works.
+ */
+export function onSessionEnded(handler: (() => void) | null): void {
+  sessionEndedHandler = handler;
+}
+
 async function fetchJsonAuth<T>(url: string, token: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
@@ -421,7 +432,10 @@ async function fetchJsonAuth<T>(url: string, token: string, init?: RequestInit):
       Authorization: `Bearer ${token}`,
     },
   });
-  if (res.status === 401) throw new Error("UNAUTHORIZED");
+  if (res.status === 401) {
+    sessionEndedHandler?.();
+    throw new Error("UNAUTHORIZED");
+  }
   if (!res.ok) throw new Error(`API error: ${res.status} ${res.statusText}`);
   if (res.status === 204) return undefined as T;
   return res.json();
@@ -461,6 +475,11 @@ export async function updateNotificationPrefs(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(prefs),
   });
+}
+
+/** End every session of this account, on every device (this one included). */
+export async function signOutEverywhere(token: string): Promise<void> {
+  await fetchJsonAuth("/api/users/sessions/revoke-all", token, { method: "POST" });
 }
 
 // --- Email-code login ---

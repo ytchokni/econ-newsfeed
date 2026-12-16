@@ -9,14 +9,16 @@ import { useAuth, useLoginModal } from "@/lib/auth";
 import { formatDate, formatDayUTC } from "@/lib/publication-utils";
 import type { FeedFilters, Publication } from "@/lib/types";
 import { joinInstitutions, splitInstitutions } from "@/lib/institution-list";
+import { searchTerms } from "@/lib/highlight";
 import {
   FEED_PAGE_SIZE,
   FEED_VIEW_PARAM,
-  FILTER_PARAM_KEYS,
+  MAX_SEARCH_CHARS,
   feedRequestFilters,
   filtersFromParams,
   parseFeedView,
   parseTab,
+  setFilterParams,
   type FeedView,
   type TabValue,
 } from "@/lib/feed-params";
@@ -69,10 +71,7 @@ function filtersToParams(
   params.set("tab", tab);
   if (view !== "for_you") params.set(FEED_VIEW_PARAM, view);
   if (page > 1) params.set("page", String(page));
-  for (const key of FILTER_PARAM_KEYS) {
-    const val = (filters as Record<string, string | undefined>)[key];
-    if (val) params.set(key, val);
-  }
+  setFilterParams(params, filters);
   return params;
 }
 
@@ -426,6 +425,15 @@ export default function NewsfeedContent() {
     handleFilterChange(!presetsApply && filters.preset ? { preset: filters.preset } : {});
   }, [presetsApply, filters.preset, handleFilterChange]);
 
+  // A search with no results: keep the words, drop the tab and other filters.
+  const searchEverything = useCallback(() => {
+    setDatePreset(null);
+    setActiveTab("all");
+    handleFilterChange({ search: filters.search });
+  }, [filters.search, handleFilterChange]);
+
+  const highlightTerms = useMemo(() => searchTerms(filters.search), [filters.search]);
+
   const drawerPresets = useMemo(
     () => (presetsApply ? drawerPresetsForTab(activeTab) : []),
     [presetsApply, activeTab]
@@ -617,8 +625,10 @@ export default function NewsfeedContent() {
         <div className="flex-1 min-w-[240px]">
           <SearchInput
             value={filters.search ?? ""}
-            onChange={(v) => handleFilterChange({ ...filters, search: v || undefined })}
-            placeholder="Search title, author, or field..."
+            onChange={(v) => handleFilterChange({ ...filters, search: v.trim() ? v : undefined })}
+            placeholder="Search titles, abstracts and authors…"
+            maxLength={MAX_SEARCH_CHARS}
+            slashShortcut
           />
         </div>
 
@@ -648,7 +658,7 @@ export default function NewsfeedContent() {
       {/* Results line */}
       <div className="mt-[18px] flex items-center gap-[14px]">
         {data && (
-          <p className="m-0 text-[13px] text-[var(--muted)]">
+          <p className="m-0 text-[13px] text-[var(--muted)]" aria-live="polite">
             {data.total === 0
               ? "No updates"
               : `Showing ${data.items.length.toLocaleString("en-US")} of ${data.total.toLocaleString("en-US")} updates`}
@@ -701,6 +711,28 @@ export default function NewsfeedContent() {
               }
               onClear={chips.length > 0 ? clearAll : undefined}
             />
+          ) : filters.search ? (
+            <EmptyState
+              message={`No updates match “${filters.search}”.`}
+              hint={
+                <span className="inline-flex flex-wrap justify-center gap-x-5 gap-y-2">
+                  {(activeTab !== "all" || chips.length > 1) && (
+                    <button
+                      onClick={searchEverything}
+                      className="text-[var(--accent)] bg-transparent border-none cursor-pointer"
+                    >
+                      Search all updates, without filters
+                    </button>
+                  )}
+                  <button
+                    onClick={() => handleFilterChange({ ...filters, search: undefined })}
+                    className="text-[var(--accent)] bg-transparent border-none cursor-pointer"
+                  >
+                    Clear the search
+                  </button>
+                </span>
+              }
+            />
           ) : (
             <EmptyState onClear={clearAll} />
           )
@@ -727,7 +759,7 @@ export default function NewsfeedContent() {
                 </div>
 
                 {pubs.map((pub) => (
-                  <PublicationCard key={pub.event_id ?? pub.id} publication={pub} />
+                  <PublicationCard key={pub.event_id ?? pub.id} publication={pub} highlight={highlightTerms} />
                 ))}
               </section>
             ))}
