@@ -31,8 +31,9 @@ find the reported rows and every other row with the same fault.
                           year, or the year its SSRN/arXiv/NBER link or DOI dates
                           it to, is more than two years before the event
   media_items             items a page lists only under a Media/Press/Interviews heading
-                          that produced a new_paper event: the event is deleted,
-                          and the paper too when no other page lists it
+                          that produced a new_paper event are listed; only the
+                          events passed with --media-event-ids (after review) are
+                          deleted, with the paper when no other page lists it
 
     poetry run python scripts/repair_spot_check_20261216.py                    # dry run, all steps
     poetry run python scripts/repair_spot_check_20261216.py --report plan.json # every action
@@ -79,6 +80,9 @@ REPORT: dict[str, list] = collections.defaultdict(list)
 WRONG_OPENALEX_IDS = {33620: "A5032932603"}
 # Confirmed namesakes matched to Vancouver initials: (paper, researcher).
 VANCOUVER_NAMESAKES = [(549826, 86202), (549826, 108482)]
+# media_items deletes only these reviewed events (and their papers when no
+# other page lists them); set by --media-event-ids.
+MEDIA_EVENT_IDS: set[int] = set()
 
 
 def _name(r: dict) -> str:
@@ -429,12 +433,18 @@ def media_items() -> dict:
              "(%d papers listed nowhere else)", len(pages), len(todo), sum(t["delete_paper"] for t in todo))
     _sample("media_items", todo, lambda t: f"event {t['event']} paper {t['paper']}"
                                            f"{' (delete paper)' if t['delete_paper'] else ''}: {t['title']!r} on {t['url']}")
+    allowed = MEDIA_EVENT_IDS
+    if rri.APPLY and not allowed:
+        log.info("  not applied: pass --media-event-ids with the reviewed events (the heading rule is a heuristic)")
     for t in todo:
+        if t["event"] not in allowed:
+            continue
         if t["delete_paper"]:
             rri._write(f"paper {t['paper']}", lambda cur, t=t: _delete_tree(cur, "papers", [t["paper"]]))
         else:
             rri._write(f"event {t['event']}", lambda cur, t=t: _delete_tree(cur, "feed_events", [t["event"]]))
-    return {"pages": len(pages), "events": len(todo), "papers_deleted": sum(t["delete_paper"] for t in todo)}
+    return {"pages": len(pages), "events": len(todo), "papers_deleted": sum(t["delete_paper"] for t in todo),
+            "allowed": len([t for t in todo if t["event"] in allowed])}
 
 
 STEP_ORDER = [paper_author_twins, wrong_openalex_ids, vancouver_bylines, split_names, title_punctuation,
@@ -449,7 +459,11 @@ def main(argv=None) -> dict:
     parser.add_argument("--report", help="write every planned action to this JSON file")
     parser.add_argument("--backup", help="with --apply: a new JSON-lines file for the replaced rows (required)")
     parser.add_argument("--undo", metavar="BACKUP", help="restore a --backup file (dry run unless --apply)")
+    parser.add_argument("--media-event-ids", metavar="ID,ID",
+                        help="media_items: delete only these reviewed new_paper events (default: list only)")
     args = parser.parse_args(argv)
+    if args.media_event_ids:
+        MEDIA_EVENT_IDS.update(int(x) for x in args.media_event_ids.split(",") if x.strip())
     rri.APPLY = args.apply
     if args.undo:
         counts = rri.undo(args.undo)

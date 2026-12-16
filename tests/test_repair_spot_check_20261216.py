@@ -42,3 +42,17 @@ def test_drop_side_leaves_unclear_pairs_for_review(a, b):
 ])
 def test_stored_vancouver_initials(given, looks, sure):
     assert repair._stored_vancouver(given) == (looks, sure)
+
+
+def test_media_items_never_applies_without_reviewed_event_ids(monkeypatch):
+    rows = {"pages": [{"url_id": 1, "url": "u"}],
+            "events": [{"id": 17814, "paper_id": 576075, "title": "Saab vänder sig till startups", "pages": 1}]}
+    calls = iter([rows["pages"], rows["events"], [{"raw_html": "<h3>Publikationer</h3><h3>Media</h3>"
+                                                   "<p>Saab vänder sig till startups</p>"}]])
+    monkeypatch.setattr(repair, "fetch_all", lambda *a, **k: next(calls))
+    writes = []
+    monkeypatch.setattr(repair.rri, "_write", lambda label, fn: writes.append(label) or True)
+    monkeypatch.setattr(repair.rri, "APPLY", True)
+    monkeypatch.setattr(repair, "MEDIA_EVENT_IDS", set())
+    result = repair.media_items()
+    assert result["events"] == 1 and result["allowed"] == 0 and writes == []

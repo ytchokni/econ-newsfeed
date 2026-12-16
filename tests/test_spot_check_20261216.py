@@ -439,6 +439,9 @@ TITLE = "Exchange-Rate Limit Cycles: A New Forecasting Benchmark"
     f"<header><h3>Media</h3></header><div><ul><li>{TITLE}</li></ul></div>",
     # A paragraph label ends the media section.
     f"<h1>Jane Doe</h1><h2>Blog</h2><p>post</p><p>Papers:</p><p>{TITLE}</p>",
+    f"<h2>Interviews</h2><p>x</p><div><strong>Publications</strong><p>{TITLE}</p></div>",
+    f"<h2>Media</h2><ul><li>Interview on TV</li></ul><p><b>Working Papers</b></p><ul><li>{TITLE}</li></ul>",
+    f"<nav><h3>Media</h3><a>x</a></nav><div><ul><li>{TITLE}</li></ul></div>",
     # No publications heading or label on the page: nothing is filtered.
     f"<h2>Blog</h2><p>post</p><p>{TITLE}</p>",
 ])
