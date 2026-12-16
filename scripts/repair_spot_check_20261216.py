@@ -185,7 +185,7 @@ def _drop_side(a: dict, b: dict) -> tuple[dict, str] | None:
 # M. Nakazawa next to Mariko Nakagawa.
 NOT_SAME_PERSON = {frozenset({150614, 66327}), frozenset({85189, 85191})}
 
-_NOT_A_NAME_WORD = {"ii", "iii", "iv", "jr", "sr", "et", "al", "last_name", "de", "da", "do", "dos", "das",
+_NOT_A_NAME_WORD = {"ii", "iii", "iv", "jr", "sr", "et", "al", "last_name", "last_name_missing", "author", "authors", "de", "da", "do", "dos", "das",
                     "del", "della", "der", "den", "di", "du", "la", "le", "van", "von", "y", "e", "and"}
 
 
@@ -198,21 +198,48 @@ def _fold(word: str) -> str:
     return word.strip(".,;:()").replace("ae", "a").replace("oe", "o").replace("ue", "u").replace("ss", "s")
 
 
+_IGNORED_WORDS = frozenset(_fold(w) for w in _NOT_A_NAME_WORD)
+
+
+def _spelling_variant(a: str, b: str) -> bool:
+    """Folded words that differ by at most two edits (Carillo/Carrillo, Yalç¼¶n/Yalcin)."""
+    if abs(len(a) - len(b)) > 2:
+        return False
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1] <= 2
+
+
 def _names_another_person(drop: dict, keep: dict) -> bool:
-    """True when the record to drop is two people run together ("Amy Finkelstein
-    Liran Einav" next to Amy Finkelstein): two or more name words follow the
-    kept researcher's surname, so deleting the row would lose the second person."""
+    """True when the record to drop is two people run together, so deleting its
+    row would lose the second person:
+      - the kept researcher's surname is among its given names and its own
+        surname is someone else's ("Daron Acemoglu" + "Restrepo" next to Daron
+        Acemoglu, the former-surname pairing), or
+      - two or more name words follow the kept surname ("Amy" + "Finkelstein
+        Liran Einav" next to Amy Finkelstein)."""
     def split(text: str) -> list[str]:
         return [w for w in (_fold(x) for x in _NAME_SPLIT.split(text or "")) if w]
 
-    words = split(f"{drop['first_name'] or ''} {drop['last_name'] or ''}")
     keep_words = set(split(f"{keep['first_name'] or ''} {keep['last_name'] or ''}"))
-    surnames = [w for w in split(keep["last_name"]) if w not in _NOT_A_NAME_WORD]
-    if not surnames or surnames[-1] not in words:
+    surnames = [w for w in split(keep["last_name"]) if w not in _IGNORED_WORDS]
+    if not surnames:
         return False
+    given = set(split(drop["first_name"]))
+    own = [w for w in split(drop["last_name"]) if len(w) >= 2 and w not in _IGNORED_WORDS]
+    if given & set(surnames) and any(
+            w not in keep_words and not any(_spelling_variant(w, s) for s in surnames) for w in own):
+        return True
+    words = split(f"{drop['first_name'] or ''} {drop['last_name'] or ''}")
     surname = surnames[-1]
+    if surname not in words:
+        return False
     after = words[words.index(surname) + 1:]
-    extra = [w for w in after if len(w) >= 2 and w not in keep_words and w not in _NOT_A_NAME_WORD]
+    extra = [w for w in after if len(w) >= 2 and w not in keep_words and w not in _IGNORED_WORDS]
     return len(extra) >= 2
 
 

@@ -44,6 +44,8 @@ def test_drop_side_leaves_unclear_pairs_for_review(a, b):
     (_r(1, "Ramón Adalid Y±diz", "Akkaya"), _r(2, "Ramón", "Adalid", True)),
     (_r(1, "Diego Kaenzig Adrien", "Bilal"), _r(2, "Diego Raoul", "Känzig", True)),
     (_r(1, "Davide Ticchi,rea", "Vindigni"), _r(2, "Davide", "Ticchi", True)),
+    (_r(1, "Daron Acemoglu", "Restrepo"), _r(2, "Daron", "Acemoglu", True)),   # "Acemoglu and Restrepo"
+    (_r(1, "Arthur Guillouzouic", "Le Corff"), _r(2, "Arthur", "Guillouzouic", True)),
 ])
 def test_records_that_hold_a_second_person_are_not_dropped(drop, keep):
     assert repair._names_another_person(drop, keep)
@@ -56,9 +58,15 @@ def test_records_that_hold_a_second_person_are_not_dropped(drop, keep):
     (_r(1, "R.", "Blundell et al."), _r(2, "Richard", "Blundell", True)),
     (_r(1, "F. D'Acunto", "Last_name"), _r(2, "Francesco", "D'Acunto", True)),
     (_r(1, "Дмитрий", "Кирпищиков"), _r(2, "Dmitry", "Kirpishchikov", True)),
-    (_r(1, "Arthur Guillouzouic", "Le Corff"), _r(2, "Arthur", "Guillouzouic", True)),
     (_r(1, "Patricio", "Domínguez"), _r(2, "Patricio", "Dominguez Rivera", True)),
     (_r(1, "C.", "Gibbs"), _r(2, "Chris", "Gibbs")),
+    (_r(33620, "Claudia C.", "Williamson"), _r(22175, "Claudia Williamson", "Kramer", True)),
+    (_r(1, "Max Friedrich", "Steinhardt"), _r(2, "Max F.", "Steinhardt", True)),
+    (_r(1, "Juliana Jaramillo", "Echeverri"), _r(2, "Juliana", "Jaramillo-Echeverri", True)),
+    (_r(1, "Mario Carrillo", "Carillo"), _r(2, "Mario", "Carrillo", True)),
+    (_r(1, "Arzu Kibris", "Author"), _r(2, "Arzu", "Kibris", True)),
+    (_r(1, "Ragnhild Schreiner", "Last_name_missing"), _r(2, "Ragnhild", "Schreiner", True)),
+    (_r(1, "M. Lorusso", "M. Lorusso"), _r(2, "Marco", "Lorusso", True)),
     (_r(1, "Jose-Victor", "Ríos Rull"), _r(2, "Jose-Victor", "Rios-Rull", True)),
     (_r(1, "Gabriel Chodorow", "Reich"), _r(2, "Gabriel", "Chodorow-Reich", True)),
 ])
@@ -93,13 +101,14 @@ def test_paper_author_twins_holds_two_people_and_fused_names(monkeypatch):
         _r(66327, "Anindya S", "Chakrabarti", True), _r(150614, "A.", "Chakraborti"),
         _r(1, "Amy", "Finkelstein", True), _r(2, "Amy", "Finkelstein Liran Einav"),
         _r(80843, "Chris", "Gibbs"), _r(108249, "C.", "Gibbs"),
+        _r(3, "Daron", "Acemoglu", True), _r(4, "Daron Acemoglu", "Restrepo"),
     ]}
     monkeypatch.setattr(repair, "_researchers", lambda: people)
     monkeypatch.setattr(repair, "_papers_authors",
-                        lambda: {380357: [66327, 150614], 513891: [1, 2], 7: [80843, 108249]})
+                        lambda: {380357: [66327, 150614], 513891: [1, 2], 7: [80843, 108249], 9: [3, 4]})
     writes = []
     monkeypatch.setattr(repair.rri, "_write", lambda label, fn: writes.append(label) or True)
     monkeypatch.setattr(repair.rri, "APPLY", True)
     result = repair.paper_author_twins()
     assert writes == ["paper 7: drop 108249"]
-    assert result["rows"] == 1 and result["review_pairs"] == 2
+    assert result["rows"] == 1 and result["review_pairs"] == 3
