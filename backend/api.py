@@ -24,6 +24,7 @@ from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 
 from backend.institutions import split_institution_list
+from backend.database.journal_names import display_venue
 from backend.database.connection import as_worker
 from backend.database import (
     connection_scope,
@@ -241,6 +242,10 @@ class PaginatedPublications(BaseModel):
     per_page: int
     pages: int
     researcher_count: int = 0
+    # The ``journal`` filter as received, and as the site shows it (full name,
+    # never an abbreviation), so the filter chip can name it.
+    journal: str | None = None
+    journal_name: str | None = None
 
 class ResearcherUrlResponse(BaseModel):
     id: int
@@ -557,7 +562,7 @@ def _format_publication(row: dict, authors: list[dict], coauthors: list[dict] | 
         "title": row['title'],
         "authors": authors,
         "year": row['year'],
-        "venue": row['venue'],
+        "venue": display_venue(row['venue']),
         "source_url": row['source_url'],
         "discovered_at": _iso_z(row.get('discovered_at')),
         "status": row.get('status'),
@@ -585,7 +590,7 @@ def _format_feed_event(row: dict, authors: list[dict], coauthors: list[dict] | N
         "old_title": row.get('old_title'),
         "new_title": row.get('new_title'),
         "event_date": _iso_z(row.get('created_at')),
-        "event_venue": row.get('event_venue', row.get('venue')),
+        "event_venue": display_venue(row.get('event_venue', row.get('venue'))),
         "event_source_url": row.get('event_source_url', row.get('source_url')),
     })
     return result
@@ -1234,6 +1239,8 @@ def list_publications(
         "per_page": per_page,
         "pages": pages,
         "researcher_count": researcher_count,
+        "journal": journal,
+        "journal_name": display_venue(journal.strip()) if journal and journal.strip() else None,
     }
 
 
@@ -1264,7 +1271,7 @@ def _build_publication_detail(publication_id: int, include_history: bool) -> dic
         result["history"] = [
             {
                 "status": s['status'],
-                "venue": s['venue'],
+                "venue": display_venue(s['venue']),
                 "abstract": s['abstract'],
                 "draft_url": s['draft_url'],
                 "draft_url_status": s['draft_url_status'],
@@ -1282,7 +1289,7 @@ def _build_publication_detail(publication_id: int, include_history: bool) -> dic
                 "old_status": fe['old_status'],
                 "new_status": fe['new_status'],
                 "created_at": _iso_z(fe['created_at']),
-                "event_venue": fe.get('event_venue', row.get('venue')),
+                "event_venue": display_venue(fe.get('event_venue', row.get('venue'))),
                 "event_source_url": fe.get('event_source_url', row.get('source_url')),
             }
             for fe in history_feed_events

@@ -10,6 +10,7 @@ import resend
 
 from backend.database import Database
 from backend.database.users import record_digest_delivery
+from backend.database.journal_names import display_venue
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +121,7 @@ def _status_text(status: str | None) -> str:
 
 
 def _with_venue(text: str, status: str | None, venue: str | None) -> str:
-    venue = (venue or "").strip()
+    venue = (display_venue(venue) or "").strip()
     if venue and status in _VENUE_STATUSES:
         return f"{text} at {venue}"
     return text

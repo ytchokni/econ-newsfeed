@@ -4,7 +4,8 @@ from __future__ import annotations
 import os
 
 
-from backend.database.top_presets import journal_key, journal_key_sql
+from backend.database.top_presets import journal_key_sql
+from backend.database.journal_names import journal_filter_terms
 
 
 def escape_like(value: str) -> str:
@@ -109,14 +110,29 @@ def journal_equals_clause(col: str, journal: str) -> tuple[str, list[str]]:
     """Match one journal, as named on a feed card (see ``top_presets.journal_key``).
 
     Equality of keys, never substrings, so "Journal of Finance" leaves out
-    "Journal of Finance: Insights and Perspectives". A name with no key
-    (punctuation only) matches nothing.
+    "Journal of Finance: Insights and Perspectives". A listed journal's full
+    name and abbreviations are one journal (``journal_names``), so the
+    full name shown on a card also finds rows stored as "JOLE". A name with no
+    key (punctuation only) matches nothing.
     """
-    key = journal_key(journal)
-    if not key:
+    terms = journal_filter_terms(journal)
+    if not terms:
         return "1 = 0", []
-    expression, params = journal_key_sql(col)
-    return f"{expression} = %s", [*params, key]
+    expression, key_params = journal_key_sql(col)
+    clauses: list[str] = []
+    params: list[str] = []
+    plain = [key for key, case_pattern, _ in terms if case_pattern is None]
+    if plain:
+        clauses.append(f"{expression} IN ({', '.join(['%s'] * len(plain))})")
+        params += [*key_params, *plain]
+    for key, case_pattern, wanted in terms:
+        if case_pattern is None:
+            continue
+        # 2-3 letter abbreviations count only in capitals ("RED", not "Red").
+        negate = "" if wanted else "NOT "
+        clauses.append(f"({expression} = %s AND {negate}REGEXP_LIKE({col}, %s, 'c'))")
+        params += [*key_params, key, case_pattern]
+    return "(" + " OR ".join(clauses) + ")", params
 
 
 def top5_and_field_venue_clause(col: str = "p.venue") -> tuple[str, list[str]]:

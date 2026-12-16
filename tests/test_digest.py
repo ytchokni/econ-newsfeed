@@ -203,10 +203,10 @@ def test_digest_labels_come_from_the_event_not_the_paper():
     assert "(New working paper)" in html
     assert "(New work in progress)" in html
     assert "(Revise &amp; Resubmit → Accepted at Econometrica)" in html
-    assert "(Working Paper → Reject &amp; Resubmit at QJE)" in html
+    assert "(Working Paper → Reject &amp; Resubmit at The Quarterly Journal of Economics)" in html
     # Paper 5: one item, labelled new, at its latest status.
     assert html.count("Efficient Deployment of Police Resources") == 1
-    assert "(New paper · Revise &amp; Resubmit at AER)" in html
+    assert "(New paper · Revise &amp; Resubmit at American Economic Review)" in html
     # The papers' current statuses must not leak into the labels.
     assert "(Accepted)" not in html and "(Published)" not in html
 
@@ -220,7 +220,7 @@ def test_digest_text_part_uses_the_same_event_labels():
     assert "- Names and Assimilation (Revise & Resubmit → Accepted at Econometrica)" in text
     assert "- Assimilation Across Destinations (New working paper)" in text
     assert text.count("Efficient Deployment of Police Resources") == 1
-    assert "(New paper · Revise & Resubmit at AER)" in text
+    assert "(New paper · Revise & Resubmit at American Economic Review)" in text
 
 
 @pytest.mark.parametrize("events, expected", [
@@ -229,9 +229,9 @@ def test_digest_text_part_uses_the_same_event_labels():
     ([{"event_type": "new_paper", "new_status": "accepted", "venue": "  "}],
      "New paper · Accepted"),
     ([{"event_type": "status_change", "old_status": None, "new_status": "accepted",
-       "venue": "JPE"}], "Now Accepted at JPE"),
+       "venue": "JPE"}], "Now Accepted at Journal of Political Economy"),
     ([{"event_type": "status_change", "old_status": "accepted", "new_status": None,
-       "status": "published", "venue": "JPE"}], "Accepted → Published at JPE"),
+       "status": "published", "venue": "JPE"}], "Accepted → Published at Journal of Political Economy"),
 ])
 def test_event_label_edge_cases(events, expected):
     assert _event_label(events) == expected

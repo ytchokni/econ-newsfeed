@@ -159,3 +159,25 @@ describe("filtering the feed by a card's journal", () => {
     expect(screen.queryByRole("button", JOURNAL_CHIP)).not.toBeInTheDocument();
   });
 });
+
+it("names an abbreviated journal link by its full name", async () => {
+  (global.fetch as jest.Mock).mockImplementation((url: string) => {
+    if (url.includes("/api/filter-options")) {
+      return Promise.resolve({ ok: true, json: async () => ({ institutions: [], positions: [], fields: [] }) });
+    }
+    if (url.includes("/api/jel-codes")) {
+      return Promise.resolve({ ok: true, json: async () => ({ items: [] }) });
+    }
+    return Promise.resolve({
+      ok: true,
+      json: async () => ({ ...page, journal: "JOLE", journal_name: "Journal of Labor Economics" }),
+    });
+  });
+  setUrl("/?tab=publications&journal=JOLE");
+  renderFeed();
+
+  expect(await screen.findByRole("button", JOURNAL_CHIP)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Remove Journal: JOLE" })).not.toBeInTheDocument();
+  // The URL keeps the key it was given.
+  expect(lastPublicationsParams().get("journal")).toBe("JOLE");
+});
