@@ -230,7 +230,8 @@ def _source_pages(paper_ids: list[int]) -> dict[int, list[str]]:
             tuple(chunk),
         )
         archived = fetch_all(
-            f"""SELECT pu.paper_id, hs.id AS source_id, hs.raw_html_compressed AS html
+            f"""SELECT pu.paper_id, hs.id AS source_id, hs.raw_html_compressed AS html,
+                       hs.text_compressed AS text
                 FROM paper_urls pu
                 JOIN researcher_urls ru ON ru.url = pu.url
                 JOIN html_snapshots hs ON hs.url_id = ru.id
@@ -243,8 +244,9 @@ def _source_pages(paper_ids: list[int]) -> dict[int, list[str]]:
                 if cache_key not in cache:
                     html = row['html']
                     if kind == 'archived':
+                        # Snapshots written since page history keep text, not HTML.
                         try:
-                            html = zlib.decompress(html).decode('utf-8', errors='replace')
+                            html = zlib.decompress(row.get('text') or html).decode('utf-8', errors='replace')
                         except (zlib.error, TypeError):
                             html = ''
                     cache[cache_key] = _normalize_html_for_matching(html or '')

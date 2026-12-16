@@ -184,27 +184,28 @@ class TestArchiveSnapshot:
 
     @patch("backend.pipeline.html_fetcher.fetch_one")
     @patch("backend.pipeline.html_fetcher.execute_query")
-    def test_archives_when_prior_row_exists(self, mock_execute, mock_fetch):
-        """Should compress and store old raw_html when a prior row exists."""
-        old_html = "<html>old content</html>"
+    def test_archives_text_when_prior_row_exists(self, mock_execute, mock_fetch):
+        """Stores the old version's text, compressed, with when it was first and last fetched."""
         mock_fetch.return_value = {
-            "raw_html": old_html,
+            "content": "Old text of the page",
             "content_hash": "old_text_hash",
             "timestamp": "2026-03-01 12:00:00",
+            "content_changed_at": "2026-02-01 08:00:00",
         }
 
         HTMLFetcher.archive_snapshot(url_id=1)
 
         mock_execute.assert_called_once()
-        call_args = mock_execute.call_args[0]
-        assert "INSERT IGNORE INTO html_snapshots" in call_args[0]
-        params = call_args[1]
+        sql, params = mock_execute.call_args[0]
+        assert "INSERT IGNORE INTO html_snapshots" in sql
+        assert "raw_html" not in mock_fetch.call_args[0][0]  # the fetch path never reads raw HTML
         assert params[0] == 1  # url_id
         assert params[1] == "old_text_hash"  # text_content_hash
-        expected_html_hash = hashlib.sha256(old_html.encode("utf-8")).hexdigest()
-        assert params[2] == expected_html_hash  # raw_html_hash
-        assert zlib.decompress(params[3]).decode("utf-8") == old_html  # compressed blob
-        assert params[4] == "2026-03-01 12:00:00"  # snapshot_at
+        assert params[2] == hashlib.sha256(b"Old text of the page").hexdigest()
+        assert params[3] == b""  # raw_html_compressed: not kept any more
+        assert zlib.decompress(params[4]).decode("utf-8") == "Old text of the page"
+        assert params[5] == "2026-03-01 12:00:00"  # snapshot_at: last seen
+        assert params[6] == "2026-02-01 08:00:00"  # first_seen_at
 
     @patch("backend.pipeline.html_fetcher.fetch_one")
     @patch("backend.pipeline.html_fetcher.execute_query")
@@ -218,27 +219,38 @@ class TestArchiveSnapshot:
 
     @patch("backend.pipeline.html_fetcher.fetch_one")
     @patch("backend.pipeline.html_fetcher.execute_query")
-    def test_no_archive_when_raw_html_null(self, mock_execute, mock_fetch):
-        """Legacy rows with raw_html=NULL should be skipped with a warning."""
+    def test_legacy_row_without_text_archives_text_of_raw_html(self, mock_execute, mock_fetch):
+        mock_fetch.return_value = {"content": None, "content_hash": "h", "timestamp": "t",
+                                   "content_changed_at": None}
+        with patch.object(HTMLFetcher, "get_raw_html", return_value="<html><body><p>Old paper</p></body></html>"):
+            HTMLFetcher.archive_snapshot(url_id=1)
+        params = mock_execute.call_args[0][1]
+        assert zlib.decompress(params[4]).decode("utf-8") == "Old paper"
+
+    @patch("backend.pipeline.html_fetcher.fetch_one")
+    @patch("backend.pipeline.html_fetcher.execute_query")
+    def test_no_archive_when_nothing_stored(self, mock_execute, mock_fetch):
+        """Rows with neither text nor raw_html are skipped with a warning."""
         mock_fetch.return_value = {
-            "raw_html": None,
+            "content": None,
             "content_hash": "some_hash",
             "timestamp": "2026-03-01 12:00:00",
+            "content_changed_at": None,
         }
 
-        with patch("backend.pipeline.html_fetcher.logging.warning") as mock_warn:
+        with patch.object(HTMLFetcher, "get_raw_html", return_value=None), \
+             patch("backend.pipeline.html_fetcher.logging.warning") as mock_warn:
             HTMLFetcher.archive_snapshot(url_id=1)
 
         mock_execute.assert_not_called()
         mock_warn.assert_called_once()
-        assert "NULL" in mock_warn.call_args[0][0] or "null" in str(mock_warn.call_args).lower()
 
     @patch("backend.pipeline.html_fetcher.fetch_one")
     @patch("backend.pipeline.html_fetcher.execute_query", side_effect=Exception("DB error"))
     def test_archive_failure_doesnt_raise(self, mock_execute, mock_fetch):
         """Archive errors should be logged, not raised."""
         mock_fetch.return_value = {
-            "raw_html": "<html>old</html>",
+            "content": "old",
             "content_hash": "hash",
             "timestamp": "2026-03-01 12:00:00",
         }
@@ -251,7 +263,7 @@ class TestArchiveSnapshot:
     def test_duplicate_archive_ignored(self, mock_execute, mock_fetch):
         """Calling archive twice with same content should not error (INSERT IGNORE)."""
         mock_fetch.return_value = {
-            "raw_html": "<html>old</html>",
+            "content": "old",
             "content_hash": "same_hash",
             "timestamp": "2026-03-01 12:00:00",
         }

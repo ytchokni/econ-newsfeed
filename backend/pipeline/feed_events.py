@@ -54,30 +54,40 @@ def _normalize_html_for_matching(raw_html: str) -> str:
 
 
 def _get_previous_snapshot_html(cursor, url: str) -> str | None:
-    """Fetch, decompress, and normalize the previous HTML snapshot for a URL.
+    """Fetch, decompress, and normalize the previous version of a page.
 
     Returns normalized text (see _normalize_html_for_matching), or None if no
     previous snapshot exists. Designed to be called once per URL (before the
     publication loop), not once per publication.
 
-    html_snapshots archives the *old* raw_html each time a fetch overwrites
-    html_content (HTMLFetcher.archive_snapshot), so the most-recent snapshot
-    already is the previous page state — no OFFSET needed.
+    html_snapshots archives the version html_content held each time a fetch
+    overwrites it (HTMLFetcher.archive_snapshot). The previous version is the
+    one the last extraction read (its hash is html_content.extracted_hash,
+    still unchanged while events are emitted), the same version the diff
+    compares with (HTMLFetcher.get_previous_text); without one, the most
+    recent snapshot. Rows written since page history hold text, older rows
+    raw HTML.
     """
     cursor.execute(
-        """SELECT hs.raw_html_compressed
+        """SELECT hs.raw_html_compressed, hs.text_compressed
            FROM html_snapshots hs
            JOIN researcher_urls ru ON ru.id = hs.url_id
+           LEFT JOIN html_content hc ON hc.url_id = hs.url_id
            WHERE ru.url = %s
-           ORDER BY hs.snapshot_at DESC
+           ORDER BY (hs.text_content_hash <=> hc.extracted_hash) DESC, hs.snapshot_at DESC, hs.id DESC
            LIMIT 1""",
         (url,),
     )
     row = cursor.fetchone()
-    if not row or not row[0]:
+    if not row:
         return None
+    raw_compressed, text_compressed = row[0], row[1] if len(row) > 1 else None
     try:
-        raw = zlib.decompress(row[0]).decode("utf-8", errors="replace")
+        if text_compressed:
+            return _normalize_for_matching(zlib.decompress(text_compressed).decode("utf-8", errors="replace"))
+        if not raw_compressed:
+            return None
+        raw = zlib.decompress(raw_compressed).decode("utf-8", errors="replace")
         return _normalize_html_for_matching(raw)
     except Exception:
         return None
@@ -123,26 +133,51 @@ def _load_paper_facts(cursor, paper_id: int) -> dict | None:
 
 class FeedEventEmitter:
     @staticmethod
-    def emit_new_paper_events(results, url: str, is_seed: bool = False, event_date: datetime | None = None) -> int:
-        """Create new_paper feed events for save results. Returns count of events created."""
+    def emit_new_paper_events(results, url: str, is_seed: bool = False, event_date: datetime | None = None,
+                              *, first_seen=None, history=None) -> int:
+        """Create new_paper feed events for save results. Returns count of events created.
+
+        first_seen: on a page's first extraction, the titles that were not on
+        the version first fetched (backend.pipeline.page_history.LateTitles).
+        That version is then the baseline, each event is dated when its title
+        first appeared, and the snapshot guard needs one archived version, not
+        two (feed_events.first_seen_baseline).
+
+        history: the page's versions since its last extraction
+        (page_history.history_since_extraction): each event is dated when
+        the first version listing its title was fetched, not at event_date.
+        """
         if is_seed or not results:
             return 0
 
-        created_at = event_date or datetime.now(timezone.utc)
+        default_created_at = event_date or datetime.now(timezone.utc)
         events_created = 0
         with get_connection() as conn:
-            cursor = conn.cursor(buffered=True)
-            has_baseline = _url_has_baseline(cursor, url)
-            prev_html_normalized = _get_previous_snapshot_html(cursor, url)
-            cursor.close()
+            if first_seen is not None:
+                has_baseline = True
+                prev_html_normalized = first_seen.baseline_text
+            else:
+                cursor = conn.cursor(buffered=True)
+                has_baseline = _url_has_baseline(cursor, url)
+                prev_html_normalized = _get_previous_snapshot_html(cursor, url)
+                cursor.close()
 
             for r in results:
+                dating = first_seen if first_seen is not None else history
+                created_at = (dating.appeared_at(r.title, default_created_at)
+                              if dating is not None else default_created_at)
                 if not r.status or r.status == 'published':
                     continue
                 if not has_baseline:
                     logging.info("Suppressed new_paper event for '%s': source URL lacks baseline snapshots", r.title)
                     continue
-                if _title_in_previous_snapshot(r.title, prev_html_normalized):
+                if first_seen is not None:
+                    # late_titles already checked the first version, word by word.
+                    if r.title not in first_seen:
+                        logging.info("Suppressed new_paper event for '%s': listed when the page was first fetched",
+                                     r.title)
+                        continue
+                elif _title_in_previous_snapshot(r.title, prev_html_normalized):
                     logging.info("Suppressed new_paper event for '%s': title found in previous HTML snapshot", r.title)
                     continue
 
@@ -165,10 +200,10 @@ class FeedEventEmitter:
                 cursor.execute(
                     """INSERT INTO feed_events
                        (paper_id, event_type, new_status, created_at,
-                        event_venue, event_source_url, event_metadata_captured)
+                        event_venue, event_source_url, event_metadata_captured, first_seen_baseline)
                        VALUES (%s, 'new_paper', %s, %s,
-                               (SELECT venue FROM papers WHERE id = %s), %s, TRUE)""",
-                    (r.paper_id, r.status, created_at, r.paper_id, url),
+                               (SELECT venue FROM papers WHERE id = %s), %s, TRUE, %s)""",
+                    (r.paper_id, r.status, created_at, r.paper_id, url, first_seen is not None),
                 )
                 events_created += 1
                 cursor.close()

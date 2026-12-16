@@ -19,13 +19,14 @@ class TestSnapshotGuardTrigger:
     def test_feed_events_snapshot_guard_trigger_exists(self, db):
         rows = db.fetch_all("SHOW TRIGGERS LIKE 'feed_events'")
         names = {r.get("Trigger") for r in rows}
-        if "trg_feed_events_snapshot_guard" not in names and not _can_see_triggers(db):
+        from backend.database.schema import SNAPSHOT_GUARD_TRIGGER
+        if SNAPSHOT_GUARD_TRIGGER not in names and not _can_see_triggers(db):
             # MySQL lists only triggers the user holds TRIGGER on; the daily
             # check's SELECT-only user cannot see them, and granting TRIGGER
             # would let it drop them. scripts/monitor.py checks it as root.
             pytest.skip("this database user lacks the TRIGGER privilege needed to see triggers")
-        assert "trg_feed_events_snapshot_guard" in names, (
-            "trg_feed_events_snapshot_guard is missing — the DB-level new_paper "
+        assert SNAPSHOT_GUARD_TRIGGER in names, (
+            f"{SNAPSHOT_GUARD_TRIGGER} is missing — the DB-level new_paper "
             "guard does not exist (MySQL error 1419? see PR #158: the container "
             "needs --log-bin-trust-function-creators=1). Triggers present: "
             f"{sorted(n for n in names if n)}"

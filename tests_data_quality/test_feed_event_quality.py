@@ -16,12 +16,16 @@ FEED_EVENT_RULES_SINCE = os.environ.get("FEED_EVENT_RULES_SINCE", "2026-11-28")
 
 
 class TestNewPaperBaselineGuard:
-    """Every new_paper event's source URL must have had >= 2 HTML snapshots.
+    """Every new_paper event's source URL must have >= 2 HTML snapshots
+    (one for an event dated from the page's first-seen version,
+    feed_events.first_seen_baseline), as the snapshot guard trigger demands.
 
     Guards the FE#3187 incident: an event inserted for a URL with zero
     snapshots (the DB trigger did not exist in prod for months, PR #158).
-    The 1-hour slack covers the snapshot archived by the same fetch that
-    triggered the event (event_date is the fetch timestamp since PR #144).
+    Snapshots are not compared with the event date: extraction prunes the
+    older ones (backend.pipeline.page_history.prune_page_history, which
+    keeps the newest two), and events are dated when their title appeared,
+    which can be before the newest snapshot.
     """
 
     def test_no_new_paper_events_without_snapshot_baseline(self, db):
@@ -36,9 +40,8 @@ class TestNewPaperBaselineGuard:
                   FROM researcher_urls ru
                   JOIN html_snapshots hs ON hs.url_id = ru.id
                   WHERE ru.url = p.source_url
-                    AND hs.snapshot_at <= fe.created_at + INTERVAL 1 HOUR
                   GROUP BY ru.id
-                  HAVING COUNT(*) >= 2
+                  HAVING COUNT(*) >= IF(fe.first_seen_baseline, 1, 2)
               )
             ORDER BY fe.created_at DESC
             """
@@ -164,7 +167,7 @@ class TestRecentNewPaperEventsAgainstSnapshots:
         for ev in events:
             snap = db.fetch_one(
                 """
-                SELECT hs.raw_html_compressed
+                SELECT hs.raw_html_compressed, hs.text_compressed
                 FROM html_snapshots hs
                 JOIN researcher_urls ru ON ru.id = hs.url_id
                 WHERE ru.url = %s AND hs.snapshot_at < %s
@@ -173,13 +176,17 @@ class TestRecentNewPaperEventsAgainstSnapshots:
                 """,
                 (ev["source_url"], ev["created_at"]),
             )
-            if not snap or not snap["raw_html_compressed"]:
+            if not snap or not (snap["text_compressed"] or snap["raw_html_compressed"]):
                 continue
             try:
-                raw = zlib.decompress(snap["raw_html_compressed"]).decode("utf-8", errors="replace")
+                # Snapshots written since page history keep the page text.
+                page = (_normalize_for_matching(zlib.decompress(snap["text_compressed"]).decode(
+                            "utf-8", errors="replace")) if snap["text_compressed"]
+                        else _normalize_html_for_matching(zlib.decompress(
+                            snap["raw_html_compressed"]).decode("utf-8", errors="replace")))
             except Exception:
                 continue
-            if _normalize_for_matching(ev["title"]) in _normalize_html_for_matching(raw):
+            if _normalize_for_matching(ev["title"]) in page:
                 bogus.append(
                     {"event_id": ev["event_id"], "paper_id": ev["paper_id"],
                      "created_at": ev["created_at"], "title": ev["title"][:80]}

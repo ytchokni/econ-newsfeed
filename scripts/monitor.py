@@ -99,7 +99,7 @@ DEFAULT_VIEW_QUERY = ("/api/publications?page=1&per_page=1&preset=top5_and_field
 # backend.database.schema.SNAPSHOT_GUARD_TRIGGER (#244 replaced the unversioned
 # trigger, which #282's check looked for, so the check failed from 27 Nov 2026
 # while the guard was in place).
-SNAPSHOT_GUARD_TRIGGER = "trg_feed_events_snapshot_guard_v2"
+SNAPSHOT_GUARD_TRIGGER = "trg_feed_events_snapshot_guard_v3"
 ENRICHMENT_MAX_AGE_HOURS = 48
 LLM_ACCOUNT_ERRORS_PER_HOUR = 3
 # API scrape protection (backend/api_protection.py), over the last 24 hours.

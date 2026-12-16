@@ -780,51 +780,79 @@ class HTMLFetcher:
 
     @staticmethod
     def archive_snapshot(url_id: int) -> None:
-        """Archive the current raw_html for a URL into html_snapshots before overwriting.
+        """Archive the current version of a URL into html_snapshots before it is overwritten.
 
-        Called before save_text() upserts new content. Compresses the old raw_html
-        with zlib and stores it with integrity hashes. Failures are logged, not raised.
+        Called before save_text() upserts new content, whether or not the page
+        was extracted, so a page waiting in the extraction queue keeps a record
+        of every version (backend.pipeline.page_history). The normalized page
+        text is stored zlib-compressed in text_compressed (about 3 KB a
+        version, an eighth of the compressed raw HTML that older rows hold in
+        raw_html_compressed, which is b'' here), with when the version was
+        first fetched (content_changed_at) and last seen (timestamp).
+        raw_html_hash is the SHA-256 of the stored text. Failures are logged,
+        not raised.
         """
         try:
             row = fetch_one(
-                "SELECT raw_html, content_hash, timestamp FROM html_content WHERE url_id = %s",
+                "SELECT content, content_hash, timestamp, content_changed_at"
+                " FROM html_content WHERE url_id = %s",
                 (url_id,),
             )
             if not row:
                 return
-            if row["raw_html"] is None:
-                logging.warning("Skipping snapshot archive for URL ID %s: raw_html is NULL", url_id)
-                return
-
-            old_html = row["raw_html"]
-            raw_html_hash = hashlib.sha256(old_html.encode("utf-8")).hexdigest()
-            compressed = zlib.compress(old_html.encode("utf-8"))
-
+            text = row["content"]
+            if not text:
+                # Legacy rows kept only raw_html; derive the text it stands for.
+                raw = HTMLFetcher.get_raw_html(url_id)
+                if not raw:
+                    logging.warning("Skipping snapshot archive for URL ID %s: no stored content", url_id)
+                    return
+                text = HTMLFetcher.normalize_text(HTMLFetcher.extract_text_content(raw))
+            data = text.encode("utf-8")
             execute_query(
                 """INSERT IGNORE INTO html_snapshots
-                   (url_id, text_content_hash, raw_html_hash, raw_html_compressed, snapshot_at)
-                   VALUES (%s, %s, %s, %s, %s)""",
-                (url_id, row["content_hash"], raw_html_hash, compressed, row["timestamp"]),
+                   (url_id, text_content_hash, raw_html_hash, raw_html_compressed,
+                    text_compressed, snapshot_at, first_seen_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                (url_id, row["content_hash"], hashlib.sha256(data).hexdigest(), b"",
+                 zlib.compress(data), row["timestamp"], row.get("content_changed_at")),
             )
             logging.info("Archived snapshot for URL ID %s (hash: %s)", url_id, row["content_hash"])
         except Exception as e:
             logging.warning("Failed to archive snapshot for URL ID %s: %s", url_id, e)
 
     @staticmethod
-    def get_snapshot(url_id: int, snapshot_id: int) -> str | None:
-        """Retrieve and decompress a historical raw_html snapshot.
+    def snapshot_text(text_compressed: bytes | None, raw_html_compressed: bytes | None) -> str | None:
+        """Normalized page text of an html_snapshots row, in either storage format.
 
-        Returns the decompressed HTML string, or None if not found.
+        Rows written since page history keep the text (text_compressed); older
+        rows keep the raw HTML, which is cleaned the way the fetcher cleans a
+        page so the two compare. None for an empty or unreadable row.
+        """
+        if text_compressed:
+            return HTMLFetcher.normalize_text(zlib.decompress(text_compressed).decode("utf-8", errors="replace"))
+        if raw_html_compressed:
+            raw_html = zlib.decompress(raw_html_compressed).decode("utf-8", errors="replace")
+            return HTMLFetcher.normalize_text(HTMLFetcher.extract_text_content(raw_html))
+        return None
+
+    @staticmethod
+    def get_snapshot(url_id: int, snapshot_id: int) -> str | None:
+        """Retrieve and decompress a historical snapshot.
+
+        Returns the raw HTML of an older row, or the normalized text of a row
+        written since page history (see archive_snapshot); None if not found.
         Raises ValueError if integrity check fails.
         """
         row = fetch_one(
-            "SELECT raw_html_compressed, raw_html_hash FROM html_snapshots WHERE id = %s AND url_id = %s",
+            "SELECT raw_html_compressed, text_compressed, raw_html_hash FROM html_snapshots"
+            " WHERE id = %s AND url_id = %s",
             (snapshot_id, url_id),
         )
         if not row:
             return None
 
-        raw_bytes = zlib.decompress(row["raw_html_compressed"])
+        raw_bytes = zlib.decompress(row.get("text_compressed") or row["raw_html_compressed"])
         actual_hash = hashlib.sha256(raw_bytes).hexdigest()
         if actual_hash != row["raw_html_hash"]:
             raise ValueError(
@@ -1041,25 +1069,25 @@ class HTMLFetcher:
         return ts
 
     @staticmethod
-    def get_previous_text(url_id: int) -> str | None:
-        """Retrieve the previous version's normalized text from the most recent snapshot.
+    def get_previous_text(url_id: int, extracted_hash: str | None = None) -> str | None:
+        """Normalized text of the version the last extraction read.
 
-        Decompresses the archived raw_html, extracts text, and normalizes it
-        the same way fetch_and_save_if_changed does — so the diff between this
-        and the current html_content.content is meaningful.
-        Returns None if no snapshot exists (first extraction).
+        That is the snapshot whose hash is extracted_hash. A page that changed
+        twice while it waited in the queue is then compared with what was
+        extracted, not with the version fetched in between, whose additions
+        would otherwise never be read. Without a match (no extracted_hash, or
+        an older row lost), the most recent snapshot. Returns None if no
+        snapshot exists (first extraction).
         """
         row = fetch_one(
-            "SELECT raw_html_compressed FROM html_snapshots "
-            "WHERE url_id = %s ORDER BY snapshot_at DESC LIMIT 1",
-            (url_id,),
+            "SELECT raw_html_compressed, text_compressed FROM html_snapshots "
+            "WHERE url_id = %s ORDER BY (text_content_hash <=> %s) DESC, snapshot_at DESC, id DESC LIMIT 1",
+            (url_id, extracted_hash),
         )
-        if not row or not row["raw_html_compressed"]:
+        if not row:
             return None
         try:
-            raw_bytes = zlib.decompress(row["raw_html_compressed"])
-            raw_html = raw_bytes.decode("utf-8", errors="replace")
-            return HTMLFetcher.normalize_text(HTMLFetcher.extract_text_content(raw_html))
+            return HTMLFetcher.snapshot_text(row.get("text_compressed"), row.get("raw_html_compressed"))
         except Exception as e:
             logging.warning("Failed to reconstruct previous text for url_id %s: %s", url_id, e)
             return None
@@ -1087,8 +1115,8 @@ class HTMLFetcher:
     def get_extraction_payload(url_id: int) -> dict | None:
         """Read raw HTML and its queue hash atomically, including legacy text."""
         return fetch_one(
-            "SELECT content, raw_html, content_hash, timestamp, extracted_at, extracted_untruncated,"
-            " extraction_failures, extraction_failed_hash"
+            "SELECT content, raw_html, content_hash, timestamp, extracted_at, extracted_hash,"
+            " extracted_untruncated, extraction_failures, extraction_failed_hash, content_changed_at"
             " FROM html_content WHERE url_id = %s",
             (url_id,),
         )
