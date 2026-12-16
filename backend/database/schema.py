@@ -75,7 +75,8 @@ REQUIRED_SCHEMA_QUERY = """SELECT (
             (TABLE_NAME = 'html_content' AND COLUMN_NAME = 'extraction_retry_at') OR
             (TABLE_NAME = 'html_content' AND COLUMN_NAME = 'extracted_untruncated') OR
             (TABLE_NAME = 'researchers' AND COLUMN_NAME = 'hidden') OR
-            (TABLE_NAME = 'researchers' AND COLUMN_NAME = 'institution_id'))) = 6
+            (TABLE_NAME = 'researchers' AND COLUMN_NAME = 'institution_id') OR
+            (TABLE_NAME = 'user_notification_prefs' AND COLUMN_NAME = 'digest_choice_pending'))) = 7
     AND (SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'html_content'
            AND INDEX_NAME IN ('idx_extraction_state', 'idx_extracted_at')) = 2
@@ -85,6 +86,31 @@ REQUIRED_SCHEMA_QUERY = """SELECT (
                               'researcher_affiliation_checks',
                               'researcher_affiliation_changes', 'researcher_bio_quotes')) = 6
 ) AS schema_ready"""
+
+
+def _ensure_digest_opt_in_schema(cursor) -> None:
+    """Make the weekly digest opt-in for accounts created from now on.
+
+    Adds the sign-up question's columns and turns the column default off.
+    Stored rows keep their ``digest_enabled`` value: existing users'
+    choices are not changed, and they are not asked again
+    (``digest_choice_pending`` is FALSE for them).
+    """
+    for col, definition in (
+        ("digest_choice_pending", "BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("digest_choice_at", "DATETIME DEFAULT NULL"),
+    ):
+        try:
+            cursor.execute(f"ALTER TABLE user_notification_prefs ADD COLUMN {col} {definition}")
+        except Exception as e:
+            if getattr(e, 'errno', None) != 1060:
+                logging.warning("Migration warning for user_notification_prefs.%s: %s", col, e)
+    try:
+        cursor.execute(
+            "ALTER TABLE user_notification_prefs ALTER COLUMN digest_enabled SET DEFAULT FALSE"
+        )
+    except Exception as e:
+        logging.warning("Migration: user_notification_prefs.digest_enabled default: %s", e)
 
 
 def _ensure_snapshot_guard(cursor) -> None:
@@ -612,7 +638,12 @@ _TABLE_DEFINITIONS = {
     "user_notification_prefs": """
         CREATE TABLE IF NOT EXISTS user_notification_prefs (
             user_id INT PRIMARY KEY,
-            digest_enabled BOOLEAN DEFAULT TRUE,
+            -- Opt-in: the weekly digest goes out only after the user chose it.
+            digest_enabled BOOLEAN DEFAULT FALSE,
+            -- TRUE from account creation until the user answers the sign-up question.
+            digest_choice_pending BOOLEAN NOT NULL DEFAULT FALSE,
+            -- When the user last chose (sign-up question, settings, unsubscribe link).
+            digest_choice_at DATETIME DEFAULT NULL,
             last_digest_sent DATETIME,
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -804,6 +835,9 @@ def create_tables() -> None:
                             conn.commit()
                     except Exception as e:
                         logging.warning("Migration: users.google_id nullable: %s", e)
+
+                    _ensure_digest_opt_in_schema(cursor)
+                    conn.commit()
 
                     # Historical rows have no known ingestion time. Preserve NULL,
                     # while future inserts record ingestion independently of source date.

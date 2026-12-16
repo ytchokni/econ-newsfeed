@@ -23,6 +23,7 @@ from backend.database.connection import (
     execute_query,
     fetch_one,
 )
+from backend.database.users import create_signup_notification_prefs
 
 # The hourly scheduler purge deletes rows older than this. It must cover the
 # per-address windows (codes per hour, wrong codes per day), which count rows.
@@ -271,4 +272,5 @@ def get_or_create_email_user(email: str, now: datetime) -> dict:
         "INSERT INTO users (google_id, email, created_at) VALUES (NULL, %s, %s)",
         (email, now),
     )
+    create_signup_notification_prefs(user_id)
     return fetch_one("SELECT * FROM users WHERE id = %s", (user_id,))

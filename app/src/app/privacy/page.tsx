@@ -76,8 +76,13 @@ export default function PrivacyPage() {
           You can sign in with Google, or with a one-time code sent to your email address, to
           follow researchers and receive a weekly email digest. We process your email address,
           for Google sign-in also your name, Google account ID and profile picture link (from
-          Google), the researchers you follow, your digest setting, and which feed items were
-          already sent to you.
+          Google), the researchers you follow, your digest setting and when you last chose it,
+          and which feed items were already sent to you.
+        </p>
+        <p>
+          <strong>Weekly digest:</strong> the digest is off unless you ask for it. After you
+          create an account we ask once whether you want it; the box starts unchecked. You can
+          change your answer at any time.
         </p>
         <p>
           <strong>Email sign-in:</strong> we send a 6-digit code to your address through Resend.
@@ -86,8 +91,9 @@ export default function PrivacyPage() {
           about a day.
         </p>
         <p>
-          <strong>Legal basis:</strong> providing the service you signed up for (Art. 6(1)(b) GDPR).
-          You can turn the digest off in your{" "}
+          <strong>Legal basis:</strong> for your account and follows, providing the service you
+          signed up for (Art. 6(1)(b) GDPR); for the weekly digest, your consent (Art. 6(1)(a)
+          GDPR). You can withdraw it at any time, with effect for the future, in your{" "}
           <Link href="/settings" className="text-[var(--link)] hover:underline">email preferences</Link>{" "}
           or with the unsubscribe link in every digest. To delete your account, email us.
         </p>

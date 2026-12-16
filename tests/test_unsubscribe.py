@@ -100,10 +100,14 @@ def test_set_digest_by_token_only_touches_digest_flag_of_existing_user():
     with patch.object(users_mod, "execute_query") as execute:
         set_digest_enabled_by_token(42, False)
     sql, params = execute.call_args.args
-    assert sql.startswith("INSERT INTO user_notification_prefs (user_id, digest_enabled)")
+    assert sql.startswith("INSERT INTO user_notification_prefs ")
     assert "FROM users WHERE id = %s" in sql
     assert "ON DUPLICATE KEY UPDATE digest_enabled = %s" in sql
-    assert params == (False, 42, False)
+    # An unsubscribe also answers the sign-up question and records when.
+    assert "digest_choice_pending = FALSE" in sql
+    enabled, at, user_id, enabled_again, at_again = params
+    assert (enabled, user_id, enabled_again) == (False, 42, False)
+    assert at == at_again and at is not None
 
 
 # ---------------------------------------------------------------------------

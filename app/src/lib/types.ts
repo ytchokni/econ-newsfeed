@@ -175,5 +175,7 @@ export interface UserFollowing {
 
 export interface NotificationPrefs {
   digest_enabled: boolean;
+  /** A new account has not yet answered the weekly-digest question. */
+  digest_choice_pending?: boolean;
   last_digest_sent: string | null;
 }

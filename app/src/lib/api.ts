@@ -105,9 +105,9 @@ export function useResearcherOptions(search = "", ids?: string) {
   );
 }
 
-export function useCapabilities() {
+export function useCapabilities(enabled = true) {
   return useSWR<{ weekly_digest_available: boolean; email_login_available?: boolean }>(
-    "/api/capabilities",
+    enabled ? "/api/capabilities" : null,
     fetchJson,
   );
 }
