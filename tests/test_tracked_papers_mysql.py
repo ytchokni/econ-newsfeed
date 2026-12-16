@@ -10,6 +10,8 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from backend.database.bib_import import BibMatch
+from backend.database.papers import compute_title_hash
 from backend.database.schema import _TABLE_DEFINITIONS
 from tests.test_email_login_mysql import HOST, _admin_connection, _server_params
 
@@ -39,7 +41,8 @@ def db(monkeypatch):
     for pid, title, title_hash in (
         (10, "Firms and Workers in Space", "h10"),
         (11, "Firms and workers in space", "h11"),
-        (12, "Another Paper on Trade", "h12"),
+        # Ids 10 and 11 normalize alike (the unique title_hash needs stand-ins); 12 has its real hash.
+        (12, "Another Paper on Trade", compute_title_hash("Another Paper on Trade")),
     ):
         cur.execute(
             "INSERT INTO papers (id, title, title_hash, status, venue, year, doi, discovered_at) "
@@ -166,3 +169,113 @@ def test_deleting_a_paper_or_user_removes_tracking(db):
     assert db.fetchone()[0] == 0
     db.execute("DELETE FROM papers WHERE id = 12")
     assert tp.get_tracked_paper_ids(2) == []
+
+
+def _with_fulltext(db):
+    db.execute("SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() "
+               "AND TABLE_NAME = 'papers' AND INDEX_NAME = 'ft_title_abstract'")
+    if not db.fetchone()[0]:
+        db.execute("ALTER TABLE papers ADD FULLTEXT INDEX ft_title_abstract (title, abstract)")
+
+
+def test_bib_entries_match_by_doi_title_and_similar_title_with_authors(db):
+    from backend.bibtex import BibEntry
+    from backend.database.bib_import import match_bib_entries
+
+    _with_fulltext(db)
+    entries = [
+        BibEntry("a", "article", "Firms and workers in space", ["Lee"], doi="10.1/x"),
+        BibEntry("b", "misc", "Another paper on trade!"),
+        # Close title, but nobody of ours wrote it: not the same paper.
+        BibEntry("c", "misc", "Another Paper on Trade Revisited", ["Nobody"]),
+        # Close title by the same author: a retitled version.
+        BibEntry("d", "misc", "Another Paper on Trade Revisited", ["Kim"]),
+        # No authors to check: only a same-paper title counts.
+        BibEntry("e", "misc", "Another Paper on Trade Revisited"),
+        BibEntry("f", "misc", "A Paper We Do Not Have"),
+    ]
+    assert match_bib_entries(entries) == [
+        BibMatch(10, "doi"),
+        # Four words and no authors to check: matched, but not ticked for the user.
+        BibMatch(12, "title", review=True),
+        BibMatch(), BibMatch(12, "similar_title"), BibMatch(), BibMatch(),
+    ]
+
+
+def _add_paper(db, pid, title, researcher_ids=(), openalex=()):
+    db.execute("INSERT INTO papers (id, title, title_hash, status, year) VALUES (%s, %s, %s, 'working_paper', '2026')",
+               (pid, title, compute_title_hash(title)))
+    for order, rid in enumerate(researcher_ids, 1):
+        db.execute("INSERT INTO authorship (researcher_id, publication_id, author_order) VALUES (%s, %s, %s)",
+                   (rid, pid, order))
+    for name in openalex:
+        db.execute("INSERT INTO openalex_coauthors (paper_id, display_name) VALUES (%s, %s)", (pid, name))
+
+
+def test_exact_titles_need_a_shared_author_and_generic_ones_are_not_ticked(db):
+    from backend.bibtex import BibEntry
+    from backend.database.bib_import import match_bib_entries
+
+    _with_fulltext(db)
+    _add_paper(db, 13, "Introduction", [1])
+    _add_paper(db, 14, "Essays in Macroeconomics", [2])
+    entries = [
+        BibEntry("a", "incollection", "Introduction", ["Nobody", "Else"]),
+        BibEntry("b", "phdthesis", "Essays in Macroeconomics", ["Someone"]),
+        BibEntry("c", "incollection", "Introduction", ["Lee"]),
+        BibEntry("d", "incollection", "Introduction"),
+        BibEntry("e", "phdthesis", "Essays in macroeconomics"),
+    ]
+    assert match_bib_entries(entries) == [
+        BibMatch(), BibMatch(), BibMatch(13, "title"),
+        BibMatch(13, "title", review=True), BibMatch(14, "title", review=True),
+    ]
+
+
+def test_particles_and_openalex_first_names_do_not_make_authors_overlap(db):
+    from backend.bibtex import BibEntry
+    from backend.database.bib_import import match_bib_entries
+
+    _with_fulltext(db)
+    db.execute("INSERT INTO researchers (id, first_name, last_name, position) VALUES (3, 'Jan', 'van der Berg', 'Professor')")
+    title = "Monetary Policy and Housing Markets in the Euro Area"
+    _add_paper(db, 15, title, [3], openalex=["James Smith", "Maria de la Cruz"])
+    entries = [
+        # "van" and "James" used to count as shared names.
+        BibEntry("a", "article", title, ["van Leeuwen", "James"]),
+        BibEntry("b", "article", title, ["Van Der Berg"]),   # the researcher's surname
+        BibEntry("c", "article", title, ["Smith, John"]),    # an OpenAlex co-author's last name
+        BibEntry("d", "article", title, ["De La Cruz"]),
+        BibEntry("e", "article", title, ["Maria"]),          # an OpenAlex first name: no
+    ]
+    assert [m.paper_id for m in match_bib_entries(entries)] == [None, 15, 15, 15, None]
+
+
+def test_similar_title_lookups_stop_at_the_limit_and_the_deadline(db, monkeypatch):
+    import time
+
+    from backend.bibtex import BibEntry
+    from backend.database import bib_import
+
+    _with_fulltext(db)
+    entries = [BibEntry(str(i), "misc", f"A Paper We Do Not Have Number {i}") for i in range(4)]
+    monkeypatch.setattr(bib_import, "MAX_SIMILAR_LOOKUPS", 2)
+    assert [m.how for m in bib_import.match_bib_entries(entries)] == [None, None, "not_checked", "not_checked"]
+    monkeypatch.setattr(bib_import, "MAX_SIMILAR_LOOKUPS", 100)
+    past = time.monotonic() - 1
+    assert {m.how for m in bib_import.match_bib_entries(entries, deadline=past)} == {"not_checked"}
+
+
+def test_track_papers_in_bulk(db, monkeypatch):
+    from backend.database import tracked_papers as tp
+
+    assert tp.track_papers(1, [12, 10, 999, 12]) == {
+        "tracked": [12, 10], "already_tracked": 0, "over_limit": 0, "not_found": 1}
+    assert tp.track_papers(1, [10, 11]) == {
+        "tracked": [11], "already_tracked": 1, "over_limit": 0, "not_found": 0}
+    assert set(tp.get_tracked_paper_ids(1)) == {10, 11, 12}
+    monkeypatch.setattr(tp, "TRACKED_PAPERS_MAX", 2)
+    tp.track_paper(2, 10)
+    assert tp.track_papers(2, [11, 12]) == {
+        "tracked": [11], "already_tracked": 0, "over_limit": 1, "not_found": 0}
+    assert tp.track_papers(2, []) == {"tracked": [], "already_tracked": 0, "over_limit": 0, "not_found": 0}

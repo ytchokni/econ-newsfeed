@@ -208,6 +208,24 @@ describe("/api/me proxy", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("passes a rate-limited .bib preview through with Retry-After", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ error: { code: "rate_limit_exceeded" } }), {
+        status: 429,
+        statusText: "Too Many Requests",
+        headers: { "content-type": "application/json", "retry-after": "60" },
+      }),
+    );
+    const res = await call("/api/me/tracked-papers/import/preview", {
+      method: "POST",
+      headers: { cookie: await sessionCookie(), ...sameOrigin, "content-type": "application/json" },
+      body: JSON.stringify({ bibtex: "@article{a, title={T}}" }),
+    });
+    expect(res.status).toBe(429);
+    expect(res.statusText).toBe("Too Many Requests");
+    expect(res.headers.get("retry-after")).toBe("60");
+  });
+
   it("refuses a cross-site Track", async () => {
     const res = await call("/api/me/tracked-papers/5", {
       method: "POST",

@@ -12,6 +12,7 @@ import {
   useTrackedPaperDetails,
 } from "@/lib/api";
 import { formatAuthor, statusPillConfig } from "@/lib/publication-utils";
+import BibImport from "@/components/BibImport";
 import type { PublicationStatus, TrackedPaper } from "@/lib/types";
 
 // Statuses that belong to a journal, so "at <venue>" reads correctly.
@@ -162,6 +163,15 @@ export default function TrackedPapersPage() {
         </p>
       )}
 
+      {userId && (
+        <BibImport
+          onTracked={() => {
+            mutateDetails();
+            mutate(trackedPapersSwrKey(userId));
+          }}
+        />
+      )}
+
       {untrackError && <p role="alert" className="mt-3 text-sm text-red-600">{untrackError}</p>}
 
       {error && !data && (
@@ -174,7 +184,7 @@ export default function TrackedPapersPage() {
           <p className="mt-2 text-[13px] text-[var(--muted)]">
             Press <span className="font-semibold">Track</span> on a working paper or a paper under
             revision, in the <Link href="/" className="text-[var(--accent)] hover:underline">feed</Link> or
-            on its page.
+            on its page, or import them from a .bib file above.
           </p>
         </div>
       )}

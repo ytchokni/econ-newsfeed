@@ -40,13 +40,10 @@ const DIRECT_USERS_CALLS: Record<string, string> = {
 };
 
 /**
- * Allowlisted routes whose backend endpoint is not on this branch yet
- * (.bib import, PR #391). Remove an entry once its endpoint exists.
+ * Allowlisted routes whose backend endpoint is not on this branch yet (add
+ * one only while the backend half of a feature is in another PR).
  */
-const AWAITING_BACKEND = new Set([
-  "POST /api/users/tracked-papers/import/preview",
-  "POST /api/users/tracked-papers/bulk",
-]);
+const AWAITING_BACKEND = new Set<string>([]);
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -105,6 +102,8 @@ describe("/api/me allowlist", () => {
       "PATCH notifications",
       "POST sessions/revoke-all",
       "GET feed",
+      "POST tracked-papers/import/preview",
+      "POST tracked-papers/bulk",
     ]) {
       expect(seen).toContain(expected);
     }

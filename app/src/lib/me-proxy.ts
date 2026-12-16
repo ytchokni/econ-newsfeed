@@ -251,5 +251,5 @@ export async function proxyMeRequest(
   if (retryAfter) responseHeaders["Retry-After"] = retryAfter;
   const noBody = upstream.status === 204 || upstream.status === 304 || method === "HEAD";
   const body = noBody ? null : await upstream.text();
-  return new Response(body, { status: upstream.status, headers: responseHeaders });
+  return new Response(body, { status: upstream.status, statusText: upstream.statusText, headers: responseHeaders });
 }
