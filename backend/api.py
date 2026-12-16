@@ -861,7 +861,9 @@ def get_notifications(user: dict = Depends(get_current_user)):
     with connection_scope():
         prefs = Database.get_notification_prefs(user["id"])
     return {
-        "digest_enabled": prefs["digest_enabled"],
+        "digest_enabled": bool(prefs["digest_enabled"]),
+        # A new account has not yet answered the weekly-digest question.
+        "digest_choice_pending": bool(prefs.get("digest_choice_pending")),
         "last_digest_sent": prefs.get("last_digest_sent"),
     }
 
@@ -871,7 +873,10 @@ def update_notifications(
     body: NotificationPrefsUpdate,
     user: dict = Depends(get_current_user),
 ):
-    """Update notification preferences."""
+    """Store the user's weekly-digest choice (sign-up question or settings).
+
+    Any answer, including "no", closes the sign-up question.
+    """
     if body.digest_enabled and not scheduler.DIGEST_ENABLED:
         raise HTTPException(status_code=503, detail="Weekly email delivery is temporarily unavailable")
     with connection_scope():

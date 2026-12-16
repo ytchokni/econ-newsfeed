@@ -76,8 +76,15 @@ export default function PrivacyPage() {
           You can sign in with Google, or with a one-time code sent to your email address, to
           follow researchers and receive a weekly email digest. We process your email address,
           for Google sign-in also your name, Google account ID and profile picture link (from
-          Google), the researchers you follow, your digest setting, and which feed items were
-          already sent to you.
+          Google), the researchers you follow, your digest setting and when you last chose it,
+          and which feed items were already sent to you.
+        </p>
+        <p>
+          <strong>Weekly digest:</strong> for accounts created from 16 December 2026 the digest
+          is off unless you ask for it: after you create an account we ask whether you want it,
+          and the box starts unchecked. Accounts created before then keep their earlier setting,
+          which was on by default. Whenever your account was created, you can turn the digest off
+          at any time.
         </p>
         <p>
           <strong>Email sign-in:</strong> we send a 6-digit code to your address through Resend.
@@ -86,15 +93,20 @@ export default function PrivacyPage() {
           about a day.
         </p>
         <p>
-          <strong>Legal basis:</strong> providing the service you signed up for (Art. 6(1)(b) GDPR).
-          You can turn the digest off in your{" "}
+          <strong>Legal basis:</strong> for your account and follows, providing the service you
+          signed up for (Art. 6(1)(b) GDPR); for the weekly digest, if you asked for it, your
+          consent (Art. 6(1)(a) GDPR), otherwise for accounts created before 16 December 2026
+          sending you the digest that came with your account (Art. 6(1)(b) GDPR). You can stop it
+          at any time, with effect for the future, in your{" "}
           <Link href="/settings" className="text-[var(--link)] hover:underline">email preferences</Link>{" "}
           or with the unsubscribe link in every digest. To delete your account, email us.
         </p>
         <p>
           <strong>Cookies:</strong> we only set cookies needed to keep you signed in (and, for
-          administrators, an admin session) (§ 25(2) no. 2 TDDDG). There are no advertising or
-          tracking cookies; the visitor statistics below use none.
+          administrators, an admin session) (§ 25(2) no. 2 TDDDG). If you answer the digest
+          question with &ldquo;Not now&rdquo;, your browser&rsquo;s session storage remembers that
+          until you close the tab, so we don&rsquo;t ask again on every page. There are no
+          advertising or tracking cookies; the visitor statistics below use none.
         </p>
       </LegalSection>
 
