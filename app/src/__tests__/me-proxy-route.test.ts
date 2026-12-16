@@ -183,6 +183,31 @@ describe("/api/me proxy", () => {
     ]);
   });
 
+  it("takes a .bib import of up to 1 MiB, and small bodies elsewhere", async () => {
+    const cookie = await sessionCookie();
+    const json = { ...sameOrigin, cookie, "content-type": "application/json" };
+    const bib = JSON.stringify({ bibtex: "x".repeat(900_000) });
+    fetchMock.mockImplementation(async () => upstream(200, { entries: 0, matched: [], unmatched: [] }));
+    const ok = await call("/api/me/tracked-papers/import/preview", { method: "POST", headers: json, body: bib });
+    expect(ok.status).toBe(200);
+    expect(fetchMock.mock.calls[0][0]).toBe("http://api:8000/api/users/tracked-papers/import/preview");
+    expect(fetchMock.mock.calls[0][1].body).toBe(bib);
+
+    const huge = JSON.stringify({ bibtex: "x".repeat(1024 * 1024) });
+    const tooBig = await call("/api/me/tracked-papers/import/preview", { method: "POST", headers: json, body: huge });
+    expect(tooBig.status).toBe(413);
+
+    const bulk = await call("/api/me/tracked-papers/bulk", {
+      method: "POST", headers: json, body: JSON.stringify({ paper_ids: [1, 2] }),
+    });
+    expect(bulk.status).toBe(200);
+    const bigPrefs = await call("/api/me/notifications", {
+      method: "PATCH", headers: json, body: JSON.stringify({ pad: "x".repeat(100_000) }),
+    });
+    expect(bigPrefs.status).toBe(413);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("refuses a cross-site Track", async () => {
     const res = await call("/api/me/tracked-papers/5", {
       method: "POST",

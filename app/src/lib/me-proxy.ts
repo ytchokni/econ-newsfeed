@@ -26,42 +26,65 @@ import { ABSOLUTE_SESSION_SECONDS, LEGACY_AUTH_TIME, sessionCookieName } from "@
 
 export const ME_PREFIX = "/api/me";
 
-interface MeRoute {
+export interface MeRoute {
+  /** The path after /api/me/. */
   pattern: RegExp;
   methods: readonly string[];
-  target: (match: RegExpMatchArray) => string;
+  /** The backend path; {1}, {2}... are the pattern's capture groups. */
+  backend: string;
   /** Query parameters that must be present, with one of these values. */
   requiredQuery?: Record<string, readonly string[]>;
+  /** Largest request body accepted (bytes); DEFAULT_MAX_BODY_BYTES if unset. */
+  maxBodyBytes?: number;
 }
 
-const ROUTES: readonly MeRoute[] = [
-  { pattern: /^following$/, methods: ["GET"], target: () => "/api/users/following" },
+/** Small JSON bodies (a preference, a list of ids) fit easily. */
+export const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
+/**
+ * A .bib file sent for import (#391). Caddy refuses request bodies over 1 MB
+ * before they get here; this only keeps the proxy from reading anything larger.
+ */
+export const BIB_IMPORT_MAX_BODY_BYTES = 1024 * 1024;
+
+const ID = "(\\d{1,12})";
+
+/**
+ * Every signed-in call the site makes. Anything not listed is a 404 here.
+ * A new /api/users endpoint the browser needs must be added below (the tests
+ * in me-proxy-allowlist.test.ts fail until it is, or until it is listed there
+ * as not called from the browser).
+ */
+export const ME_ROUTES: readonly MeRoute[] = [
+  { pattern: /^following$/, methods: ["GET"], backend: "/api/users/following" },
+  { pattern: new RegExp(`^follow/${ID}$`), methods: ["POST", "DELETE"], backend: "/api/users/follow/{1}" },
+  { pattern: /^tracked-papers$/, methods: ["GET"], backend: "/api/users/tracked-papers" },
+  { pattern: /^tracked-papers\/details$/, methods: ["GET"], backend: "/api/users/tracked-papers/details" },
   {
-    pattern: /^follow\/(\d{1,12})$/,
+    pattern: /^tracked-papers\/import\/preview$/,
+    methods: ["POST"],
+    backend: "/api/users/tracked-papers/import/preview",
+    maxBodyBytes: BIB_IMPORT_MAX_BODY_BYTES,
+  },
+  { pattern: /^tracked-papers\/bulk$/, methods: ["POST"], backend: "/api/users/tracked-papers/bulk" },
+  {
+    pattern: new RegExp(`^tracked-papers/${ID}$`),
     methods: ["POST", "DELETE"],
-    target: (m) => `/api/users/follow/${m[1]}`,
+    backend: "/api/users/tracked-papers/{1}",
   },
-  { pattern: /^tracked-papers$/, methods: ["GET"], target: () => "/api/users/tracked-papers" },
-  {
-    pattern: /^tracked-papers\/details$/,
-    methods: ["GET"],
-    target: () => "/api/users/tracked-papers/details",
-  },
-  {
-    pattern: /^tracked-papers\/(\d{1,12})$/,
-    methods: ["POST", "DELETE"],
-    target: (m) => `/api/users/tracked-papers/${m[1]}`,
-  },
-  { pattern: /^notifications$/, methods: ["GET", "PATCH"], target: () => "/api/users/notifications" },
-  { pattern: /^sessions\/revoke-all$/, methods: ["POST"], target: () => "/api/users/sessions/revoke-all" },
+  { pattern: /^notifications$/, methods: ["GET", "PATCH"], backend: "/api/users/notifications" },
+  { pattern: /^sessions\/revoke-all$/, methods: ["POST"], backend: "/api/users/sessions/revoke-all" },
   // The Following and Tracked feeds: the publications queries that need the visitor.
   {
     pattern: /^feed$/,
     methods: ["GET"],
-    target: () => "/api/publications",
+    backend: "/api/publications",
     requiredQuery: { preset: ["following", "tracked"] },
   },
 ];
+
+function backendPath(route: MeRoute, match: RegExpMatchArray): string {
+  return route.backend.replace(/\{(\d)\}/g, (_, i: string) => match[Number(i)]);
+}
 
 const SAFE_METHODS = new Set(["GET", "HEAD"]);
 const UPSTREAM_TIMEOUT_MS = 15_000;
@@ -148,8 +171,8 @@ async function sessionToken(request: NextRequest, secret: string): Promise<JWT |
   });
 }
 
-function matchRoute(path: string): { route: MeRoute; match: RegExpMatchArray } | null {
-  for (const route of ROUTES) {
+export function matchMeRoute(path: string): { route: MeRoute; match: RegExpMatchArray } | null {
+  for (const route of ME_ROUTES) {
     const match = path.match(route.pattern);
     if (match) return { route, match };
   }
@@ -162,7 +185,7 @@ export async function proxyMeRequest(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<Response> {
   const method = request.method.toUpperCase();
-  const found = matchRoute((segments ?? []).join("/"));
+  const found = matchMeRoute((segments ?? []).join("/"));
   if (!found) return json(404, "not_found", "Not found");
   const { route, match } = found;
   if (!route.methods.includes(method)) {
@@ -179,6 +202,10 @@ export async function proxyMeRequest(
   const sendsBody = !SAFE_METHODS.has(method) && contentType !== null;
   if (sendsBody && !isJson(contentType)) {
     return json(415, "unsupported_media_type", "Send JSON");
+  }
+  const maxBody = route.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  if (Number(request.headers.get("content-length") ?? 0) > maxBody) {
+    return json(413, "payload_too_large", "Request body too large");
   }
 
   const params = request.nextUrl.searchParams;
@@ -201,15 +228,18 @@ export async function proxyMeRequest(
   };
   const init: RequestInit = { method, headers, cache: "no-store", signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) };
   if (sendsBody) {
+    const body = await request.text();
+    // Content-Length can be missing (chunked uploads): measure what arrived.
+    if (Buffer.byteLength(body) > maxBody) return json(413, "payload_too_large", "Request body too large");
     headers["Content-Type"] = "application/json";
-    init.body = await request.text();
+    init.body = body;
   }
 
   const apiBase = env.API_INTERNAL_URL || "http://localhost:8000";
   const search = request.nextUrl.search || "";
   let upstream: Response;
   try {
-    upstream = await fetch(`${apiBase}${route.target(match)}${search}`, init);
+    upstream = await fetch(`${apiBase}${backendPath(route, match)}${search}`, init);
   } catch {
     return json(502, "bad_gateway", "The API could not be reached");
   }
