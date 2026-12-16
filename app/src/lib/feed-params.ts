@@ -9,6 +9,29 @@ export const VALID_TABS: TabValue[] = ["all", "working_papers", "publications", 
 
 export const FILTER_PARAM_KEYS = ["institution", "preset", "search", "jel_code", "since", "until", "researcher_id"] as const satisfies readonly (keyof Omit<FeedFilters, "event_type" | "status" | "year">)[];
 
+type FilterParamKey = (typeof FILTER_PARAM_KEYS)[number];
+
+/** URL names that differ from the filter key: the search is shared as ?q=. */
+const URL_PARAM_NAMES: Partial<Record<FilterParamKey, string>> = { search: "q" };
+
+/** Older links used ?search=; they still open that search. */
+const LEGACY_URL_PARAM_NAMES: Partial<Record<FilterParamKey, string>> = { search: "search" };
+
+export function filterUrlParam(key: FilterParamKey): string {
+  return URL_PARAM_NAMES[key] ?? key;
+}
+
+/** Longest search the API accepts (backend MAX_QUERY_CHARS). */
+export const MAX_SEARCH_CHARS = 100;
+
+/** Write the user's filters into a feed URL, under their URL names. */
+export function setFilterParams(params: URLSearchParams, filters: FeedFilters): void {
+  for (const key of FILTER_PARAM_KEYS) {
+    const val = (filters as Record<string, string | undefined>)[key];
+    if (val) params.set(filterUrlParam(key), val);
+  }
+}
+
 export const TAB_FILTERS: Record<TabValue, { event_type?: string; status?: string }> = {
   all: {},
   working_papers: { event_type: "new_paper", status: "working_paper" },
@@ -46,9 +69,11 @@ export function parseTab(value: string | null): TabValue {
 export function filtersFromParams(params: URLSearchParams): FeedFilters {
   const filters: FeedFilters = {};
   for (const key of FILTER_PARAM_KEYS) {
-    const val = params.get(key);
+    const legacy = LEGACY_URL_PARAM_NAMES[key];
+    const val = params.get(filterUrlParam(key)) || (legacy ? params.get(legacy) : null);
     if (val) (filters as Record<string, string>)[key] = val;
   }
+  if (filters.search) filters.search = filters.search.slice(0, MAX_SEARCH_CHARS);
   // The Following tab replaces the old "My Feed" preset (see parseFeedView).
   if (filters.preset === FOLLOWING_PRESET) delete filters.preset;
   // Explicit tabs or filters describe a shared view, including cleared filters.

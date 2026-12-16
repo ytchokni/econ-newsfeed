@@ -48,6 +48,42 @@ class TestPublicationSearch:
         call_kwargs = mock_search.call_args[1]
         assert call_kwargs["search"] == "monetary policy"
 
+    def test_search_longer_than_100_characters_is_rejected(self, client):
+        with (
+            patch("backend.api.search_feed_events", return_value=([], 0)) as mock_search,
+            patch("backend.api.get_authors_for_papers", return_value={}),
+            patch("backend.api.get_coauthors_for_papers", return_value={}),
+            patch("backend.api.get_links_for_papers", return_value={}),
+        ):
+            assert client.get("/api/publications", params={"search": "x" * 100}).status_code == 200
+            assert client.get("/api/publications", params={"search": "x" * 101}).status_code == 400
+        assert mock_search.call_count == 1
+
+    def test_search_combines_with_tab_preset_and_researcher_filters(self, client):
+        with (
+            patch("backend.api.search_feed_events", return_value=([], 0)) as mock_search,
+            patch("backend.api.get_authors_for_papers", return_value={}),
+            patch("backend.api.get_coauthors_for_papers", return_value={}),
+            patch("backend.api.get_links_for_papers", return_value={}),
+        ):
+            response = client.get(
+                "/api/publications",
+                params={
+                    "search": "minimum wage", "event_type": "status_change",
+                    "status": "accepted,published", "preset": "top5_and_field",
+                    "researcher_id": "3,4", "jel_code": "J", "since": "2026-11-01",
+                },
+            )
+        assert response.status_code == 200
+        kwargs = mock_search.call_args[1]
+        assert kwargs["search"] == "minimum wage"
+        assert kwargs["event_type"] == "status_change"
+        assert kwargs["status_list"] == ["accepted", "published"]
+        assert kwargs["preset"] == "top5_and_field"
+        assert kwargs["researcher_ids"] == [3, 4]
+        assert kwargs["jel_code"] == "J"
+        assert kwargs["since"] is not None
+
     def test_search_escapes_special_chars(self, client):
         """Special LIKE chars (%, _) are escaped."""
         with (

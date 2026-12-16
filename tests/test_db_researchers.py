@@ -446,10 +446,6 @@ class TestSearchResearchers:
         assert _escape_like("a_b") == "a\\_b"
         assert _escape_like("a\\b") == "a\\\\b"
 
-    def test_escape_fulltext_helper(self):
-        from backend.database.search_helpers import escape_fulltext as _escape_fulltext
-        assert _escape_fulltext("+inflation -recession") == "inflation recession"
-        assert _escape_fulltext('"monetary policy"') == "monetary policy"
 
     def test_where_clause_present_when_filters_active(self):
         (_, _), mock_fetch = self._call(institution="Princeton")

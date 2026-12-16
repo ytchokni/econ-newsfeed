@@ -4,13 +4,17 @@ import { useState } from "react";
 import Link from "next/link";
 import type { Publication } from "@/lib/types";
 import { statusPillConfig, chipForStatus, formatAuthor } from "@/lib/publication-utils";
+import Highlight from "./Highlight";
 
 export default function PublicationCard({
   publication,
   primaryAuthorId,
+  highlight,
 }: {
   publication: Publication;
   primaryAuthorId?: number;
+  /** Words of the current feed search, marked in the title and names. */
+  highlight?: string[];
 }) {
   const [abstractOpen, setAbstractOpen] = useState(false);
   const authors = publication.authors.map(formatAuthor);
@@ -46,7 +50,7 @@ export default function PublicationCard({
           prefetch={false}
           className="hover:text-[var(--accent)] transition-colors"
         >
-          {publication.title}
+          <Highlight text={publication.title} terms={highlight} />
         </Link>
         {publication.draft_available && publication.draft_url && (
           <a
@@ -85,7 +89,7 @@ export default function PublicationCard({
                 : "hover:underline"
               }
             >
-              {a.display}
+              <Highlight text={a.display} terms={highlight} />
             </Link>
             {a.affiliation && (
               <span className="text-[var(--muted)]">{` (${a.affiliation})`}</span>
@@ -171,14 +175,14 @@ export default function PublicationCard({
       {publication.coauthors && publication.coauthors.length > 0 && (
         <p className="mt-1.5 text-xs text-[var(--muted)]">
           <span className="font-medium">All authors:</span>{" "}
-          {publication.coauthors.map((ca) => ca.display_name).join(", ")}
+          <Highlight text={publication.coauthors.map((ca) => ca.display_name).join(", ")} terms={highlight} />
         </p>
       )}
 
       {/* Abstract expanded */}
       {abstractOpen && publication.abstract && (
         <p className="mt-[14px] mb-[2px] pl-4 border-l-2 border-[var(--line2)] font-serif text-[15px] leading-relaxed text-[var(--ink2)] max-w-[68ch]">
-          {publication.abstract}
+          <Highlight text={publication.abstract} terms={highlight} />
         </p>
       )}
     </article>

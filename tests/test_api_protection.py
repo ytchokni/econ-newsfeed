@@ -25,7 +25,7 @@ def protection_env(monkeypatch):
         for name in (
             "INTERNAL_API_KEY", "API_DIRECT_ACCESS", "API_MAX_PER_PAGE", "API_MAX_RESULT_DEPTH",
             "RATE_LIMIT_DATA", "RATE_LIMIT_DATA_DIRECT", "RATE_LIMIT_DATA_USER",
-            "RATE_LIMIT_DATA_LEGACY", "RATE_LIMIT_SSR",
+            "RATE_LIMIT_DATA_LEGACY", "RATE_LIMIT_SSR", "RATE_LIMIT_SEARCH", "RATE_LIMIT_SEARCH_DIRECT",
         ):
             monkeypatch.delenv(name, raising=False)
         for name, value in env.items():
@@ -234,6 +234,24 @@ class TestRateLimits:
         protection_env(INTERNAL_API_KEY=KEY, RATE_LIMIT_DATA="1/minute")
         for _ in range(3):
             assert client.get("/api/publications", headers={"X-Internal-Api-Key": KEY}).status_code == 200
+
+    def test_search_has_its_own_limit_on_top_of_the_data_budget(self, client, protection_env):
+        protection_env(INTERNAL_API_KEY=KEY, RATE_LIMIT_DATA="10/minute", RATE_LIMIT_SEARCH="2/minute")
+        visitor = {"X-Forwarded-For": "76.76.21.21", "X-Internal-Api-Key": KEY, "X-Visitor-IP": "198.51.100.7"}
+        codes = [client.get("/api/publications?search=wage", headers=visitor).status_code for _ in range(3)]
+        assert codes == [200, 200, 429]
+        # Browsing without a query only spends the data budget.
+        assert client.get("/api/publications", headers=visitor).status_code == 200
+        assert client.get("/api/publications?search=+", headers=visitor).status_code == 200
+        # Another visitor has their own search budget.
+        other = {**visitor, "X-Visitor-IP": "198.51.100.8"}
+        assert client.get("/api/publications?search=wage", headers=other).status_code == 200
+
+    def test_internal_requests_are_exempt_from_the_search_limit(self, client, protection_env):
+        protection_env(INTERNAL_API_KEY=KEY, RATE_LIMIT_SEARCH="1/minute")
+        for _ in range(3):
+            resp = client.get("/api/publications?search=wage", headers={"X-Internal-Api-Key": KEY})
+            assert resp.status_code == 200
 
     def test_signed_in_users_get_their_own_limit(self, client, protection_env):
         protection_env(INTERNAL_API_KEY=KEY, RATE_LIMIT_DATA="1/minute", RATE_LIMIT_DATA_USER="3/minute")
