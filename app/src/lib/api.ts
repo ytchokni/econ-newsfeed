@@ -46,21 +46,35 @@ export async function getResearcher(id: number): Promise<ResearcherDetail> {
   return fetchJson(`/api/researchers/${id}`);
 }
 
+/**
+ * The feed. The Following preset needs the visitor, so it goes through the
+ * signed-in proxy (/api/me/feed) once there is a user; the cache key carries
+ * the user id so another account never sees this one's cached feed.
+ */
 export function usePublications(
   page = 1,
   perPage = 20,
   filters?: FeedFilters,
-  token?: string | null,
+  userId?: string | null,
   enabled = true,
 ) {
   const url = buildPublicationsUrl(page, perPage, filters);
-  const key = !enabled ? null : filters?.preset === "following" && token ? [url, token] as const : url;
+  const key = !enabled
+    ? null
+    : filters?.preset === "following" && userId
+      ? ([followingFeedUrl(url), userId] as const)
+      : url;
   return useSWR<PaginatedResponse<Publication>>(
     key,
     (arg: string | readonly [string, string]) =>
-      typeof arg === "string" ? fetchJson(arg) : fetchJsonAuth(arg[0], arg[1]),
+      typeof arg === "string" ? fetchJson(arg) : fetchJsonAuth(arg[0]),
     { keepPreviousData: true },
   );
+}
+
+/** /api/publications?... → /api/me/feed?... (same query). */
+export function followingFeedUrl(publicationsUrl: string): string {
+  return publicationsUrl.replace(/^\/api\/publications(?=\?|$)/, "/api/me/feed");
 }
 
 export function useResearchers() {
@@ -412,11 +426,16 @@ export function useReviews(params: { has_corrections?: boolean; limit?: number; 
 }
 
 // --- Authenticated API helpers ---
+//
+// Signed-in calls go to /api/me/*, a route handler on this app's server that
+// reads the httpOnly session cookie and calls the backend with a token the
+// page never sees (lib/me-proxy.ts). SWR keys carry the user id, so data
+// cached for one account is not shown to the next one on this browser.
 
 let sessionEndedHandler: (() => void) | null = null;
 
 /**
- * Called when the backend refuses this browser's session token: it expired,
+ * Called when the backend refuses this browser's session: it expired,
  * the account signed out of all devices, or the account is gone. AuthProvider
  * signs the page out, so it stops showing a session that no longer works.
  */
@@ -424,14 +443,8 @@ export function onSessionEnded(handler: (() => void) | null): void {
   sessionEndedHandler = handler;
 }
 
-async function fetchJsonAuth<T>(url: string, token: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      ...init?.headers,
-      Authorization: `Bearer ${token}`,
-    },
-  });
+async function fetchJsonAuth<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, { ...init, credentials: "same-origin", cache: "no-store" });
   if (res.status === 401) {
     sessionEndedHandler?.();
     throw new Error("UNAUTHORIZED");
@@ -441,36 +454,36 @@ async function fetchJsonAuth<T>(url: string, token: string, init?: RequestInit):
   return res.json();
 }
 
-export const followingSwrKey = (token: string | null) =>
-  token ? ["/api/users/following", token] as const : null;
+export const followingSwrKey = (userId: string | null | undefined) =>
+  userId ? ["/api/me/following", userId] as const : null;
 
-export function useFollowing(token: string | null) {
+export function useFollowing(userId: string | null | undefined) {
   return useSWR<UserFollowing>(
-    followingSwrKey(token),
-    ([url, t]: [string, string]) => fetchJsonAuth(url, t),
+    followingSwrKey(userId),
+    ([url]: readonly [string, string]) => fetchJsonAuth(url),
   );
 }
 
-export async function followResearcher(researcherId: number, token: string): Promise<void> {
-  await fetchJsonAuth(`/api/users/follow/${researcherId}`, token, { method: "POST" });
+export async function followResearcher(researcherId: number): Promise<void> {
+  await fetchJsonAuth(`/api/me/follow/${researcherId}`, { method: "POST" });
 }
 
-export async function unfollowResearcher(researcherId: number, token: string): Promise<void> {
-  await fetchJsonAuth(`/api/users/follow/${researcherId}`, token, { method: "DELETE" });
+export async function unfollowResearcher(researcherId: number): Promise<void> {
+  await fetchJsonAuth(`/api/me/follow/${researcherId}`, { method: "DELETE" });
 }
 
-export function useNotificationPrefs(token: string | null) {
+export const notificationPrefsSwrKey = (userId: string | null | undefined) =>
+  userId ? ["/api/me/notifications", userId] as const : null;
+
+export function useNotificationPrefs(userId: string | null | undefined) {
   return useSWR<NotificationPrefs>(
-    token ? ["/api/users/notifications", token] : null,
-    ([url, t]: [string, string]) => fetchJsonAuth(url, t),
+    notificationPrefsSwrKey(userId),
+    ([url]: readonly [string, string]) => fetchJsonAuth(url),
   );
 }
 
-export async function updateNotificationPrefs(
-  prefs: { digest_enabled: boolean },
-  token: string,
-): Promise<void> {
-  await fetchJsonAuth("/api/users/notifications", token, {
+export async function updateNotificationPrefs(prefs: { digest_enabled: boolean }): Promise<void> {
+  await fetchJsonAuth("/api/me/notifications", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(prefs),
@@ -478,8 +491,8 @@ export async function updateNotificationPrefs(
 }
 
 /** End every session of this account, on every device (this one included). */
-export async function signOutEverywhere(token: string): Promise<void> {
-  await fetchJsonAuth("/api/users/sessions/revoke-all", token, { method: "POST" });
+export async function signOutEverywhere(): Promise<void> {
+  await fetchJsonAuth("/api/me/sessions/revoke-all", { method: "POST" });
 }
 
 // --- Email-code login ---

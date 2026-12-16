@@ -187,7 +187,7 @@ function drawerPresetsForTab(tab: TabValue): { value: string; label: string }[] 
 /* ---------- main component ---------- */
 
 export default function NewsfeedContent() {
-  const { isAuthenticated, isLoading: authLoading, accessToken } = useAuth();
+  const { isAuthenticated, isLoading: authLoading, userId } = useAuth();
   const { openLoginModal } = useLoginModal();
   const searchParams = useSearchParams();
   const pathname = usePathname();
@@ -271,7 +271,7 @@ export default function NewsfeedContent() {
     page,
     FEED_PAGE_SIZE,
     mergedFilters,
-    accessToken,
+    userId,
     // A Following or All link waits for the session instead of loading For You first.
     !(feedView !== "for_you" && authLoading),
   );
@@ -281,7 +281,7 @@ export default function NewsfeedContent() {
     filters.journal && data?.journal === filters.journal && data.journal_name
       ? data.journal_name
       : filters.journal;
-  const { data: followingData } = useFollowing(following ? accessToken : null);
+  const { data: followingData } = useFollowing(following ? userId : null);
   const followsNobody = following && followingData?.researcher_ids.length === 0;
 
   // keepPreviousData can belong to an earlier page/filter; wait for this response.

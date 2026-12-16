@@ -22,17 +22,17 @@ jest.mock("@/lib/auth", () => ({
   useLoginModal: () => ({ openLoginModal: mockOpenLoginModal }),
 }));
 
-const TOKEN = "test-token";
+const USER_ID = "user:1";
 
 function signedIn() {
   (useAuth as jest.Mock).mockReturnValue({
-    user: { name: "Test" }, isAuthenticated: true, isLoading: false, accessToken: TOKEN,
+    user: { name: "Test" }, isAuthenticated: true, isLoading: false, userId: USER_ID,
   });
 }
 
 function signedOut() {
   (useAuth as jest.Mock).mockReturnValue({
-    user: null, isAuthenticated: false, isLoading: false, accessToken: null,
+    user: null, isAuthenticated: false, isLoading: false, userId: null,
   });
 }
 
@@ -65,7 +65,7 @@ function mockFetch({ followed = [7], followingItems = [pub(2, "Followed Paper")]
     const json = (body: unknown) => Promise.resolve({ ok: true, status: 200, json: async () => body });
     if (url.includes("/api/filter-options")) return json({ institutions: [], positions: [], fields: [] });
     if (url.includes("/api/jel-codes")) return json({ items: [] });
-    if (url.includes("/api/users/following")) return json({ researcher_ids: followed });
+    if (url.includes("/api/me/following")) return json({ researcher_ids: followed });
     if (url.includes("preset=following")) return json(feed(followingItems));
     return json(feed([pub(1, "For You Paper")]));
   });
@@ -73,7 +73,7 @@ function mockFetch({ followed = [7], followingItems = [pub(2, "Followed Paper")]
 
 function publicationCalls(): { url: string; auth?: string }[] {
   return (global.fetch as jest.Mock).mock.calls
-    .filter(([url]: [string]) => url.includes("/api/publications"))
+    .filter(([url]: [string]) => url.includes("/api/publications") || url.includes("/api/me/feed"))
     .map(([url, init]: [string, RequestInit | undefined]) => ({
       url,
       auth: (init?.headers as Record<string, string> | undefined)?.Authorization,
@@ -154,7 +154,9 @@ describe("For You / Following tabs", () => {
     expect(screen.getByRole("tab", { name: "Following" })).toHaveAttribute("aria-selected", "true");
     expect(screen.queryByText(/sign in to see updates/i)).not.toBeInTheDocument();
     const followingCall = publicationCalls().find((c) => c.url.includes("preset=following"));
-    expect(followingCall?.auth).toBe(`Bearer ${TOKEN}`);
+    // Through the signed-in proxy, with no token from the page.
+    expect(followingCall?.url).toMatch(/^\/api\/me\/feed\?/);
+    expect(followingCall?.auth).toBeUndefined();
   });
 
   it("drop the Following link when the visitor chooses Not now", async () => {
@@ -176,7 +178,7 @@ describe("For You / Following tabs", () => {
 
   it("show no prompt while the session is still loading", async () => {
     (useAuth as jest.Mock).mockReturnValue({
-      user: null, isAuthenticated: false, isLoading: true, accessToken: null,
+      user: null, isAuthenticated: false, isLoading: true, userId: null,
     });
     setUrl("/?feed=following");
     mockFetch();
@@ -283,7 +285,9 @@ describe("For You / Following tabs", () => {
     await screen.findByText("Followed Paper");
     expect(screen.getByRole("tab", { name: "Following" })).toHaveAttribute("aria-selected", "true");
     const followingCall = publicationCalls().find((c) => c.url.includes("preset=following"));
-    expect(followingCall?.auth).toBe(`Bearer ${TOKEN}`);
+    // Through the signed-in proxy, with no token from the page.
+    expect(followingCall?.url).toMatch(/^\/api\/me\/feed\?/);
+    expect(followingCall?.auth).toBeUndefined();
     // The user's own preset does not apply here, so its chip is hidden...
     expect(screen.queryByRole("button", { name: "Remove RePEc Top-50 Journals (default)" })).not.toBeInTheDocument();
     // ...but it stays in the URL for when they go back to For You.
@@ -379,7 +383,7 @@ describe("For You / Following tabs", () => {
 
   it("wait for the session before loading a Following link", async () => {
     (useAuth as jest.Mock).mockReturnValue({
-      user: null, isAuthenticated: false, isLoading: true, accessToken: null,
+      user: null, isAuthenticated: false, isLoading: true, userId: null,
     });
     setUrl("/?tab=all&feed=following");
     mockFetch();

@@ -7,9 +7,9 @@ import { useAuth } from "@/lib/auth";
 import { useNotificationPrefs, updateNotificationPrefs, useCapabilities, signOutEverywhere } from "@/lib/api";
 
 export default function SettingsPage() {
-  const { user, isAuthenticated, isLoading, accessToken } = useAuth();
+  const { user, isAuthenticated, isLoading, userId } = useAuth();
   const router = useRouter();
-  const { data: prefs, mutate } = useNotificationPrefs(accessToken);
+  const { data: prefs, mutate } = useNotificationPrefs(userId);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [endingAll, setEndingAll] = useState(false);
@@ -18,13 +18,13 @@ export default function SettingsPage() {
   const digestAvailable = !capabilityError && capabilities?.weekly_digest_available === true;
 
   const toggleDigest = useCallback(async () => {
-    if (!accessToken || !prefs || !digestAvailable) return;
+    if (!userId || !prefs || !digestAvailable) return;
     const newValue = !prefs.digest_enabled;
     setSaving(true);
     setSaveError(null);
     mutate({ ...prefs, digest_enabled: newValue }, false);
     try {
-      await updateNotificationPrefs({ digest_enabled: newValue }, accessToken);
+      await updateNotificationPrefs({ digest_enabled: newValue });
       mutate();
     } catch {
       setSaveError("Could not save your digest preference. Please try again.");
@@ -32,20 +32,20 @@ export default function SettingsPage() {
     } finally {
       setSaving(false);
     }
-  }, [accessToken, prefs, mutate, digestAvailable]);
+  }, [userId, prefs, mutate, digestAvailable]);
 
   const endAllSessions = useCallback(async () => {
-    if (!accessToken) return;
+    if (!userId) return;
     setEndingAll(true);
     setEndAllError(null);
     try {
-      await signOutEverywhere(accessToken);
+      await signOutEverywhere();
       await signOut({ callbackUrl: "/" });
     } catch {
       setEndAllError("Could not sign out your other devices. Please try again.");
       setEndingAll(false);
     }
-  }, [accessToken]);
+  }, [userId]);
 
   if (isLoading) return null;
   if (!isAuthenticated) {
@@ -131,7 +131,7 @@ export default function SettingsPage() {
         <div className="mt-5 border-t border-[var(--border)] pt-5">
           <button
             onClick={endAllSessions}
-            disabled={endingAll || !accessToken}
+            disabled={endingAll || !userId}
             className="text-sm text-red-500 hover:text-red-600 font-medium transition-colors disabled:opacity-50"
           >
             {endingAll ? "Signing out everywhere…" : "Sign out of all devices"}

@@ -6,7 +6,7 @@ import { useCapabilities, useNotificationPrefs, updateNotificationPrefs, signOut
 
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push: jest.fn() }) }));
 jest.mock("@/lib/auth", () => ({ useAuth: () => ({
-  user: { name: "Jane", email: "jane@example.test" }, isAuthenticated: true, isLoading: false, accessToken: "test-token"
+  user: { name: "Jane", email: "jane@example.test" }, isAuthenticated: true, isLoading: false, userId: "user:1"
 }) }));
 jest.mock("@/lib/api", () => ({
   useCapabilities: jest.fn(), useNotificationPrefs: jest.fn(), updateNotificationPrefs: jest.fn(), signOutEverywhere: jest.fn(),
@@ -47,7 +47,7 @@ it("signs out of all devices, then this one", async () => {
   const user = userEvent.setup();
   render(<SettingsPage />);
   await user.click(screen.getByRole("button", { name: "Sign out of all devices" }));
-  expect(signOutEverywhere).toHaveBeenCalledWith("test-token");
+  expect(signOutEverywhere).toHaveBeenCalledWith();
   await waitFor(() => expect(signOut).toHaveBeenCalledWith({ callbackUrl: "/" }));
 });
 
