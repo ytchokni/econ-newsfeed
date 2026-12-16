@@ -34,6 +34,8 @@ export interface MeRoute {
   backend: string;
   /** Query parameters that must be present, with one of these values. */
   requiredQuery?: Record<string, readonly string[]>;
+  /** Other query parameters the route takes. Anything else is refused. */
+  optionalQuery?: readonly string[];
   /** Largest request body accepted (bytes); DEFAULT_MAX_BODY_BYTES if unset. */
   maxBodyBytes?: number;
 }
@@ -79,6 +81,11 @@ export const ME_ROUTES: readonly MeRoute[] = [
     methods: ["GET"],
     backend: "/api/publications",
     requiredQuery: { preset: ["following", "tracked"] },
+    // What buildPublicationsUrl (lib/feed-params.ts) sends besides the preset.
+    optionalQuery: [
+      "page", "per_page", "status", "institution", "year", "search", "event_type",
+      "jel_code", "since", "until", "researcher_id", "journal",
+    ],
   },
 ];
 
@@ -171,6 +178,36 @@ async function sessionToken(request: NextRequest, secret: string): Promise<JWT |
   });
 }
 
+/**
+ * The query string to send to the backend, rebuilt from the parameters the
+ * route takes, each given exactly once. Forwarding the visitor's string as is
+ * would let a repeated parameter through the check: URLSearchParams.get reads
+ * the first value and FastAPI the last, so ?preset=following&preset=top20
+ * would pass as "following" and reach the backend as "top20", with the
+ * visitor's token.
+ */
+export function forwardedQuery(
+  route: MeRoute,
+  params: URLSearchParams,
+): { search: string } | { error: string } {
+  const required = route.requiredQuery ?? {};
+  const allowed = new Set([...Object.keys(required), ...(route.optionalQuery ?? [])]);
+  const out = new URLSearchParams();
+  for (const name of new Set(params.keys())) {
+    if (!allowed.has(name)) return { error: `Unexpected query parameter: ${name}` };
+    const values = params.getAll(name);
+    if (values.length !== 1) return { error: `Give ${name} once` };
+    out.set(name, values[0]);
+  }
+  for (const [name, values] of Object.entries(required)) {
+    const value = out.get(name);
+    if (value === null || !values.includes(value)) {
+      return { error: `${name} must be one of: ${values.join(", ")}` };
+    }
+  }
+  return { search: out.toString() };
+}
+
 export function matchMeRoute(path: string): { route: MeRoute; match: RegExpMatchArray } | null {
   for (const route of ME_ROUTES) {
     const match = path.match(route.pattern);
@@ -208,13 +245,8 @@ export async function proxyMeRequest(
     return json(413, "payload_too_large", "Request body too large");
   }
 
-  const params = request.nextUrl.searchParams;
-  for (const [name, values] of Object.entries(route.requiredQuery ?? {})) {
-    const value = params.get(name);
-    if (value === null || !values.includes(value)) {
-      return json(400, "bad_request", `${name} must be one of: ${values.join(", ")}`);
-    }
-  }
+  const query = forwardedQuery(route, request.nextUrl.searchParams);
+  if ("error" in query) return json(400, "bad_request", query.error);
 
   const secret = env.NEXTAUTH_SECRET || "";
   if (!secret) return json(500, "not_configured", "Sign-in is not configured");
@@ -236,7 +268,7 @@ export async function proxyMeRequest(
   }
 
   const apiBase = env.API_INTERNAL_URL || "http://localhost:8000";
-  const search = request.nextUrl.search || "";
+  const search = query.search ? `?${query.search}` : "";
   let upstream: Response;
   try {
     upstream = await fetch(`${apiBase}${backendPath(route, match)}${search}`, init);
