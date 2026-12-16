@@ -18,7 +18,6 @@ from backend.database.top_presets import journal_key, journal_key_sql
 def _connection():
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    conn.create_function("CONCAT", -1, lambda *parts: "".join(parts))
     conn.create_function(
         "REGEXP_REPLACE", 3, lambda s, p, r: None if s is None else re.sub(p, r, s),
     )
@@ -130,13 +129,6 @@ def test_journal_filter_matches_the_venue_each_card_shows(feed):
 
     assert {row["paper_id"] for row in rows} == {1, 2, 5}
     assert total == 3
-
-
-def test_journal_filter_combines_with_free_text_search(feed):
-    rows, total = feed(journal="Journal of Finance", search="bank runs")
-
-    assert {row["paper_id"] for row in rows} == {1}
-    assert total == 1
 
 
 @pytest.mark.parametrize("journal", [None, "", "   "])

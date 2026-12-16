@@ -63,7 +63,7 @@ function lastPublicationsParams(): URLSearchParams {
   const urls = (global.fetch as jest.Mock).mock.calls
     .map(([url]: [string]) => url)
     .filter((url: string) => url.includes("/api/publications"));
-  return new URL(urls.at(-1), "http://localhost").searchParams;
+  return new URL(urls.at(-1) ?? "", "http://localhost").searchParams;
 }
 
 const JOURNAL_BUTTON = { name: "Show only updates in Journal of Labor Economics" };
@@ -102,7 +102,7 @@ describe("filtering the feed by a card's journal", () => {
   });
 
   it("keeps an active search when a journal is clicked", async () => {
-    setUrl("?tab=publications&search=wages");
+    setUrl("?tab=publications&q=wages");
     const user = userEvent.setup();
     renderFeed();
 
@@ -113,6 +113,9 @@ describe("filtering the feed by a card's journal", () => {
     });
     expect(lastPublicationsParams().get("search")).toBe("wages");
     expect(screen.getByRole("button", { name: "Remove Search: wages" })).toBeInTheDocument();
+    expect(mockReplace).toHaveBeenLastCalledWith(
+      "/?tab=publications&q=wages&journal=Journal+of+Labor+Economics",
+    );
   });
 
   it("restores the journal filter from a shared link", async () => {
@@ -126,7 +129,7 @@ describe("filtering the feed by a card's journal", () => {
   });
 
   it("drops the journal when its chip is removed", async () => {
-    setUrl("?tab=publications&journal=Journal+of+Labor+Economics&search=wages");
+    setUrl("?tab=publications&journal=Journal+of+Labor+Economics&q=wages");
     const user = userEvent.setup();
     renderFeed();
 
@@ -136,7 +139,7 @@ describe("filtering the feed by a card's journal", () => {
       expect(lastPublicationsParams().get("journal")).toBeNull();
     });
     expect(lastPublicationsParams().get("search")).toBe("wages");
-    expect(mockReplace).toHaveBeenLastCalledWith("/?tab=publications&search=wages");
+    expect(mockReplace).toHaveBeenLastCalledWith("/?tab=publications&q=wages");
   });
 
   it("drops the journal when a journal-list quick filter is chosen", async () => {

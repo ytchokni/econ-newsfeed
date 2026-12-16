@@ -365,18 +365,31 @@ class TestSearchFeedEvents:
             assert list(params[2:2 + len(venue_params)]) == venue_params
             assert sql.count("%s") == len(params)
 
-    def test_search_like_for_long_terms(self):
-        (_, _), mock_fetch, _ = self._call(search="inflation")
+    def test_search_uses_fulltext_never_like_over_abstracts(self):
+        (_, _), mock_fetch, _ = self._call(search="inflation expectations")
         sql, params = mock_fetch.call_args[0]
-        assert "LIKE" in sql
-        assert "%inflation%" in params
-        assert "MATCH" not in sql
+        assert "MATCH(p.title, p.abstract) AGAINST (%s IN BOOLEAN MODE)" in sql
+        assert "+inflation*" in params and "+expectations*" in params
+        assert "abstract LIKE" not in sql
+        assert sql.count("%s") == len(params)
 
-    def test_search_like_for_short_terms(self):
+    def test_search_short_words_match_whole_title_words(self):
         (_, _), mock_fetch, _ = self._call(search="ab")  # 2 chars < default FT_MIN_TOKEN_SIZE=3
         sql, params = mock_fetch.call_args[0]
-        assert "LIKE" in sql
-        assert "MATCH" not in sql
+        assert "REGEXP_LIKE(p.title, %s, 'i')" in sql
+        assert r"\bab\b" in params
+        assert "abstract LIKE" not in sql
+        assert sql.count("%s") == len(params)
+
+    def test_search_params_stay_aligned_with_other_filters(self):
+        (_, _), mock_fetch, _ = self._call(
+            search="Acemoglu 2020", year="2023", researcher_ids=[7], event_type="status_change",
+            status_list=["accepted"], preset="top5_journals", jel_code="E", limit=5, offset=10,
+        )
+        sql, params = mock_fetch.call_args[0]
+        assert sql.count("%s") == len(params)
+        assert params[-2:] == (5, 10)
+        assert "ORDER BY ((p.id IN" in sql  # names rank first
 
     def test_event_type_filter_adds_condition(self):
         (_, _), mock_fetch, _ = self._call(event_type="new_paper")
@@ -428,7 +441,3 @@ class TestSearchFeedEvents:
         assert _escape_like("a_b") == "a\\_b"
         assert _escape_like("a\\b") == "a\\\\b"
 
-    def test_escape_fulltext_helper(self):
-        from backend.database.papers import _escape_fulltext
-        assert _escape_fulltext("+inflation -recession") == "inflation recession"
-        assert _escape_fulltext('"monetary policy"') == "monetary policy"

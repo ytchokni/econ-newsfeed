@@ -275,6 +275,7 @@ describe("NewsfeedContent", () => {
   });
 
   it("removes only the selected filter when its bubble cross is clicked", async () => {
+    // An older link's ?search= still opens that search; it is written back as ?q=.
     setUrl("?preset=top5_journals&search=trade");
     mockFetch(page1);
     const user = userEvent.setup();
@@ -292,7 +293,7 @@ describe("NewsfeedContent", () => {
     expect(screen.queryByRole("button", { name: "Remove Top-5 Journals" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Remove Search: trade" })).toBeInTheDocument();
     expect(screen.getByText("1 filter applied")).toBeInTheDocument();
-    expect(mockReplace).toHaveBeenLastCalledWith("/?tab=publications&search=trade");
+    expect(mockReplace).toHaveBeenLastCalledWith("/?tab=publications&q=trade");
   });
 
   it("keeps a filter removed via its bubble cross cleared after reopening the URL", async () => {
@@ -384,11 +385,11 @@ describe("NewsfeedContent", () => {
       expect(window.location.search).toBe("?tab=publications");
       expect(screen.queryByRole("region", { name: "Applied filters" })).not.toBeInTheDocument();
 
-      const search = screen.getByPlaceholderText("Search title, author, or field...");
+      const search = screen.getByPlaceholderText("Search titles, abstracts and authors…");
       await user.type(search, "trade");
-      await waitFor(() => expect(window.location.search).toBe("?tab=publications&search=trade"));
+      await waitFor(() => expect(window.location.search).toBe("?tab=publications&q=trade"));
       await user.type(search, " war");
-      await waitFor(() => expect(window.location.search).toBe("?tab=publications&search=trade+war"));
+      await waitFor(() => expect(window.location.search).toBe("?tab=publications&q=trade+war"));
       expect(search).toHaveValue("trade war");
       expect(mockReplace).toHaveBeenCalledTimes(3);
     });

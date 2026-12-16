@@ -164,13 +164,13 @@ def get_unenriched_papers(limit=50):
 
 from backend.database.search_helpers import (
     escape_like as _escape_like,
-    escape_fulltext as _escape_fulltext,
     TOP100_REPEC_KEYWORDS as _TOP100_REPEC_KEYWORDS,
     top5_and_field_venue_clause as _top5_and_field_venue_clause,
     journal_equals_clause as _journal_equals_clause,
-    name_relevance_sql as _name_relevance_sql,
-    name_search_words as _name_search_words,
-    name_words_clause as _name_words_clause,
+)
+from backend.database.feed_search import (
+    feed_search_clause as _feed_search_clause,
+    name_rank_sql as _name_rank_sql,
 )
 from backend.database.institutions import institution_filter as _institution_filter
 from backend.database.top_presets import (
@@ -186,6 +186,7 @@ _FEED_EVENT_VENUE_SQL = (
     "CASE WHEN fe.event_type = 'status_change' AND fe.event_metadata_captured "
     "THEN fe.event_venue ELSE p.venue END"
 )
+
 
 
 def feed_visible_event_sql(alias: str = "fe") -> tuple[str, tuple]:
@@ -352,8 +353,9 @@ def search_feed_events(
     - since: fe.created_at >= datetime value
     - institution_list: affiliation LIKE match (composes with journal presets)
     - preset: 'top20' matches top-20 economics departments
-    - search: all literal words in title/abstract, or all words in an author's
-      name; papers by authors whose name matches the query rank first
+    - search: every word in the title/abstract (FULLTEXT) or an author's or
+      co-author's name (see feed_search); papers by authors whose name
+      matches the query rank first
     - event_type: fe.event_type = ...
     - jel_code: comma-split, EXISTS on researcher_jel_codes
     - journal: the venue shown on the card, by normalized name (composes with
@@ -454,42 +456,19 @@ def search_feed_events(
         conditions.append(journal_clause)
         params.extend(journal_params)
 
-    search_term = search.strip() if search else ""
     order_sql = "fe.created_at DESC"
     order_params: list = []
-    if search_term:
-        # An author whose name has every query word, in any order.
-        author_words = _name_search_words(search_term) or [search_term]
-        author_clause, author_params = _name_words_clause(
-            "CONCAT_WS(' ', r_s.first_name, r_s.last_name)", author_words
-        )
-        author_exists = (
-            "EXISTS (SELECT 1 FROM authorship a_s "
-            "JOIN researchers r_s ON r_s.id = a_s.researcher_id AND r_s.hidden = FALSE "
-            f"WHERE a_s.publication_id = p.id AND {author_clause})"
-        )
-        # Feed-sized LIKE scans also find short words and MySQL fulltext stopwords.
-        words = _escape_fulltext(search_term).split() or [search_term]
-        word_matches = []
-        for word in words:
-            word_matches.append("(p.title LIKE %s ESCAPE '\\\\' OR p.abstract LIKE %s ESCAPE '\\\\')")
-            escaped = f"%{_escape_like(word)}%"
-            params.extend([escaped, escaped])
-        conditions.append(f"(({' AND '.join(word_matches)}) OR {author_exists})")
-        params.extend(author_params)
+    search_clause = _feed_search_clause(search)
+    if search_clause is not None:
+        search_sql, search_params = search_clause
+        conditions.append(search_sql)
+        params.extend(search_params)
         # Papers by an author named like the query come first, newest first
-        # within each tier; mere substrings ("Krieger" for "Rieger") and
-        # title/abstract matches stay in chronological order.
-        rank_sql, rank_params = _name_relevance_sql(
-            "r_o.first_name", "r_o.last_name", search_term, include_substring=False,
-        )
-        if rank_sql:
-            order_sql = (
-                f"(SELECT COALESCE(MAX({rank_sql}), 0) FROM authorship a_o "
-                "JOIN researchers r_o ON r_o.id = a_o.researcher_id AND r_o.hidden = FALSE "
-                f"WHERE a_o.publication_id = p.id) DESC, {order_sql}"
-            )
-            order_params = rank_params
+        # within each tier; other matches stay in chronological order.
+        rank = _name_rank_sql(search)
+        if rank is not None:
+            rank_sql, order_params = rank
+            order_sql = f"{rank_sql} DESC, {order_sql}"
 
     if event_type:
         conditions.append("fe.event_type = %s")
