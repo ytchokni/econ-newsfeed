@@ -84,7 +84,11 @@ export default function PrivacyPage() {
           is off unless you ask for it: after you create an account we ask whether you want it,
           and the box starts unchecked. Accounts created before then keep their earlier setting,
           which was on by default. Whenever your account was created, you can turn the digest off
-          at any time.
+          at any time. If a digest cannot be delivered to your address (it does not exist) or you
+          mark one as spam, Resend tells us; we then turn your digest off and keep your address on
+          a list of addresses the digest is not sent to (Art. 6(1)(f) GDPR: not mailing people who
+          cannot or do not want to receive it). Turning the digest on again after marking one as
+          spam removes your address from that list.
         </p>
         <p>
           <strong>Email sign-in:</strong> we send a 6-digit code to your address through Resend.
@@ -187,6 +191,7 @@ export default function PrivacyPage() {
         <ul className={list}>
           <li>Accounts, follows and digest settings: until you ask us to delete your account.</li>
           <li>Email sign-in codes: about a day (stored as hashes only).</li>
+          <li>Addresses the digest is not sent to: after a spam mark, until you turn the digest on again; undeliverable addresses, until you ask us to remove them.</li>
           <li>Visitor statistics: counts per page, hour, referring site, browser, operating system and country or region, kept for as long as the site runs; the link between IP address, user agent and visit identifier, 8 hours after the last page view; bot requests, 30 days.</li>
           <li>Researcher profiles and papers: while the researcher is listed; deleted on objection as described above.</li>
           <li>Cached website copies: the latest copy and its change history, deleted with the profile.</li>

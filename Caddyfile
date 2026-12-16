@@ -75,13 +75,16 @@ www.econnewsfeed.org {
 	# HTTP libraries, headless browsers and bulk/AI crawlers get a 403 before
 	# Next.js renders anything; keep in sync with BLOCKED_USER_AGENTS in
 	# backend/api_protection.py. Search engines are not listed. robots.txt stays
-	# readable so well-behaved crawlers can see they are refused.
+	# readable so well-behaved crawlers can see they are refused. The RFC 8058
+	# one-click unsubscribe (mail providers POST it from their own servers,
+	# with whatever User-Agent they use, or none) and the Resend webhook are
+	# exempt: refusing them would keep mailing people who asked to stop.
 	@blocked_agent {
-		not path /robots.txt
+		not path /robots.txt /api/users/unsubscribe /api/webhooks/resend
 		header_regexp User-Agent (?i)(python-requests|python-urllib|python-httpx|aiohttp|httpx/|scrapy|curl/|wget/|go-http-client|java/|okhttp|libwww-perl|apache-httpclient|httpclient|headlesschrome|phantomjs|puppeteer|playwright|selenium|gptbot|ccbot|bytespider|claudebot|anthropic-ai|perplexitybot|amazonbot|petalbot|ahrefsbot|semrushbot|mj12bot|dotbot|dataforseobot|blexbot|zoominfobot|imagesiftbot|diffbot|omgili|timpibot)
 	}
 	@no_agent {
-		not path /robots.txt
+		not path /robots.txt /api/users/unsubscribe /api/webhooks/resend
 		expression {http.request.header.User-Agent} == ""
 	}
 	respond @blocked_agent 403

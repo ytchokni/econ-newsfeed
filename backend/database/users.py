@@ -143,10 +143,27 @@ def update_notification_prefs(user_id: int, digest_enabled: bool) -> None:
         "digest_choice_pending = FALSE, digest_choice_at = VALUES(digest_choice_at)",
         (user_id, digest_enabled, datetime.now(timezone.utc)),
     )
+    if digest_enabled:
+        lift_complaint_for_user(user_id)
+
+
+def lift_complaint_for_user(user_id: int) -> None:
+    """The user opted in again: forget an earlier spam complaint (not a bounce).
+
+    See backend/database/email_suppressions.py.
+    """
+    execute_query(
+        "DELETE s FROM email_suppressions s JOIN users u ON LOWER(u.email) = s.email "
+        "WHERE u.id = %s AND s.reason = 'complaint'",
+        (user_id,),
+    )
 
 
 def get_digest_recipients() -> list[dict]:
-    """Return users with digest enabled and their followed researcher IDs."""
+    """Return users with digest enabled and their followed researcher IDs.
+
+    Addresses in email_suppressions (bounces, spam complaints) are left out.
+    """
     rows = fetch_all(
         """SELECT u.id, u.email, u.name,
                   np.last_digest_sent, u.created_at,
@@ -155,6 +172,9 @@ def get_digest_recipients() -> list[dict]:
            JOIN user_notification_prefs np ON np.user_id = u.id
            JOIN user_follows uf ON uf.user_id = u.id
            WHERE np.digest_enabled = TRUE
+             -- Bounced or spam-reported addresses (email_suppressions.py).
+             AND NOT EXISTS (SELECT 1 FROM email_suppressions s
+                             WHERE s.email = LOWER(u.email))
            GROUP BY u.id, u.email, u.name, np.last_digest_sent, u.created_at
            HAVING COUNT(uf.researcher_id) > 0""",
     )
@@ -306,3 +326,5 @@ def set_digest_enabled_by_token(user_id: int, enabled: bool) -> None:
         "digest_choice_at = %s",
         (enabled, now, user_id, enabled, now),
     )
+    if enabled:
+        lift_complaint_for_user(user_id)

@@ -40,7 +40,7 @@ def prefs_db(request, monkeypatch):
     cur = admin.cursor()
     cur.execute(f"CREATE DATABASE {db} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
     cur.execute(f"USE {db}")
-    for table in ("users", "user_follows"):
+    for table in ("users", "user_follows", "email_suppressions"):
         cur.execute(_without_fks(_TABLE_DEFINITIONS[table]))
     if request.param == "legacy":
         cur.execute(LEGACY_PREFS)
@@ -127,3 +127,50 @@ def test_new_accounts_start_off_with_the_question_open_and_store_the_answer(pref
     get_or_create_email_user("code@example.com", datetime.now(timezone.utc))
     assert _prefs(google["id"])["digest_choice_pending"] == 0
     assert _prefs(email["id"])["digest_enabled"] == 0
+
+
+def test_bounces_and_complaints_stop_the_digest(prefs_db):
+    """email_suppressions: a complaint or bounce turns the digest off and keeps
+    the address out of the recipients; a new opt-in lifts only a complaint."""
+    from backend.database import execute_query, fetch_one
+    from backend.database.email_suppressions import record_suppression
+    from backend.database.users import (
+        get_digest_recipients,
+        get_or_create_user,
+        set_digest_enabled_by_token,
+        update_notification_prefs,
+    )
+
+    def recipients():
+        return {r["id"] for r in get_digest_recipients()}
+
+    users = {}
+    for key in ("complains", "bounces"):
+        user = get_or_create_user(f"g-{key}", f"{key.title()}@Example.com", key)
+        execute_query("INSERT INTO user_follows (user_id, researcher_id) VALUES (%s, 100)",
+                      (user["id"],))
+        update_notification_prefs(user["id"], True)
+        users[key] = user["id"]
+    assert {users["complains"], users["bounces"]} <= recipients()
+
+    # Addresses are matched case-insensitively and stored lower-cased.
+    assert record_suppression(" COMPLAINS@example.com ", "complaint", resend_email_id="e1")
+    assert record_suppression("bounces@example.com", "bounce", detail="Permanent / General")
+    # A complaint after a bounce keeps the bounce; repeats are idempotent.
+    assert record_suppression("bounces@example.com", "complaint")
+    assert record_suppression("complains@example.com", "complaint")
+    assert fetch_one("SELECT reason FROM email_suppressions WHERE email = %s",
+                     ("bounces@example.com",))["reason"] == "bounce"
+    assert fetch_one("SELECT email FROM email_suppressions WHERE email = %s",
+                     ("complains@example.com",))["email"] == "complains@example.com"
+    for user_id in users.values():
+        assert _prefs(user_id)["digest_enabled"] == 0
+        assert user_id not in recipients()
+
+    # Opting in again (settings, or the resubscribe link) lifts the complaint...
+    update_notification_prefs(users["complains"], True)
+    assert users["complains"] in recipients()
+    # ...but never a bounce: the mailbox does not exist.
+    set_digest_enabled_by_token(users["bounces"], True)
+    assert _prefs(users["bounces"])["digest_enabled"] == 1
+    assert users["bounces"] not in recipients()

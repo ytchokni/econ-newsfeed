@@ -86,11 +86,18 @@ def test_reading_prefs_without_a_row_never_opts_in():
 def test_any_answer_closes_the_question_and_records_when(enabled):
     with patch.object(users_mod, "execute_query") as execute:
         users_mod.update_notification_prefs(5, enabled)
-    sql, params = execute.call_args.args
+    sql, params = execute.call_args_list[0].args
     assert "digest_choice_pending = FALSE" in sql
     assert "digest_choice_at = VALUES(digest_choice_at)" in sql
     assert params[:2] == (5, enabled)
     assert isinstance(params[2], datetime)
+    # Opting in lifts an earlier spam complaint; opting out touches nothing else.
+    assert execute.call_count == (2 if enabled else 1)
+    if enabled:
+        delete_sql, delete_params = execute.call_args_list[1].args
+        assert "DELETE s FROM email_suppressions" in delete_sql
+        assert "s.reason = 'complaint'" in delete_sql
+        assert delete_params == (5,)
 
 
 def test_schema_default_is_off_and_question_column_is_required():
