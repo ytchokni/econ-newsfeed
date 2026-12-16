@@ -450,6 +450,19 @@ def test_papers_after_a_media_heading_are_kept_when_their_own_section_has_no_hea
     assert drop_media_items(pubs, html) == pubs
 
 
+@pytest.mark.parametrize("label", ["Job Market Paper", "Job market papers", "Ongoing projects",
+                                   "Ongoing research", "Current projects", "Current work",
+                                   "Research projects", "Selected work", "Selected Works"])
+@pytest.mark.parametrize("tag", ["h2", "b"])
+def test_research_labels_end_a_media_section(label, tag):
+    """A Media/Press heading directly above "Job Market Paper" or "Ongoing
+    projects" on a page that also has a Publications heading."""
+    html = (f"<h2>Publications</h2><p>A Real Working Paper Title</p>"
+            f"<h2>In the Press</h2><p>Interview in the FT</p><p><{tag}>{label}</{tag}></p><p>{TITLE}</p>")
+    pubs = [{"title": TITLE}]
+    assert drop_media_items(pubs, html) == pubs
+
+
 def test_bold_media_section_after_publications_label_still_drops():
     html = (f"<p><b>Publications</b></p><p>{TITLE}</p>"
             "<h3>In the Media</h3><p>Saab vänder sig till startups – scoutat över 500 bolag</p>")
