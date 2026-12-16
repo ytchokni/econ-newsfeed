@@ -255,6 +255,12 @@ def test_is_initials_only(given, expected):
     ("M onica", "Monica"),          # researcher 10607
     ("T rine", "Trine"),
     ("Jose M aria", "Jose Maria"),
+    ("J a mes", "James"),
+    ("M ue ller", "Mueller"),
+    ("Dong W oo", "Dong Woo"),
+    ("P aul de", "Paul de"),
+    ("A paricio Fenoll", "Aparicio Fenoll"),
+    ("J van der Weele", "J van der Weele"),
     ("A de", "A de"),
     ("J van", "J van"),
     ("M. J.", "M. J."),

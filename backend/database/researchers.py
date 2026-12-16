@@ -150,25 +150,35 @@ def _capitalize_word(word: str) -> str:
     return word.capitalize()
 
 
-_SPLIT_CAPITAL_RE = re.compile(r"(?<![^\s\-])([^\W\d_a-z])\s+([^\W\d_A-Z]{2,})(?![^\s\-])")
-
-
 def join_split_capital(name: str) -> str:
-    """Rejoin a word whose capital letter was split off: "M onica" -> "Monica".
+    """Rejoin a word whose letters were spaced apart: "M onica" -> "Monica",
+    "J a mes" -> "James", "M ue ller" -> "Mueller", "Dong W oo" -> "Dong Woo".
 
-    Page text taken from drop caps or letter-spaced spans puts a space after
-    the first letter. A capital followed by a lowercase word other than a
-    particle ("A de", "J van") is never an initial before a name.
+    Page text taken from drop caps or letter-spaced spans puts spaces inside a
+    word. A lone capital followed by lowercase fragments is one word; joining
+    stops at a capital or a particle, so "A de", "J van" and "P aul de" keep
+    their particle.
     """
     if not name:
         return name
-
-    def join(m: re.Match) -> str:
-        if not m.group(1).isupper() or not m.group(2).islower() or m.group(2) in _LOWERCASE_PARTICLES:
-            return m.group(0)
-        return m.group(1) + m.group(2)
-
-    return _SPLIT_CAPITAL_RE.sub(join, name)
+    tokens = name.split()
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if len(tok) == 1 and tok.isalpha() and tok.isupper():
+            j = i + 1
+            while (j < len(tokens) and tokens[j][:1].islower() and tokens[j][:1].isalpha()
+                   and tokens[j].casefold() not in _LOWERCASE_PARTICLES):
+                j += 1
+            if j > i + 1:
+                out.append(tok + "".join(tokens[i + 1:j]))
+                i = j
+                continue
+        out.append(tok)
+        i += 1
+    joined = " ".join(out)
+    return joined if joined != " ".join(tokens) else name
 
 
 def is_initials_only(given: str | None) -> bool:
