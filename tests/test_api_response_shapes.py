@@ -47,10 +47,10 @@ PAGINATED_KEYS = {"items", "total", "page", "per_page", "pages"}
 
 PUBLICATION_KEYS = {
     "id", "title", "authors", "year", "venue", "source_url",
-    "discovered_at", "status", "abstract", "draft_url",
+    "status", "abstract", "draft_url",
     "draft_url_status", "draft_available",
     "doi", "coauthors", "links",
-    "event_id", "event_type", "old_status", "new_status", "event_date",
+    "event_id", "event_type", "new_status",
 }
 
 AUTHOR_KEYS = {"id", "first_name", "last_name"}

@@ -38,7 +38,6 @@ export interface Publication {
   year: string | null;
   venue: string | null;
   source_url: string | null;
-  discovered_at: string;
   status: PublicationStatus | null;
   abstract: string | null;
   draft_url: string | null;
@@ -49,9 +48,9 @@ export interface Publication {
   links: PaperLink[];
   event_id?: number;
   event_type?: EventType;
-  old_status?: PublicationStatus | null;
+  /** The paper's status as of this event. The API never sends an earlier
+   *  status or the event's date: a paper's history is not published. */
   new_status?: PublicationStatus | null;
-  event_date?: string;
   event_venue?: string | null;
   event_source_url?: string | null;
 }
@@ -110,33 +109,9 @@ export interface Researcher {
   match?: "name" | "affiliation" | "similar" | null;
 }
 
-export interface FeedEvent {
-  id: number;
-  event_type: EventType;
-  old_status: PublicationStatus | null;
-  new_status: PublicationStatus | null;
-  created_at: string;
-  event_venue?: string | null;
-  event_source_url?: string | null;
-}
-
-export interface PaperSnapshot {
-  status: PublicationStatus | null;
-  venue: string | null;
-  abstract: string | null;
-  draft_url: string | null;
-  draft_url_status: DraftUrlStatus | null;
-  year: string | null;
-  scraped_at: string;
-  source_url: string | null;
-}
-
+/** A paper as it is now; its history (when it was found, earlier statuses) is not published. */
 export interface PublicationDetail extends Publication {
-  feed_events: FeedEvent[];
-  history: PaperSnapshot[];
-  is_seed: boolean;
-  title_hash: string | null;
-  openalex_id: string | null;
+  openalex_id?: string | null;
 }
 
 export interface FeedFilters {
@@ -147,8 +122,6 @@ export interface FeedFilters {
   search?: string;
   event_type?: "new_paper" | "status_change";
   jel_code?: string;
-  since?: string;
-  until?: string;
   researcher_id?: string;
   /** One journal, as named on a feed card. */
   journal?: string;

@@ -202,6 +202,46 @@ def _ensure_content_metadata(cursor) -> None:
             cursor.execute(f"ALTER TABLE html_content ADD INDEX {name} ({columns}), ALGORITHM=INPLACE, LOCK=NONE")
 
 
+# The feed shows each paper once, at its latest visible event
+# (papers.latest_visible_event_sql): a NOT EXISTS probe on the same paper's
+# later events, ordered by (created_at, id), that also reads event_type and the
+# statuses. This index matches that order and covers those columns, so the
+# probe never reads the table rows. Not part of REQUIRED_SCHEMA_QUERY: the
+# query is correct without it, only slower.
+FEED_LATEST_EVENT_INDEX = "idx_paper_latest"
+FEED_LATEST_EVENT_INDEX_COLUMNS = "paper_id, created_at, id, event_type, old_status, new_status"
+
+
+def _ensure_feed_latest_event_index(cursor) -> None:
+    """Add FEED_LATEST_EVENT_INDEX to feed_events once (online, idempotent).
+
+    Best effort: a failure is logged and startup goes on.
+    """
+    try:
+        cursor.execute(
+            "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() "
+            "AND TABLE_NAME = 'feed_events' AND INDEX_NAME = %s", (FEED_LATEST_EVENT_INDEX,),
+        )
+        if cursor.fetchone()[0] == 0:
+            cursor.execute("SELECT @@SESSION.lock_wait_timeout")
+            previous_wait = cursor.fetchone()[0]
+            # LOCK=NONE still takes a brief exclusive metadata lock at the start
+            # and end. Behind a long transaction on feed_events it would wait
+            # (default: a year) and queue every feed query behind it: give up
+            # after 30 s instead; the next boot retries.
+            cursor.execute("SET SESSION lock_wait_timeout = 30")
+            try:
+                cursor.execute(
+                    f"ALTER TABLE feed_events ADD INDEX {FEED_LATEST_EVENT_INDEX} "
+                    f"({FEED_LATEST_EVENT_INDEX_COLUMNS}), ALGORITHM=INPLACE, LOCK=NONE"
+                )
+            finally:
+                cursor.execute("SET SESSION lock_wait_timeout = %s", (previous_wait,))
+    except Exception as e:
+        if getattr(e, 'errno', None) != 1061:
+            logging.warning("Migration warning for feed_events.%s: %s", FEED_LATEST_EVENT_INDEX, e)
+
+
 _TABLE_DEFINITIONS = {
     "researchers": """
         CREATE TABLE IF NOT EXISTS researchers (
@@ -1130,6 +1170,8 @@ def create_tables() -> None:
                     # Versioned trigger installs first; any failure aborts startup.
                     _ensure_snapshot_guard(cursor)
                     _ensure_content_metadata(cursor)
+                    conn.commit()
+                    _ensure_feed_latest_event_index(cursor)
                     conn.commit()
 
                     # Add title column to paper_snapshots for rename tracking

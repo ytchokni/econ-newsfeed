@@ -26,7 +26,7 @@ const REVALIDATE_SECONDS = 3600;
 // 404 from the backend -> null (a real 404 page, cached like any other);
 // other failures throw, are not cached, and tell crawlers to retry.
 const fetchPaper = cache((id: number) =>
-  fetchBackend<PublicationDetail>(`/api/publications/${id}?include_history=true`, REVALIDATE_SECONDS),
+  fetchBackend<PublicationDetail>(`/api/publications/${id}`, REVALIDATE_SECONDS),
 );
 
 function parseId(id: string): number | null {

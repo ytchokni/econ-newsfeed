@@ -182,7 +182,7 @@ describe("server-rendered detail pages", () => {
   // are cached for everyone (ISR), so their fetches name no visitor.
   it.each([
     ["researchers", "http://localhost:8000/api/researchers/42"],
-    ["papers", "http://localhost:8000/api/publications/42?include_history=true"],
+    ["papers", "http://localhost:8000/api/publications/42"],
   ])("send only the internal key from %s pages, never visitor headers", async (kind, url) => {
     process.env.INTERNAL_API_KEY = KEY;
     const nextHeaders = await import("next/headers");
@@ -207,7 +207,7 @@ describe("server-rendered detail pages", () => {
     const { default: Page } = await import("../app/papers/[id]/page");
     await Page({ params: Promise.resolve({ id: "42" }) });
     expect(global.fetch).toHaveBeenCalledWith(
-      "http://localhost:8000/api/publications/42?include_history=true",
+      "http://localhost:8000/api/publications/42",
       expect.objectContaining({ headers: {} }),
     );
   });

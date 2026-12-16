@@ -1,116 +1,20 @@
 "use client";
 
-import { useState, useMemo } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { usePublication } from "@/lib/api";
-import { statusPillConfig, formatAuthor, formatDate, safeHttpUrl } from "@/lib/publication-utils";
+import { statusPillConfig, formatAuthor, safeHttpUrl } from "@/lib/publication-utils";
 import ErrorMessage from "@/components/ErrorMessage";
 import TrackButton from "@/components/TrackButton";
-import type { FeedEvent, PaperSnapshot, PublicationDetail, PublicationStatus } from "@/lib/types";
+import type { PublicationDetail } from "@/lib/types";
 
-const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-
-function SnapshotDiff({ current, previous }: { current: PaperSnapshot; previous: PaperSnapshot }) {
-  const changes: { field: string; from: string | null; to: string | null }[] = [];
-  const fields: (keyof PaperSnapshot)[] = ["status", "venue", "year", "draft_url", "draft_url_status"];
-  for (const field of fields) {
-    if (current[field] !== previous[field]) {
-      changes.push({ field, from: String(previous[field] ?? "none"), to: String(current[field] ?? "none") });
-    }
-  }
-  if ((current.abstract ?? "") !== (previous.abstract ?? "")) {
-    changes.push({
-      field: "abstract",
-      from: previous.abstract ? "present" : "none",
-      to: current.abstract ? "present" : "none",
-    });
-  }
-  if (changes.length === 0) return null;
-  return (
-    <ul className="mt-1 ml-4 text-xs text-[var(--text-muted)] space-y-0.5">
-      {changes.map((c) => (
-        <li key={c.field}>
-          <span className="font-medium">{c.field}:</span> {c.from} &rarr; {c.to}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function TimelineEntry({
-  event,
-  snapshots,
-  index,
-}: {
-  event: FeedEvent;
-  snapshots: PaperSnapshot[];
-  index: number;
-}) {
-  const [diffOpen, setDiffOpen] = useState(false);
-  const sourceUrl = safeHttpUrl(event.event_source_url);
-
-  const label =
-    event.event_type === "new_paper"
-      ? "Discovered"
-      : `Status changed: ${
-          event.old_status ? statusPillConfig[event.old_status as PublicationStatus]?.label ?? event.old_status : "?"
-        } \u2192 ${
-          event.new_status ? statusPillConfig[event.new_status as PublicationStatus]?.label ?? event.new_status : "?"
-        }`;
-
-  const eventDate = new Date(event.created_at).getTime();
-  const snapshotIdx = snapshots.findIndex(
-    (s) => Math.abs(new Date(s.scraped_at).getTime() - eventDate) < ONE_DAY_MS
-  );
-  const hasSnapshotDiff =
-    event.event_type === "status_change" && snapshotIdx >= 0 && snapshotIdx < snapshots.length - 1;
-
-  return (
-    <div className="relative pl-6 pb-4">
-      <div className="absolute left-0 top-1.5 w-2.5 h-2.5 rounded-full bg-[var(--border)] border-2 border-[var(--bg-card)]" />
-      {index > 0 && (
-        <div className="absolute left-[4.5px] top-4 bottom-0 w-px bg-[var(--border-light)]" />
-      )}
-      <p className="text-sm font-medium text-[var(--text-primary)]">{label}</p>
-      <p className="text-xs text-[var(--text-muted)]">{formatDate(event.created_at)}</p>
-      {sourceUrl && (
-        <a href={sourceUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-[var(--link)] hover:underline">
-          Source for this update
-        </a>
-      )}
-      {hasSnapshotDiff && (
-        <>
-          <button
-            onClick={() => setDiffOpen((prev) => !prev)}
-            className="text-xs text-[var(--link)] hover:underline mt-0.5"
-          >
-            {diffOpen ? "Hide changes" : "Show changes"}
-          </button>
-          {diffOpen && (
-            <SnapshotDiff
-              current={snapshots[snapshotIdx]}
-              previous={snapshots[snapshotIdx + 1]}
-            />
-          )}
-        </>
-      )}
-    </div>
-  );
-}
-
+/**
+ * The paper as it is now. Its history (when we found it, earlier statuses,
+ * when it changed) is not shown: the API no longer sends it.
+ */
 export default function PaperDetailContent({ id, initialData }: { id: number; initialData?: PublicationDetail }) {
   const router = useRouter();
   const { data: publication, error, isLoading } = usePublication(id, initialData);
-
-  const snapshots = useMemo(
-    () => publication?.history
-      ? [...publication.history].sort(
-          (a, b) => new Date(b.scraped_at).getTime() - new Date(a.scraped_at).getTime()
-        )
-      : [],
-    [publication]
-  );
 
   // Server-rendered pages pass initialData; SWR still reports isLoading while
   // it revalidates, so only show the skeleton when there is nothing to show.
@@ -139,8 +43,6 @@ export default function PaperDetailContent({ id, initialData }: { id: number; in
   const authors = publication.authors.map(formatAuthor);
   const venueYear = [publication.venue, publication.year].filter(Boolean).join(", ");
   const sourceUrl = safeHttpUrl(publication.source_url);
-
-  const events = publication.feed_events;
 
   return (
     <div className="max-w-[800px] mx-auto px-6 py-8">
@@ -262,19 +164,6 @@ export default function PaperDetailContent({ id, initialData }: { id: number; in
         </div>
       )}
 
-      {events.length > 0 && (
-        <div className="mb-6">
-          <h2 className="font-sans text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] mb-3">
-            History
-          </h2>
-          <div className="border-l-2 border-[var(--border-light)] ml-1">
-            {events.map((event, i) => (
-              <TimelineEntry key={event.id} event={event} snapshots={snapshots} index={i} />
-            ))}
-          </div>
-        </div>
-      )}
-
       {process.env.NODE_ENV === "development" && (
         <details className="mb-6">
           <summary className="font-sans text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] cursor-pointer hover:text-[var(--text-secondary)]">
@@ -300,17 +189,8 @@ export default function PaperDetailContent({ id, initialData }: { id: number; in
             <dt className="font-medium inline">Source URL: </dt>
             <dd className="inline">{publication.source_url || "\u2014"}</dd>
             <br />
-            <dt className="font-medium inline">Discovered: </dt>
-            <dd className="inline">{formatDate(publication.discovered_at)}</dd>
-            <br />
             <dt className="font-medium inline">Draft URL status: </dt>
             <dd className="inline">{publication.draft_url_status || "\u2014"}</dd>
-            <br />
-            <dt className="font-medium inline">Seed paper: </dt>
-            <dd className="inline">{publication.is_seed ? "Yes" : "No"}</dd>
-            <br />
-            <dt className="font-medium inline">Title hash: </dt>
-            <dd className="inline font-mono">{publication.title_hash}</dd>
           </dl>
         </details>
       )}

@@ -205,6 +205,23 @@ def feed_visible_event_sql(alias: str = "fe") -> tuple[str, tuple]:
     return sql, _FEED_VISIBLE_EVENT_TYPES
 
 
+def latest_visible_event_sql(alias: str = "fe") -> tuple[str, tuple]:
+    """SQL condition and params: ``alias`` is its paper's latest visible event.
+
+    Latest by (created_at, id), among the events feed_visible_event_sql()
+    shows, whatever the other filters. Uses idx_paper_id: a paper has a
+    handful of events.
+    """
+    later_sql, later_params = feed_visible_event_sql("fe_later")
+    sql = (
+        "NOT EXISTS (SELECT 1 FROM feed_events fe_later "
+        f"WHERE fe_later.paper_id = {alias}.paper_id AND ({later_sql}) "
+        f"AND (fe_later.created_at > {alias}.created_at "
+        f"OR (fe_later.created_at = {alias}.created_at AND fe_later.id > {alias}.id)))"
+    )
+    return sql, later_params
+
+
 # ---------------------------------------------------------------------------
 # Batch-fetch helpers
 # ---------------------------------------------------------------------------
@@ -331,8 +348,6 @@ def search_feed_events(
     year=None,
     researcher_ids: list[int] | None = None,
     status_list=None,
-    since: datetime | None = None,
-    until: datetime | None = None,
     institution_list=None,
     preset=None,
     search=None,
@@ -352,7 +367,6 @@ def search_feed_events(
     - year: match p.year
     - researcher_ids: EXISTS subquery on authorship (single or multi)
     - status_list: p.status IN (...)
-    - since: fe.created_at >= datetime value
     - institution_list: affiliation LIKE match (composes with journal presets)
     - preset: 'top20' matches top-20 economics departments
     - search: every word in the title/abstract (FULLTEXT) or an author's or
@@ -363,6 +377,10 @@ def search_feed_events(
     - journal: the venue shown on the card, by normalized name (composes with
       every preset)
     - paper_ids: only events of these papers (the "tracked" preset)
+
+    Each paper appears at most once, with its latest visible event
+    (latest_visible_event_sql), so the feed never shows a status the paper
+    had before.
     """
     conditions: list[str] = []
     params: list = []
@@ -400,14 +418,6 @@ def search_feed_events(
             placeholders = ",".join(["%s"] * len(status_list))
             conditions.append(f"{col} IN ({placeholders})")
             params.extend(status_list)
-
-    if since:
-        conditions.append("fe.created_at >= %s")
-        params.append(since)
-
-    if until:
-        conditions.append("fe.created_at <= %s")
-        params.append(until)
 
     if institution_list and (not preset or preset in {
         "top5_rr_accepted", "top5_journals", "top5_and_field", "top100_repec", "repec_top50",
@@ -490,6 +500,13 @@ def search_feed_events(
     visible_sql, visible_params = feed_visible_event_sql("fe")
     conditions.append(f"({visible_sql})")
     params.extend(visible_params)
+
+    # One item per paper: its latest visible event. Earlier events would show
+    # the paper's earlier statuses (an R&R before the acceptance), and a
+    # paper's history is not published.
+    latest_sql, latest_params = latest_visible_event_sql("fe")
+    conditions.append(latest_sql)
+    params.extend(latest_params)
 
     jel_list = [j.strip().upper() for j in jel_code.split(",") if j.strip()] if jel_code else []
     if jel_list:

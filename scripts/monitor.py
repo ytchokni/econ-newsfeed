@@ -7,8 +7,8 @@ server's system Python over SSH, so it cannot import the backend package.
 Modes:
   --external     probe the public API, the frontend and the TLS certificates
                  from wherever the script runs (the GitHub runner)
-  --host         inspect containers, disk, backups and pipeline liveness on
-                 the production server
+  --host         inspect containers, disk, backups, pipeline liveness and the
+                 age of the homepage's newest item on the production server
   --report F...  merge JSON results and open, update or close the alert issue
 
 Alerting goes through one GitHub issue. A new failure first asks Claude to fix
@@ -227,32 +227,57 @@ def tls_check(now: float | None = None, url: str | None = None,
 
 
 def evaluate_default_view(newest: str | None, now: datetime | None = None) -> dict:
-    """Newest item of the homepage's default view (ISO event_date) vs its age limit."""
+    """Newest item of the homepage's default view (ISO event time) vs its age limit."""
     if not newest:
         return check("homepage_default_view", False, "the homepage's default view has no items")
     try:
         when = datetime.fromisoformat(newest.replace("Z", "+00:00"))
     except ValueError:
-        return check("homepage_default_view", False, f"unreadable event_date {newest!r}")
+        return check("homepage_default_view", False, f"unreadable event time {newest!r}")
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
     age = ((now or datetime.now(timezone.utc)) - when).total_seconds() / 3600
     return check("homepage_default_view", age <= DEFAULT_VIEW_MAX_AGE_HOURS,
-                 "newest item in the homepage's default view (status changes into top-5 and "
-                 f"top-field journals) is {age:.0f}h old")
+                 "newest item in the homepage's default view (status changes into RePEc "
+                 f"Top 50 journals) is {age:.0f}h old")
+
+
+def event_time(event_id: int) -> str | None:
+    """A feed event's created_at (UTC, ISO), read from the database.
+
+    The public feed carries no event dates (a paper's history is not
+    published), so the check takes the event's id from the site and its time
+    from the database: it runs on the server.
+    """
+    sql = ("SELECT DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%sZ') "
+           f"FROM feed_events WHERE id = {int(event_id)};\n")
+    result = run(["docker", "exec", "-i", DB_CONTAINER, "sh", "-c", MYSQL_CMD], stdin=sql)
+    if result.returncode != 0:
+        raise ValueError("mysql exited with an error")
+    return result.stdout.strip() or None
 
 
 def default_view_check() -> dict:
-    """The homepage with no parameters, through the frontend's /api proxy."""
+    """The homepage with no parameters, through the public site's /api proxy."""
     url = f"{FRONTEND_URL}{DEFAULT_VIEW_QUERY}"
     status, body = http_get(url)
     if status != 200:
         return check("homepage_default_view", False, f"{url} returned {status or 'no response'}")
     try:
         items = json.loads(body).get("items") or []
-        newest = items[0].get("event_date") if items else None
+        event_id = items[0].get("event_id") if items else None
     except (ValueError, AttributeError):
         return check("homepage_default_view", False, f"{url} returned unreadable JSON")
+    if not items:
+        return evaluate_default_view(None)
+    if not isinstance(event_id, int):
+        return check("homepage_default_view", False, f"{url} returned an item without an event_id")
+    try:
+        newest = event_time(event_id)
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        return check("homepage_default_view", False, f"could not read event {event_id}: {e}")
+    if not newest:
+        return check("homepage_default_view", False, f"event {event_id} is not in the database")
     return evaluate_default_view(newest)
 
 
@@ -263,7 +288,6 @@ def external_checks() -> list[dict]:
         # urllib follows the apex's redirect, so 200 means it lands on www.
         http_check("frontend_apex", f"{APEX_URL}/"),
         proxy_check(),
-        default_view_check(),
         tls_check(),
         tls_check(url=FRONTEND_URL, name="tls_certificate_frontend"),
     ]
@@ -421,8 +445,11 @@ def evaluate_feed_volume(counts: dict[int, int]) -> dict:
                  f"alert below {minimum:.0f}")
 
 
+MYSQL_CMD = 'exec mysql -N -B -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"'
+
+
 def pipeline_checks() -> list[dict]:
-    mysql = 'exec mysql -N -B -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"'
+    mysql = MYSQL_CMD
     try:
         result = run(["docker", "exec", "-i", DB_CONTAINER, "sh", "-c", mysql], stdin=PIPELINE_SQL)
         if result.returncode != 0:
@@ -538,6 +565,7 @@ def host_checks() -> list[dict]:
         disk_check(),
         backup_check(),
         *pipeline_checks(),
+        default_view_check(),
         llm_provider_check(),
         api_traffic_check(),
     ]

@@ -241,6 +241,8 @@ describe("/api/me proxy", () => {
     ["a percent-encoded repeat of the name", "?preset=following&pre%73et=top20"],
     ["a repeated filter", "?preset=following&page=1&page=2"],
     ["an unknown parameter", "?preset=following&foo=1"],
+    // No date filter: a paper's history is not published.
+    ["a date filter", "?preset=following&since=2026-01-01"],
   ])("refuses the feed with %s, before minting a token", async (_label, query) => {
     const res = await call(`/api/me/feed${query}`, { headers: { cookie: await sessionCookie(), ...sameOrigin } });
     expect(res.status).toBe(400);
@@ -253,8 +255,8 @@ describe("/api/me proxy", () => {
     const url = personalFeedUrl(
       buildPublicationsUrl(2, 20, {
         preset: "tracked", status: "accepted,published", institution: "MIT", year: "2026",
-        search: "trade & tariffs", event_type: "status_change", jel_code: "F", since: "2026-01-01",
-        until: "2026-12-01", researcher_id: "1,2", journal: "Journal of Political Economy",
+        search: "trade & tariffs", event_type: "status_change", jel_code: "F",
+        researcher_id: "1,2", journal: "Journal of Political Economy",
       }),
     );
     fetchMock.mockResolvedValue(upstream(200, { items: [], total: 0, page: 2, per_page: 20, pages: 0 }));

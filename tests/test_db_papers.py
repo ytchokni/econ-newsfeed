@@ -298,13 +298,13 @@ class TestSearchFeedEvents:
         assert "published" in params
         assert "working_paper" in params
 
-    def test_since_filter_adds_condition(self):
-        from datetime import datetime
-        since_dt = datetime(2026, 1, 1)
-        (_, _), mock_fetch, _ = self._call(since=since_dt)
-        sql, params = mock_fetch.call_args[0]
-        assert "fe.created_at >= %s" in sql
-        assert since_dt in params
+    def test_no_date_filter(self):
+        """A paper's history is not published: the feed query takes no dates."""
+        with pytest.raises(TypeError):
+            self._call(since="2026-01-01")
+        (_, _), mock_fetch, _ = self._call()
+        sql, _ = mock_fetch.call_args[0]
+        assert "fe.created_at >=" not in sql and "fe.created_at <=" not in sql
 
     def test_institution_single_uses_like(self):
         (_, _), mock_fetch, _ = self._call(institution_list=["MIT"])
@@ -321,8 +321,10 @@ class TestSearchFeedEvents:
         (_, _), mock_fetch, _ = self._call(institution_list=["MIT"], preset="top20")
         sql, params = mock_fetch.call_args[0]
         # preset overrides institution_list — MIT is one of the top-20 departments
-        # but the institution_list branch is skipped; only one EXISTS block for top20
-        assert sql.count("EXISTS") == 1
+        # but the institution_list branch is skipped; only one EXISTS block for
+        # top20 (the other is the latest-event-per-paper NOT EXISTS)
+        assert sql.count("EXISTS") - sql.count("NOT EXISTS") == 1
+        assert "r.affiliation LIKE" not in sql
 
     @pytest.mark.parametrize("preset", [
         "top5_rr_accepted", "top5_journals", "top5_and_field", "top100_repec",

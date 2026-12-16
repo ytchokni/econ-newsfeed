@@ -42,12 +42,9 @@ from backend.database import (
     get_jel_codes_for_researchers,
     get_links_for_papers,
     get_paper_detail,
-    get_paper_history,
-    get_paper_snapshots,
     get_pub_counts_for_researchers,
     get_researcher_detail,
     get_researcher_papers,
-    get_researcher_snapshots,
     get_urls_for_researchers,
     reactivate_url as db_reactivate_url,
     search_feed_events,
@@ -220,7 +217,6 @@ class PublicationResponse(BaseModel):
     year: str | None
     venue: str | None
     source_url: str | None
-    discovered_at: str | None
     status: str | None
     draft_url: str | None
     draft_available: bool
@@ -230,9 +226,7 @@ class PublicationResponse(BaseModel):
     coauthors: list[CoAuthorResponse] = []
     event_id: int | None = None
     event_type: str | None = None
-    old_status: str | None = None
     new_status: str | None = None
-    event_date: str | None = None
     event_venue: str | None = None
     event_source_url: str | None = None
     links: list[PaperLinkResponse] = []
@@ -316,9 +310,12 @@ VALID_EVENT_TYPES = frozenset({"new_paper", "status_change"})
 def _parse_feed_filters(
     *, status: str | None, institution: str | None,
     preset: str | None, event_type: str | None,
-    since: str | None, until: str | None,
-) -> tuple[list[str], list[str], datetime | None, datetime | None]:
-    """Parse and validate shared filter params. Returns (status_list, institution_list, since_dt, until_dt)."""
+) -> tuple[list[str], list[str]]:
+    """Parse and validate shared filter params. Returns (status_list, institution_list).
+
+    There is no date filter: when a paper appeared or changed status is not
+    published (an event's date could be narrowed down to the day with one).
+    """
     status_list = [s.strip() for s in status.split(",") if s.strip()] if status else []
     institution_list = split_institution_list(institution)
 
@@ -328,22 +325,7 @@ def _parse_feed_filters(
     if event_type and event_type not in VALID_EVENT_TYPES:
         raise HTTPException(status_code=400, detail=f"Invalid event_type value '{event_type}'. Must be one of: {', '.join(sorted(VALID_EVENT_TYPES))}")
 
-    since_dt = None
-    if since:
-        try:
-            since_dt = datetime.fromisoformat(since.rstrip("Z"))
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid ?since= value; expected ISO8601 timestamp")
-    until_dt = None
-    if until:
-        try:
-            until_dt = datetime.fromisoformat(until.rstrip("Z"))
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid ?until= value; expected ISO8601 timestamp")
-        if until_dt == until_dt.replace(hour=0, minute=0, second=0, microsecond=0):
-            until_dt = until_dt.replace(hour=23, minute=59, second=59)
-
-    return status_list, institution_list, since_dt, until_dt
+    return status_list, institution_list
 
 
 @asynccontextmanager
@@ -566,7 +548,6 @@ def _format_publication(row: dict, authors: list[dict], coauthors: list[dict] | 
         "year": row['year'],
         "venue": display_venue(row['venue']),
         "source_url": row['source_url'],
-        "discovered_at": _iso_z(row.get('discovered_at')),
         "status": row.get('status'),
         "draft_url": row.get('draft_url'),
         "draft_available": row.get('draft_url_status') == 'valid',
@@ -579,7 +560,12 @@ def _format_publication(row: dict, authors: list[dict], coauthors: list[dict] | 
 
 
 def _format_feed_event(row: dict, authors: list[dict], coauthors: list[dict] | None = None, links: list[dict] | None = None) -> dict:
-    """Format a feed_events + papers joined row into the API response shape."""
+    """Format a feed_events + papers joined row into the API response shape.
+
+    A paper's history stays private: no event date, no earlier status or
+    title. The feed is ordered by event time, but items carry only what the
+    paper is now (new_status, event_venue).
+    """
     # Remap column names to match _format_publication expectations
     pub_row = {**row, "id": row["paper_id"]}
     result = _format_publication(pub_row, authors, coauthors, links)
@@ -587,11 +573,7 @@ def _format_feed_event(row: dict, authors: list[dict], coauthors: list[dict] | N
         "id": row['paper_id'],
         "event_id": row['event_id'],
         "event_type": row['event_type'],
-        "old_status": row.get('old_status'),
         "new_status": row.get('new_status'),
-        "old_title": row.get('old_title'),
-        "new_title": row.get('new_title'),
-        "event_date": _iso_z(row.get('created_at')),
         "event_venue": display_venue(row.get('event_venue', row.get('venue'))),
         "event_source_url": row.get('event_source_url', row.get('source_url')),
     })
@@ -1323,8 +1305,6 @@ def list_publications(
     year: str | None = Query(None),
     researcher_id: str | None = Query(None),
     status: str | None = Query(None),
-    since: str | None = Query(None),
-    until: str | None = Query(None),
     institution: str | None = Query(None),
     preset: str | None = Query(None),
     search: str | None = Query(None, max_length=MAX_QUERY_CHARS),
@@ -1375,9 +1355,9 @@ def list_publications(
         if not tracked_paper_ids:
             return {"items": [], "total": 0, "page": page, "per_page": per_page, "pages": 0}
 
-    status_list, institution_list, since_dt, until_dt = _parse_feed_filters(
+    status_list, institution_list = _parse_feed_filters(
         status=status, institution=institution, preset=preset,
-        event_type=event_type, since=since, until=until,
+        event_type=event_type,
     )
 
     offset = paging.offset
@@ -1385,7 +1365,6 @@ def list_publications(
         rows, total = search_feed_events(
             year=year, researcher_ids=researcher_ids,
             status_list=status_list or None,
-            since=since_dt, until=until_dt,
             institution_list=institution_list or None,
             preset=preset, search=search, event_type=event_type,
             jel_code=jel_code, offset=offset, limit=per_page,
@@ -1426,8 +1405,12 @@ def list_publications(
     }
 
 
-def _build_publication_detail(publication_id: int, include_history: bool) -> dict | None:
-    """Build full publication detail response (all DB queries). Returns None if not found."""
+def _build_publication_detail(publication_id: int) -> dict | None:
+    """Build full publication detail response (all DB queries). Returns None if not found.
+
+    Only the paper as it is now: its history (when it was found, earlier
+    statuses, snapshots) is not published; admin views read it directly.
+    """
     with connection_scope():
         row = get_paper_detail(publication_id)
         if not row:
@@ -1437,64 +1420,22 @@ def _build_publication_detail(publication_id: int, include_history: bool) -> dic
         coauthors_map = get_coauthors_for_papers([publication_id])
         links_map = get_links_for_papers([publication_id])
 
-        history_snapshots = None
-        history_feed_events = None
-        if include_history:
-            history_snapshots = get_paper_snapshots(publication_id)
-            history_feed_events = get_paper_history(publication_id)
-
     result = _format_publication(
         row, authors_map.get(publication_id, []),
         coauthors_map.get(publication_id, []),
         links_map.get(publication_id, []),
     )
-
-    if history_snapshots is not None:
-        result["history"] = [
-            {
-                "status": s['status'],
-                "venue": display_venue(s['venue']),
-                "abstract": s['abstract'],
-                "draft_url": s['draft_url'],
-                "draft_url_status": s['draft_url_status'],
-                "year": s['year'],
-                "scraped_at": _iso_z(s['scraped_at']),
-                "source_url": s['source_url'],
-            }
-            for s in history_snapshots
-        ]
-
-        result["feed_events"] = [
-            {
-                "id": fe['id'],
-                "event_type": fe['event_type'],
-                "old_status": fe['old_status'],
-                "new_status": fe['new_status'],
-                "created_at": _iso_z(fe['created_at']),
-                "event_venue": display_venue(fe.get('event_venue', row.get('venue'))),
-                "event_source_url": fe.get('event_source_url', row.get('source_url')),
-            }
-            for fe in history_feed_events
-        ]
-
-        result["is_seed"] = bool(row.get('is_seed'))
-        result["title_hash"] = row.get('title_hash')
-        result["openalex_id"] = row.get('openalex_id')
-
+    result["openalex_id"] = row.get('openalex_id')
     return result
 
 
 @app.get("/api/publications/{publication_id}")
 @limiter.shared_limit(data_limit, scope="data", exempt_when=is_internal)
-def get_publication(
-    request: Request,
-    publication_id: int,
-    include_history: bool = Query(False),
-):
-    cache_key = f"{publication_id}:{include_history}"
+def get_publication(request: Request, publication_id: int):
+    # A former ?include_history=true is ignored (FastAPI drops unknown params).
     result = _publication_detail_cache.get_or_set(
-        cache_key,
-        lambda: _build_publication_detail(publication_id, include_history),
+        str(publication_id),
+        lambda: _build_publication_detail(publication_id),
     )
     if result is None:
         raise HTTPException(status_code=404, detail="Publication not found")
@@ -1518,7 +1459,11 @@ def _build_atom_feed(items: list[dict], self_url: str) -> str:
     ET.SubElement(feed, "link", href=self_url, rel="self", type="application/atom+xml")
     ET.SubElement(feed, "link", href=FRONTEND_URL, rel="alternate", type="text/html")
 
-    updated_at = items[0]["event_date"] if items else datetime.now(timezone.utc).isoformat() + "Z"
+    # Entries carry no event time (a paper's history is not published): every
+    # <updated> is the hour the feed was built, which a reader learns anyway
+    # when it polls. Readers tell entries apart by <id>.
+    updated_at = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    updated_at = updated_at.strftime("%Y-%m-%dT%H:%M:%SZ")
     ET.SubElement(feed, "updated").text = updated_at
 
     for item in items:
@@ -1528,7 +1473,7 @@ def _build_atom_feed(items: list[dict], self_url: str) -> str:
         ET.SubElement(entry, "id").text = f"urn:econ-newsfeed:event:{item.get('event_id', item['id'])}"
         ET.SubElement(entry, "title").text = item["title"]
         ET.SubElement(entry, "link", href=paper_url, rel="alternate", type="text/html")
-        ET.SubElement(entry, "updated").text = item.get("event_date") or item.get("discovered_at") or ""
+        ET.SubElement(entry, "updated").text = updated_at
 
         author_names = [f"{a['first_name']} {a['last_name']}" for a in item.get("authors", [])]
         if author_names:
@@ -1536,10 +1481,12 @@ def _build_atom_feed(items: list[dict], self_url: str) -> str:
             ET.SubElement(author_el, "name").text = ", ".join(author_names)
 
         parts = []
-        if item.get("event_type") == "status_change":
-            old = (item.get("old_status") or "unknown").replace("_", " ")
-            new = (item.get("new_status") or "unknown").replace("_", " ")
-            parts.append(f"Status changed: {old} → {new}")
+        # What the paper is now, never what it was before.
+        status = item.get("new_status") or item.get("status")
+        if item.get("event_type") == "new_paper":
+            parts.append("New paper")
+        elif status:
+            parts.append(status.replace("_", " ").capitalize())
         event_venue = item.get("event_venue", item.get("venue"))
         if event_venue:
             parts.append(event_venue)
@@ -1569,20 +1516,17 @@ def atom_feed(
     search: str | None = Query(None, max_length=200),
     event_type: str | None = Query(None),
     jel_code: str | None = Query(None),
-    since: str | None = Query(None),
-    until: str | None = Query(None),
     journal: str | None = Query(None, max_length=300),
 ):
     """Atom feed of recent publications, supports same filters as /api/publications."""
-    status_list, institution_list, since_dt, until_dt = _parse_feed_filters(
+    status_list, institution_list = _parse_feed_filters(
         status=status, institution=institution, preset=preset,
-        event_type=event_type, since=since, until=until,
+        event_type=event_type,
     )
 
     with connection_scope():
         rows, _ = search_feed_events(
             year=year, status_list=status_list or None,
-            since=since_dt, until=until_dt,
             institution_list=institution_list or None,
             preset=preset, search=search, event_type=event_type,
             jel_code=jel_code, offset=0, limit=50, journal=journal,
@@ -1774,7 +1718,7 @@ def list_researchers(
     }
 
 
-def _build_researcher_detail(researcher_id: int, include_history: bool) -> dict | None:
+def _build_researcher_detail(researcher_id: int) -> dict | None:
     """Build full researcher detail response (all DB queries). Returns None if not found."""
     with connection_scope():
         row = get_researcher_detail(researcher_id)
@@ -1796,9 +1740,6 @@ def _build_researcher_detail(researcher_id: int, include_history: bool) -> dict 
         links_by_pub = get_links_for_papers(pub_ids)
 
         bio_quotes = get_bio_quote_sources([researcher_id]).get(researcher_id, {})
-        history_snapshots = None
-        if include_history:
-            history_snapshots = get_researcher_snapshots(researcher_id)
 
     publications = [
         _format_publication(pr, authors_by_pub.get(pr['id'], []),
@@ -1824,33 +1765,16 @@ def _build_researcher_detail(researcher_id: int, include_history: bool) -> dict 
         "publications": publications,
     }
 
-    if history_snapshots is not None:
-        result["history"] = [
-            {
-                "position": s['position'],
-                "affiliation": s['affiliation'],
-                "description": s['description'],
-                **bio_source(s['description'], bio_quotes),
-                "scraped_at": _iso_z(s['scraped_at']),
-                "source_url": s['source_url'],
-            }
-            for s in history_snapshots
-        ]
-
     return result
 
 
 @app.get("/api/researchers/{researcher_id}")
 @limiter.shared_limit(data_limit, scope="data", exempt_when=is_internal)
-def get_researcher(
-    request: Request,
-    researcher_id: int,
-    include_history: bool = Query(False),
-):
-    cache_key = f"{researcher_id}:{include_history}"
+def get_researcher(request: Request, researcher_id: int):
+    # No ?include_history: past affiliations, positions and bios are not published.
     result = _researcher_detail_cache.get_or_set(
-        cache_key,
-        lambda: _build_researcher_detail(researcher_id, include_history),
+        str(researcher_id),
+        lambda: _build_researcher_detail(researcher_id),
     )
     if result is None:
         raise HTTPException(status_code=404, detail="Researcher not found")
