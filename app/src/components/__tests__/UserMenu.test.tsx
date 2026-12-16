@@ -28,6 +28,8 @@ it("opens with the keyboard on the first item and closes on Escape, back on the 
   expect(screen.getByRole("menuitem", { name: "Settings" })).toHaveFocus();
 
   await user.keyboard("{ArrowDown}");
+  expect(screen.getByRole("menuitem", { name: "Tracked papers" })).toHaveFocus();
+  await user.keyboard("{ArrowDown}");
   expect(screen.getByRole("menuitem", { name: "Sign out" })).toHaveFocus();
   await user.keyboard("{ArrowDown}");
   expect(screen.getByRole("menuitem", { name: "Settings" })).toHaveFocus();
@@ -58,6 +60,7 @@ it("links to Settings and signs out", async () => {
   const { user, button } = setup();
   await user.click(button);
   expect(screen.getByRole("menuitem", { name: "Settings" })).toHaveAttribute("href", "/settings");
+  expect(screen.getByRole("menuitem", { name: "Tracked papers" })).toHaveAttribute("href", "/tracked");
   expect(screen.getByText("jane@example.test")).toBeInTheDocument();
   await user.click(screen.getByRole("menuitem", { name: "Sign out" }));
   expect(signOut).toHaveBeenCalled();

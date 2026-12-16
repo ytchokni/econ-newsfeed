@@ -89,6 +89,7 @@ export function buildRobots(env: NodeJS.ProcessEnv = process.env): MetadataRoute
           "/admin",
           "/api/",
           "/settings",
+          "/tracked",
           "/unsubscribe",
           // Filter, search and pagination variants of the feed and directory.
           "/*?",

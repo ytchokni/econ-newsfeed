@@ -40,7 +40,7 @@ def prefs_db(request, monkeypatch):
     cur = admin.cursor()
     cur.execute(f"CREATE DATABASE {db} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
     cur.execute(f"USE {db}")
-    for table in ("users", "user_follows"):
+    for table in ("users", "user_follows", "user_tracked_papers"):
         cur.execute(_without_fks(_TABLE_DEFINITIONS[table]))
     if request.param == "legacy":
         cur.execute(LEGACY_PREFS)

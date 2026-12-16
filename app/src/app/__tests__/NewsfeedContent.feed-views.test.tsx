@@ -60,13 +60,20 @@ function feed(items: Publication[]): PaginatedResponse<Publication> {
   return { items, total: items.length, page: 1, per_page: 20, pages: items.length ? 1 : 0 };
 }
 
-function mockFetch({ followed = [7], followingItems = [pub(2, "Followed Paper")] } = {}) {
+function mockFetch({
+  followed = [7],
+  followingItems = [pub(2, "Followed Paper")],
+  tracked = [3],
+  trackedItems = [pub(3, "Tracked Paper")],
+} = {}) {
   (global.fetch as jest.Mock).mockImplementation((url: string) => {
     const json = (body: unknown) => Promise.resolve({ ok: true, status: 200, json: async () => body });
     if (url.includes("/api/filter-options")) return json({ institutions: [], positions: [], fields: [] });
     if (url.includes("/api/jel-codes")) return json({ items: [] });
     if (url.includes("/api/users/following")) return json({ researcher_ids: followed });
+    if (url.includes("/api/users/tracked-papers")) return json({ paper_ids: tracked, max: 500 });
     if (url.includes("preset=following")) return json(feed(followingItems));
+    if (url.includes("preset=tracked")) return json(feed(trackedItems));
     return json(feed([pub(1, "For You Paper")]));
   });
 }
@@ -210,6 +217,11 @@ describe("For You / Following tabs", () => {
     expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", followingTab.id);
     await screen.findByText("Followed Paper");
 
+    const trackedTab = screen.getByRole("tab", { name: "Tracked" });
+    await user.keyboard("{ArrowRight}");
+    expect(trackedTab).toHaveFocus();
+    expect(trackedTab).toHaveAttribute("aria-selected", "true");
+
     const allTab = screen.getByRole("tab", { name: "All" });
     await user.keyboard("{ArrowRight}");
     expect(allTab).toHaveFocus();
@@ -303,7 +315,7 @@ describe("For You / Following tabs", () => {
     mockFetch();
     renderFeed();
     await screen.findByText("For You Paper");
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["For You", "Following", "All"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["For You", "Following", "Tracked", "All"]);
 
     const user = userEvent.setup();
     await user.click(screen.getByRole("tab", { name: "All" }));
@@ -416,5 +428,50 @@ describe("For You / Following tabs", () => {
       expect(url.get("tab")).toBe("all");
       expect(url.get("feed")).toBe("following");
     });
+  });
+});
+
+describe("Tracked tab", () => {
+  it("shows updates on tracked papers with the user's token", async () => {
+    signedIn();
+    setUrl("/?tab=all&feed=tracked");
+    mockFetch();
+    renderFeed();
+
+    await screen.findByText("Tracked Paper");
+    expect(screen.getByRole("tab", { name: "Tracked" })).toHaveAttribute("aria-selected", "true");
+    const calls = publicationCalls();
+    expect(calls.every((c) => c.url.includes("preset=tracked"))).toBe(true);
+    expect(calls.every((c) => c.auth === `Bearer ${TOKEN}`)).toBe(true);
+  });
+
+  it("asks signed-out visitors on a Tracked link to sign in", async () => {
+    signedOut();
+    setUrl("/?tab=all&feed=tracked");
+    mockFetch();
+    renderFeed();
+
+    await screen.findByText("For You Paper");
+    expect(screen.getByText("Sign in to see updates on papers you track.")).toBeInTheDocument();
+    expect(publicationCalls().every((c) => !c.url.includes("preset=tracked"))).toBe(true);
+  });
+
+  it("explains how to track when the user tracks nothing", async () => {
+    signedIn();
+    setUrl("/?tab=all&feed=tracked");
+    mockFetch({ tracked: [], trackedItems: [] });
+    renderFeed();
+
+    expect(await screen.findByText("You're not tracking any papers yet.")).toBeInTheDocument();
+  });
+
+  it("links to the tracked list when tracked papers have no updates", async () => {
+    signedIn();
+    setUrl("/?tab=all&feed=tracked");
+    mockFetch({ tracked: [3], trackedItems: [] });
+    renderFeed();
+
+    expect(await screen.findByText("No updates on papers you track.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "See your tracked papers" })).toHaveAttribute("href", "/tracked");
   });
 });

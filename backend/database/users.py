@@ -146,23 +146,40 @@ def update_notification_prefs(user_id: int, digest_enabled: bool) -> None:
 
 
 def get_digest_recipients() -> list[dict]:
-    """Return users with digest enabled and their followed researcher IDs."""
+    """Users with the digest on who follow a researcher or track a paper.
+
+    Each row carries ``researcher_ids`` (followed, newest first) and
+    ``paper_ids`` (tracked, newest first).
+    """
+    from backend.database.tracked_papers import get_tracked_paper_ids_by_user
+
     rows = fetch_all(
-        """SELECT u.id, u.email, u.name,
-                  np.last_digest_sent, u.created_at,
-                  GROUP_CONCAT(uf.researcher_id ORDER BY uf.created_at DESC) AS researcher_ids_csv
+        """SELECT u.id, u.email, u.name, np.last_digest_sent, u.created_at
            FROM users u
            JOIN user_notification_prefs np ON np.user_id = u.id
-           JOIN user_follows uf ON uf.user_id = u.id
            WHERE np.digest_enabled = TRUE
-           GROUP BY u.id, u.email, u.name, np.last_digest_sent, u.created_at
-           HAVING COUNT(uf.researcher_id) > 0""",
+             AND (EXISTS (SELECT 1 FROM user_follows uf WHERE uf.user_id = u.id)
+                  OR EXISTS (SELECT 1 FROM user_tracked_papers tp WHERE tp.user_id = u.id))
+           ORDER BY u.id""",
     )
-    result = []
-    for row in rows:
-        ids = [int(x) for x in row['researcher_ids_csv'].split(',')]
-        result.append({**row, 'researcher_ids': ids})
-    return result
+    if not rows:
+        return []
+    user_ids = [int(row["id"]) for row in rows]
+    placeholders = ",".join(["%s"] * len(user_ids))
+    follows: dict[int, list[int]] = {}
+    for row in fetch_all(
+        f"""SELECT user_id, researcher_id FROM user_follows
+            WHERE user_id IN ({placeholders})
+            ORDER BY created_at DESC, researcher_id DESC""",
+        tuple(user_ids),
+    ):
+        follows.setdefault(int(row["user_id"]), []).append(int(row["researcher_id"]))
+    tracked = get_tracked_paper_ids_by_user(user_ids)
+    return [
+        {**row, "researcher_ids": follows.get(int(row["id"]), []),
+         "paper_ids": tracked.get(int(row["id"]), [])}
+        for row in rows
+    ]
 
 
 def get_feed_events_for_researchers(

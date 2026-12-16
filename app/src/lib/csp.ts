@@ -18,5 +18,6 @@ export const HARDENED_CSP_PATHS: ReadonlySet<string> = new Set([
   "/privacy",
   "/researchers",
   "/settings",
+  "/tracked",
   "/unsubscribe",
 ]);

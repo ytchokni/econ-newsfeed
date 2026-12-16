@@ -74,10 +74,11 @@ export default function PrivacyPage() {
       <LegalSection title="3. Accounts, follows and the weekly digest">
         <p>
           You can sign in with Google, or with a one-time code sent to your email address, to
-          follow researchers and receive a weekly email digest. We process your email address,
-          for Google sign-in also your name, Google account ID and profile picture link (from
-          Google), the researchers you follow, your digest setting and when you last chose it,
-          and which feed items were already sent to you.
+          follow researchers, track papers and receive a weekly email digest. We process your
+          email address, for Google sign-in also your name, Google account ID and profile
+          picture link (from Google), the researchers you follow, the papers you track, your
+          digest setting and when you last chose it, and which feed items were already sent to
+          you. The papers you track are visible only to you.
         </p>
         <p>
           <strong>Weekly digest:</strong> for accounts created from 16 December 2026 the digest
@@ -99,7 +100,7 @@ export default function PrivacyPage() {
           used it with your account.
         </p>
         <p>
-          <strong>Legal basis:</strong> for your account and follows, providing the service you
+          <strong>Legal basis:</strong> for your account, follows and tracked papers, providing the service you
           signed up for (Art. 6(1)(b) GDPR); for the weekly digest, if you asked for it, your
           consent (Art. 6(1)(a) GDPR), otherwise for accounts created before 16 December 2026
           sending you the digest that came with your account (Art. 6(1)(b) GDPR). You can stop it
@@ -185,7 +186,7 @@ export default function PrivacyPage() {
 
       <LegalSection title="7. How long we keep data">
         <ul className={list}>
-          <li>Accounts, follows and digest settings: until you ask us to delete your account.</li>
+          <li>Accounts, follows, tracked papers and digest settings: until you ask us to delete your account.</li>
           <li>Email sign-in codes: about a day (stored as hashes only).</li>
           <li>Visitor statistics: counts per page, hour, referring site, browser, operating system and country or region, kept for as long as the site runs; the link between IP address, user agent and visit identifier, 8 hours after the last page view; bot requests, 30 days.</li>
           <li>Researcher profiles and papers: while the researcher is listed; deleted on objection as described above.</li>
