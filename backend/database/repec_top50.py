@@ -57,7 +57,13 @@ REPEC_TOP50: tuple[tuple[int, str, tuple[str, ...]], ...] = (
         "aej macroeconomics", "aej macro", "am econ j macroecon",
     )),
     (14, "Brookings Papers on Economic Activity", ("brookings papers on economic activity", "bpea")),
-    (15, "Journal of Monetary Economics", ("journal of monetary economics", "jme", "j monet econ")),
+    (15, "Journal of Monetary Economics", (
+        "journal of monetary economics", "jme", "j monet econ", "j monetary economics",
+        # Its Carnegie-Rochester conference issues.
+        "journal of monetary economics carnegie rochester",
+        "journal of monetary economics carnegie rochester conference series on public policy",
+        "j monetary economics carnegie rochester",
+    )),
     (16, "Annual Review of Economics", ("annual review of economics", "annu rev econ")),
     (17, "Journal of Econometrics", ("journal of econometrics", "j econometrics")),
     (18, "Review of Economics and Statistics", (

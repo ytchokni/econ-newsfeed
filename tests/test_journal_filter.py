@@ -48,6 +48,8 @@ def _sql_key(venue):
     ("American Economic Journal: Applied Economics", "american economic journal applied economics"),
     # Words that start like a month are part of the name.
     ("Marketing Science", "marketing science"),
+    ("Brookings Papers on Economic Activity, Spring 2024", "brookings papers on economic activity"),
+    ("Journal of Human Resources (conditionally accepted)", "journal of human resources"),
     ("Journal of Economic Behavior & Organization", "journal of economic behavior and organization"),
 ])
 def test_key_ignores_case_punctuation_article_and_citation_detail(venue, key):
@@ -65,6 +67,12 @@ def test_key_ignores_case_punctuation_article_and_citation_detail(venue, key):
 def test_other_journals_containing_the_name_have_another_key(clicked, other):
     assert journal_key(clicked) != journal_key(other)
     assert _sql_key(clicked) != _sql_key(other)
+
+
+def test_dotted_capital_i_lowercases_to_a_plain_i():
+    # As MySQL's LOWER does; tests/test_feed_search_mysql.py checks the SQL side.
+    assert journal_key("İktisat İşletme ve Finans") == "iktisat i letme ve finans"
+    assert journal_key("İzleme Dergisi") == journal_key("Izleme Dergisi") == "izleme dergisi"
 
 
 def test_a_name_without_letters_matches_nothing():

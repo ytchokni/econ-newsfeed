@@ -83,6 +83,11 @@ def test_every_journal_matches_by_its_name(journal):
     "Journal of European Economic Association",
     "Economic Policy: PEGI",
     "CEPR Discussion Paper 15539; The Review of Economic Studies",
+    "Brookings Papers on Economic Activity, Spring 2024",
+    "Brookings Papers on Economic Activity (Fall)",
+    "J. Monetary Economics, Carnegie-Rochester",
+    "Journal of Monetary Economics: Carnegie-Rochester Conference Series on Public Policy",
+    "Journal of Human Resources (conditionally accepted)",
 ])
 def test_abbreviations_and_citation_variants_match(venue):
     assert _matches(venue)
@@ -110,6 +115,7 @@ def test_abbreviations_and_citation_variants_match(venue):
     "International Economics",
     "Journal of Economic Behavior & Organization",
     "Southern Economic Journal",
+    "Carnegie-Rochester Conference Series on Public Policy",
     "Journal of Financial Economics Letters",
     # Abbreviations two ranked journals share.
     "JAE",
