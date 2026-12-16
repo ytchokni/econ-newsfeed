@@ -15,6 +15,7 @@
 !scripts/recompute_has_top5.py
 !scripts/harmonize_institutions.py
 !scripts/recheck_too_large_urls.py
+!scripts/requeue_own_site_holds.py
 !scripts/repair_researcher_identity.py
 !scripts/cleanup_searlo_candidates.py
 !scripts/merge_fuzzy_duplicates.py
