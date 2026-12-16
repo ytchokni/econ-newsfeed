@@ -178,6 +178,28 @@ export interface UserFollowing {
   researcher_ids: number[];
 }
 
+export interface TrackedPaperIds {
+  paper_ids: number[];
+  /** Most papers one account can track. */
+  max: number;
+}
+
+/** A tracked paper as it is now: no discovery date, no history. */
+export interface TrackedPaper {
+  id: number;
+  title: string;
+  status: PublicationStatus | null;
+  venue: string | null;
+  year: string | null;
+  doi: string | null;
+  authors: { id: number; first_name: string; last_name: string }[];
+}
+
+export interface TrackedPapers {
+  items: TrackedPaper[];
+  max: number;
+}
+
 export interface NotificationPrefs {
   digest_enabled: boolean;
   /** A new account has not yet answered the weekly-digest question. */

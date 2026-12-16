@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { KeyboardEvent } from "react";
 import Link from "next/link";
 import { useSearchParams, usePathname } from "next/navigation";
-import { usePublications, useJelCodes, useFilterOptions, useResearcherOptions, useFollowing } from "@/lib/api";
+import { usePublications, useJelCodes, useFilterOptions, useResearcherOptions, useFollowing, useTrackedPapers } from "@/lib/api";
 import { useAuth, useLoginModal } from "@/lib/auth";
 import { formatDate, formatDayUTC } from "@/lib/publication-utils";
 import type { FeedFilters, Publication } from "@/lib/types";
@@ -17,6 +17,7 @@ import {
   feedRequestFilters,
   filtersFromParams,
   parseFeedView,
+  isPersonalFeedView,
   parseTab,
   setFilterParams,
   type FeedView,
@@ -155,6 +156,7 @@ function datePresetToSince(key: DatePresetKey): string {
 const FEED_VIEW_DEFS: { key: FeedView; label: string }[] = [
   { key: "for_you", label: "For You" },
   { key: "following", label: "Following" },
+  { key: "tracked", label: "Tracked" },
   { key: "all", label: "All" },
 ];
 
@@ -207,10 +209,11 @@ export default function NewsfeedContent() {
   if (feedView === "all" && signedOut) {
     setFeedView("for_you");
   }
-  const askToSignIn = feedView === "following" && signedOut;
+  const askToSignIn = isPersonalFeedView(feedView) && signedOut;
   const view: FeedView = isAuthenticated ? feedView : "for_you";
   const following = view === "following";
-  // Presets belong to For You; Following and All set them aside (kept in the URL).
+  const tracked = view === "tracked";
+  // Presets belong to For You; Following, Tracked and All set them aside (kept in the URL).
   const presetsApply = view === "for_you";
   const feedTabRefs = useRef<Partial<Record<FeedView, HTMLButtonElement | null>>>({});
   const [datePreset, setDatePreset] = useState<DatePresetKey | null>(null);
@@ -283,6 +286,8 @@ export default function NewsfeedContent() {
       : filters.journal;
   const { data: followingData } = useFollowing(following ? accessToken : null);
   const followsNobody = following && followingData?.researcher_ids.length === 0;
+  const { data: trackedData } = useTrackedPapers(tracked ? accessToken : null);
+  const tracksNothing = tracked && trackedData?.paper_ids.length === 0;
 
   // keepPreviousData can belong to an earlier page/filter; wait for this response.
   if (data && !isLoading && !isValidating && data.page === page && page > Math.max(1, data.pages)) {
@@ -455,7 +460,7 @@ export default function NewsfeedContent() {
     handleFilterChange({ ...filters, since: undefined, until: undefined });
   }, [filters, handleFilterChange]);
 
-  // Following and All ignore presets, so their "clear" keeps the For You preset for later.
+  // Following, Tracked and All ignore presets, so their "clear" keeps the For You preset for later.
   const clearAll = useCallback(() => {
     setDatePreset(null);
     handleFilterChange(!presetsApply && filters.preset ? { preset: filters.preset } : {});
@@ -578,7 +583,7 @@ export default function NewsfeedContent() {
 
   return (
     <div className="max-w-[800px] mx-auto px-6">
-      {/* For You / Following / All, for signed-in users */}
+      {/* For You / Following / Tracked / All, for signed-in users */}
       {isAuthenticated && (
         <div
           role="tablist"
@@ -616,11 +621,13 @@ export default function NewsfeedContent() {
       {askToSignIn && (
         <div
           role="region"
-          aria-label="Sign in to see your Following feed"
+          aria-label={feedView === "tracked" ? "Sign in to see your Tracked feed" : "Sign in to see your Following feed"}
           className="mt-[22px] flex items-center gap-3 flex-wrap px-4 py-3 rounded-sm border border-[var(--line2)] bg-[var(--bg-card,#fff)]"
         >
           <p className="m-0 flex-1 min-w-[220px] text-sm text-[var(--ink)]">
-            Sign in to see updates from researchers you follow.
+            {feedView === "tracked"
+              ? "Sign in to see updates on papers you track."
+              : "Sign in to see updates from researchers you follow."}
           </p>
           <button
             onClick={openLoginModal}
@@ -637,7 +644,7 @@ export default function NewsfeedContent() {
         </div>
       )}
 
-      {/* The feed, the panel of the For You / Following / All tabs when signed in */}
+      {/* The feed, the panel of the For You / Following / Tracked / All tabs when signed in */}
       <div
         id="feed-panel"
         {...(isAuthenticated ? { role: "tabpanel", "aria-labelledby": `feed-tab-${feedView}` } : {})}
@@ -738,6 +745,33 @@ export default function NewsfeedContent() {
                   and follow the ones whose work you want to see here.
                 </>
               }
+            />
+          ) : tracksNothing ? (
+            <EmptyState
+              message="You're not tracking any papers yet."
+              hint="Press Track on a working paper or a paper under revision to see its updates here and in your weekly digest."
+            />
+          ) : tracked ? (
+            trackedData && <EmptyState
+              message="No updates on papers you track."
+              hint={
+                <>
+                  {activeTab !== "all" && (
+                    <>
+                      <button
+                        onClick={() => handleTabChange("all")}
+                        className="text-[var(--accent)] bg-transparent border-none cursor-pointer"
+                      >
+                        Show all kinds of updates
+                      </button>{" · "}
+                    </>
+                  )}
+                  <Link href="/tracked" className="text-[var(--accent)] hover:underline">
+                    See your tracked papers
+                  </Link>
+                </>
+              }
+              onClear={chips.length > 0 ? clearAll : undefined}
             />
           ) : following ? (
             // Until the follow list loads we can't tell which message applies.

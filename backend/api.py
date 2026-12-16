@@ -894,6 +894,69 @@ def unfollow_researcher(researcher_id: int, user: dict = Depends(get_current_use
         Database.remove_follow(user["id"], researcher_id)
 
 
+# Tracked papers: a user follows one paper ("Track"). Only the paper's current
+# state is returned; never when it was found or when its status changed.
+TRACKED_PAPERS_READ_LIMIT = "60/minute;1000/hour"
+TRACKED_PAPERS_WRITE_LIMIT = "30/minute;300/hour"
+
+
+@app.get("/api/users/tracked-papers")
+@limiter.limit(TRACKED_PAPERS_READ_LIMIT)
+def get_tracked_paper_ids(request: Request, user: dict = Depends(get_current_user)):
+    """Ids of the papers the current user tracks (for Track buttons)."""
+    with connection_scope():
+        ids = Database.get_tracked_paper_ids(user["id"])
+    return {"paper_ids": ids, "max": Database.TRACKED_PAPERS_MAX}
+
+
+@app.get("/api/users/tracked-papers/details")
+@limiter.limit(TRACKED_PAPERS_READ_LIMIT)
+def get_tracked_papers(request: Request, user: dict = Depends(get_current_user)):
+    """The tracked papers as they are now: title, authors, status, venue, year."""
+    with connection_scope():
+        rows = Database.get_tracked_papers(user["id"])
+        authors_by_pub = get_authors_for_papers([row["id"] for row in rows])
+    items = [
+        {
+            "id": row["id"],
+            "title": row["title"],
+            "status": row["status"],
+            # Full journal name, never an abbreviation (as everywhere else).
+            "venue": display_venue(row["venue"]),
+            "year": row["year"],
+            "doi": row["doi"],
+            "authors": [
+                {"id": a["id"], "first_name": a["first_name"], "last_name": a["last_name"]}
+                for a in authors_by_pub.get(row["id"], [])
+            ],
+        }
+        for row in rows
+    ]
+    return {"items": items, "max": Database.TRACKED_PAPERS_MAX}
+
+
+@app.post("/api/users/tracked-papers/{paper_id}", status_code=204)
+@limiter.limit(TRACKED_PAPERS_WRITE_LIMIT)
+def track_paper(request: Request, paper_id: int, user: dict = Depends(get_current_user)):
+    """Track a paper. Idempotent."""
+    with connection_scope():
+        if not Database.paper_exists(paper_id):
+            raise HTTPException(status_code=404, detail="Publication not found")
+        if not Database.track_paper(user["id"], paper_id):
+            raise HTTPException(
+                status_code=409,
+                detail=f"You can track at most {Database.TRACKED_PAPERS_MAX} papers",
+            )
+
+
+@app.delete("/api/users/tracked-papers/{paper_id}", status_code=204)
+@limiter.limit(TRACKED_PAPERS_WRITE_LIMIT)
+def untrack_paper(request: Request, paper_id: int, user: dict = Depends(get_current_user)):
+    """Stop tracking a paper. Idempotent."""
+    with connection_scope():
+        Database.untrack_paper(user["id"], paper_id)
+
+
 @app.get("/api/users/notifications")
 def get_notifications(user: dict = Depends(get_current_user)):
     """Get the current user's notification preferences."""
@@ -1191,7 +1254,7 @@ def list_publications(
             researcher_ids = [int(x) for x in researcher_id.split(",") if x.strip()]
         except ValueError:
             raise HTTPException(status_code=400, detail="researcher_id must be comma-separated integers")
-    valid_presets = {"top20", "top5_rr_accepted", "has_top5", "following", "top5_journals", "top5_and_field", "top100_repec", "repec_top50"}
+    valid_presets = {"top20", "top5_rr_accepted", "has_top5", "following", "tracked", "top5_journals", "top5_and_field", "top100_repec", "repec_top50"}
     if preset and preset not in valid_presets:
         raise HTTPException(status_code=400, detail=f"Invalid preset value. Must be one of: {', '.join(sorted(valid_presets))}")
 
@@ -1204,6 +1267,16 @@ def list_publications(
             if not followed_ids:
                 return {"items": [], "total": 0, "page": page, "per_page": per_page, "pages": 0}
         else:
+            return {"items": [], "total": 0, "page": page, "per_page": per_page, "pages": 0}
+
+    # preset=tracked: updates on papers the signed-in user tracks.
+    tracked_paper_ids = None
+    if preset == "tracked":
+        opt_user = optional_user_sync(request)
+        if opt_user:
+            with connection_scope():
+                tracked_paper_ids = Database.get_tracked_paper_ids(opt_user["id"])
+        if not tracked_paper_ids:
             return {"items": [], "total": 0, "page": page, "per_page": per_page, "pages": 0}
 
     status_list, institution_list, since_dt, until_dt = _parse_feed_filters(
@@ -1221,6 +1294,7 @@ def list_publications(
             preset=preset, search=search, event_type=event_type,
             jel_code=jel_code, offset=offset, limit=per_page,
             followed_ids=followed_ids, journal=journal,
+            paper_ids=tracked_paper_ids,
         )
         pages = cap_pages(math.ceil(total / per_page) if total else 0, paging)
 

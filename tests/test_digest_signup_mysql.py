@@ -40,7 +40,7 @@ def prefs_db(request, monkeypatch):
     cur = admin.cursor()
     cur.execute(f"CREATE DATABASE {db} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
     cur.execute(f"USE {db}")
-    for table in ("users", "user_follows", "email_suppressions"):
+    for table in ("users", "user_follows", "user_tracked_papers", "email_suppressions"):
         cur.execute(_without_fks(_TABLE_DEFINITIONS[table]))
     if request.param == "legacy":
         cur.execute(LEGACY_PREFS)
@@ -174,3 +174,21 @@ def test_bounces_and_complaints_stop_the_digest(prefs_db):
     set_digest_enabled_by_token(users["bounces"], True)
     assert _prefs(users["bounces"])["digest_enabled"] == 1
     assert users["bounces"] not in recipients()
+
+
+def test_suppressed_tracked_only_user_gets_no_digest(prefs_db):
+    """A user who only tracks papers (#389) is a recipient until the address
+    bounces; the suppression applies to tracked-only users too."""
+    from backend.database import execute_query
+    from backend.database.email_suppressions import record_suppression
+    from backend.database.users import get_digest_recipients, get_or_create_user, update_notification_prefs
+
+    tracker = get_or_create_user("g-tracker", "Tracker@Example.com", "Tracker")
+    execute_query("INSERT INTO user_tracked_papers (user_id, paper_id) VALUES (%s, 500)",
+                  (tracker["id"],))
+    update_notification_prefs(tracker["id"], True)
+    row = next(r for r in get_digest_recipients() if r["id"] == tracker["id"])
+    assert (row["researcher_ids"], row["paper_ids"]) == ([], [500])
+
+    assert record_suppression("tracker@example.com", "bounce", detail="Permanent")
+    assert tracker["id"] not in {r["id"] for r in get_digest_recipients()}

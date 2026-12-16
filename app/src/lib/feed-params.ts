@@ -49,21 +49,30 @@ export const FEED_PAGE_SIZE = 20;
 
 /**
  * Signed-in users choose between For You (the default feed, with their
- * filters and presets), Following (only researchers they follow) and All
- * (every update, no preset). For You is left out of URLs, so the default feed
- * keeps its plain URL.
+ * filters and presets), Following (only researchers they follow), Tracked
+ * (only papers they track) and All (every update, no preset). For You is left
+ * out of URLs, so the default feed keeps its plain URL.
  */
-export type FeedView = "for_you" | "following" | "all";
+export type FeedView = "for_you" | "following" | "tracked" | "all";
 
 export const FEED_VIEW_PARAM = "feed";
 
 /** The backend preset that limits the feed to followed researchers. */
 export const FOLLOWING_PRESET = "following";
 
+/** The backend preset that limits the feed to papers the user tracks. */
+export const TRACKED_PRESET = "tracked";
+
+/** Feed views that show only the signed-in user's own follows or tracked papers. */
+export function isPersonalFeedView(view: FeedView): view is "following" | "tracked" {
+  return view === "following" || view === "tracked";
+}
+
 export function parseFeedView(params: URLSearchParams): FeedView {
   const view = params.get(FEED_VIEW_PARAM);
   // preset=following is the old "My Feed" link.
   if (view === "following" || params.get("preset") === FOLLOWING_PRESET) return "following";
+  if (view === "tracked" || params.get("preset") === TRACKED_PRESET) return "tracked";
   return view === "all" ? "all" : "for_you";
 }
 
@@ -81,7 +90,7 @@ export function filtersFromParams(params: URLSearchParams): FeedFilters {
   }
   if (filters.search) filters.search = filters.search.slice(0, MAX_SEARCH_CHARS);
   // The Following tab replaces the old "My Feed" preset (see parseFeedView).
-  if (filters.preset === FOLLOWING_PRESET) delete filters.preset;
+  if (filters.preset === FOLLOWING_PRESET || filters.preset === TRACKED_PRESET) delete filters.preset;
   // Explicit tabs or filters describe a shared view, including cleared filters.
   if (!params.has("tab") && Object.keys(filters).length === 0) {
     filters.preset = DEFAULT_FEED_PRESET;
@@ -101,15 +110,17 @@ export function mergeTabFilters(filters: FeedFilters, tab: TabValue): FeedFilter
 
 /**
  * What the feed requests: the tab's filters with the user's preset in For
- * You, the following preset in its place in Following (the API takes one
- * preset), and no preset in All.
+ * You, the following or tracked preset in its place in Following and Tracked
+ * (the API takes one preset), and no preset in All.
  */
 export function feedRequestFilters(filters: FeedFilters, tab: TabValue, view: FeedView): FeedFilters {
   const merged = mergeTabFilters(filters, tab);
   if (view === "for_you") return merged;
   const rest = { ...merged };
   delete rest.preset;
-  return view === "following" ? { ...rest, preset: FOLLOWING_PRESET } : rest;
+  if (view === "following") return { ...rest, preset: FOLLOWING_PRESET };
+  if (view === "tracked") return { ...rest, preset: TRACKED_PRESET };
+  return rest;
 }
 
 export function buildPublicationsUrl(

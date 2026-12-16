@@ -153,8 +153,18 @@ export default function UserMenu() {
           >
             Settings
           </Link>
-          <button
+          <Link
             ref={(el) => { itemRefs.current[1] = el; }}
+            href="/tracked"
+            role="menuitem"
+            tabIndex={-1}
+            onClick={() => setOpen(false)}
+            className={itemClass}
+          >
+            Tracked papers
+          </Link>
+          <button
+            ref={(el) => { itemRefs.current[2] = el; }}
             type="button"
             role="menuitem"
             tabIndex={-1}
