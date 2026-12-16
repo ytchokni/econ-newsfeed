@@ -486,18 +486,27 @@ def update_scrape_log(log_id: int, status: str, urls_checked: int = 0, urls_chan
 
 
 def _purge_email_login_codes() -> None:
-    """Hourly: delete one-time login code rows older than a day.
+    """Hourly: delete one-time login code rows older than a day, and old session revocations.
 
     Requests also purge, but only while people sign in; this bounds how long
     a code (stored as a hash) and its address stay in the database.
     """
     from backend.database.email_login import purge_old_codes
+    from backend.database.sessions import purge_old_revocations
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     try:
-        deleted = purge_old_codes(datetime.now(timezone.utc).replace(tzinfo=None))
+        deleted = purge_old_codes(now)
         if deleted:
             logger.info("Purged %d email login code rows older than a day", deleted)
     except Exception as e:
         logger.warning("Email login code purge failed: %s", e)
+    # Signed-out session ids outlive every session that could carry them.
+    try:
+        purged = purge_old_revocations(now)
+        if purged:
+            logger.info("Purged %d expired session revocations", purged)
+    except Exception as e:
+        logger.warning("Session revocation purge failed: %s", e)
 
 
 def _cleanup_stale_scrape_logs() -> None:

@@ -92,10 +92,12 @@ export default function Header() {
                 <UserMenu />
               ) : (
                 <button
+                  type="button"
                   onClick={openLoginModal}
+                  aria-haspopup="dialog"
                   className="text-[11px] font-semibold tracking-[0.14em] uppercase text-[var(--accent)] bg-transparent border border-[var(--accent)] px-3 py-1 rounded-sm cursor-pointer hover:bg-[var(--accent)] hover:text-white transition-colors"
                 >
-                  Subscribe
+                  Sign in
                 </button>
               )
             )}
