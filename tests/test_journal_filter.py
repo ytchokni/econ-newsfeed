@@ -1,0 +1,166 @@
+"""Clicking a card's journal filters the feed to that one journal.
+
+The key is computed by the same SQL in MySQL (ICU) and here in SQLite, with
+REGEXP_REPLACE supplied by Python's ``re``; the patterns use no syntax on which
+the two differ.
+"""
+import re
+import sqlite3
+from unittest.mock import patch
+
+import pytest
+
+from backend.database import papers
+from backend.database.search_helpers import journal_equals_clause
+from backend.database.top_presets import journal_key, journal_key_sql
+
+
+def _connection():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.create_function("CONCAT", -1, lambda *parts: "".join(parts))
+    conn.create_function(
+        "REGEXP_REPLACE", 3, lambda s, p, r: None if s is None else re.sub(p, r, s),
+    )
+    return conn
+
+
+def _sql_key(venue):
+    expression, params = journal_key_sql("v.venue")
+    with _connection() as conn:
+        row = conn.execute(
+            f"SELECT {expression.replace('%s', '?')} AS k FROM (SELECT ? AS venue) v",
+            [*params, venue],
+        ).fetchone()
+    return row["k"]
+
+
+@pytest.mark.parametrize(("venue", "key"), [
+    ("Journal of Finance", "journal of finance"),
+    ("The Journal of Finance", "journal of finance"),
+    ("  THE JOURNAL OF FINANCE.  ", "journal of finance"),
+    ("Journal of Finance, vol. 79(2), April 2024", "journal of finance"),
+    ("Forthcoming in the Journal of Finance", "journal of finance"),
+    ("Journal of Finance (forthcoming)", "journal of finance"),
+    ("European Economic Review 190", "european economic review"),
+    ("Journal of Monetary Economics vol. 163", "journal of monetary economics"),
+    ("Journal of Money, Credit & Banking", "journal of money credit and banking"),
+    ("Journal of Money, Credit and Banking", "journal of money credit and banking"),
+    ("American Economic Journal: Applied Economics", "american economic journal applied economics"),
+    # Words that start like a month are part of the name.
+    ("Marketing Science", "marketing science"),
+    ("Journal of Economic Behavior & Organization", "journal of economic behavior and organization"),
+])
+def test_key_ignores_case_punctuation_article_and_citation_detail(venue, key):
+    assert journal_key(venue) == key
+    assert _sql_key(venue) == key
+
+
+@pytest.mark.parametrize(("clicked", "other"), [
+    ("Journal of Finance", "Journal of Finance: Insights and Perspectives"),
+    ("Journal of Political Economy", "Journal of Political Economy Microeconomics"),
+    ("American Economic Review", "American Economic Review: Papers and Proceedings"),
+    ("Journal of Political Economy", "European Journal of Political Economy"),
+    ("Economic Journal", "American Economic Journal: Macroeconomics"),
+])
+def test_other_journals_containing_the_name_have_another_key(clicked, other):
+    assert journal_key(clicked) != journal_key(other)
+    assert _sql_key(clicked) != _sql_key(other)
+
+
+def test_a_name_without_letters_matches_nothing():
+    assert journal_equals_clause("p.venue", " . , ") == ("1 = 0", [])
+
+
+@pytest.fixture
+def feed(monkeypatch):
+    conn = _connection()
+    conn.executescript("""
+        CREATE TABLE papers (
+            id INTEGER PRIMARY KEY, title TEXT, abstract TEXT, year TEXT,
+            venue TEXT, source_url TEXT, discovered_at TEXT, status TEXT,
+            draft_url TEXT, draft_url_status TEXT, doi TEXT
+        );
+        CREATE TABLE feed_events (
+            id INTEGER PRIMARY KEY, paper_id INTEGER, event_type TEXT,
+            old_status TEXT, new_status TEXT, old_title TEXT, new_title TEXT,
+            created_at TEXT, event_metadata_captured INTEGER, event_venue TEXT,
+            event_source_url TEXT
+        );
+        CREATE TABLE researchers (id INTEGER PRIMARY KEY, first_name TEXT, last_name TEXT,
+                                  hidden INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE authorship (publication_id INTEGER, researcher_id INTEGER);
+        INSERT INTO researchers (id, first_name, last_name) VALUES (1, 'Jane', 'Smith');
+    """)
+    # (paper id, event type, paper venue, event venue, metadata captured, title)
+    fixtures = [
+        (1, "status_change", "Journal of Finance", None, 0, "Bank runs and deposits"),
+        (2, "status_change", "Working paper", "The Journal of Finance, 2025", 1, "Trade credit"),
+        # The card shows the event's venue, not the paper's current one.
+        (3, "status_change", "Journal of Finance", "Review of Finance", 1, "Bank runs again"),
+        (4, "new_paper", "Journal of Finance: Insights and Perspectives", None, 0, "Bank runs explained"),
+        (5, "new_paper", "Forthcoming in the Journal of Finance", None, 0, "Housing and wages"),
+        (6, "new_paper", None, None, 0, "No venue yet"),
+    ]
+    for paper_id, event_type, venue, event_venue, captured, title in fixtures:
+        conn.execute(
+            "INSERT INTO papers (id, title, venue) VALUES (?, ?, ?)", (paper_id, title, venue),
+        )
+        conn.execute(
+            "INSERT INTO feed_events (id, paper_id, event_type, old_status, new_status, "
+            "event_metadata_captured, event_venue) "
+            "VALUES (?, ?, ?, 'working_paper', 'accepted', ?, ?)",
+            (paper_id, paper_id, event_type, captured, event_venue),
+        )
+        conn.execute("INSERT INTO authorship VALUES (?, 1)", (paper_id,))
+
+    def execute(sql, params):
+        return conn.execute(
+            sql.replace("%s", "?").replace("ESCAPE '\\\\'", "ESCAPE '\\'"), params,
+        )
+
+    monkeypatch.setattr(papers, "fetch_one", lambda sql, params: dict(execute(sql, params).fetchone()))
+    monkeypatch.setattr(papers, "fetch_all", lambda sql, params: [dict(r) for r in execute(sql, params)])
+    yield papers.search_feed_events
+    conn.close()
+
+
+def test_journal_filter_matches_the_venue_each_card_shows(feed):
+    rows, total = feed(journal="The Journal of Finance")
+
+    assert {row["paper_id"] for row in rows} == {1, 2, 5}
+    assert total == 3
+
+
+def test_journal_filter_combines_with_free_text_search(feed):
+    rows, total = feed(journal="Journal of Finance", search="bank runs")
+
+    assert {row["paper_id"] for row in rows} == {1}
+    assert total == 1
+
+
+@pytest.mark.parametrize("journal", [None, "", "   "])
+def test_no_journal_means_no_journal_filter(feed, journal):
+    _, total = feed(journal=journal)
+
+    assert total == 6
+
+
+def test_publications_endpoint_forwards_journal_and_search(client):
+    with (
+        patch("backend.api.search_feed_events", return_value=([], 0)) as search,
+        patch("backend.api.get_authors_for_papers", return_value={}),
+        patch("backend.api.get_coauthors_for_papers", return_value={}),
+        patch("backend.api.get_links_for_papers", return_value={}),
+    ):
+        response = client.get("/api/publications?journal=Journal%20of%20Finance&search=bank")
+
+    assert response.status_code == 200
+    assert search.call_args.kwargs["journal"] == "Journal of Finance"
+    assert search.call_args.kwargs["search"] == "bank"
+
+
+def test_publications_endpoint_rejects_an_overlong_journal(client):
+    response = client.get("/api/publications?journal=" + "x" * 301)
+
+    assert response.status_code in (400, 422)

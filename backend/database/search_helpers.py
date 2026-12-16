@@ -4,6 +4,9 @@ from __future__ import annotations
 import os
 import unicodedata
 
+from backend.database.top_presets import journal_key, journal_key_sql
+
+
 def escape_like(value: str) -> str:
     """Escape LIKE-special characters so user input is matched literally."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -153,7 +156,7 @@ def normalized_venue_sql(col: str) -> str:
         f"':', ''), '&', 'and')))"
     )
     return (
-        f"(CASE WHEN {cleaned} LIKE 'the %' THEN TRIM(SUBSTRING({cleaned}, 5)) "
+        f"(CASE WHEN SUBSTRING({cleaned}, 1, 4) = 'the ' THEN TRIM(SUBSTRING({cleaned}, 5)) "
         f"ELSE {cleaned} END)"
     )
 
@@ -170,8 +173,17 @@ def journal_set_clause(col: str, journals) -> tuple[str, list[str]]:
 
 
 def journal_equals_clause(col: str, journal: str) -> tuple[str, list[str]]:
-    """Match one journal, as named on a feed card, by its normalized name."""
-    return f"{normalized_venue_sql(col)} = %s", [normalize_venue(journal)]
+    """Match one journal, as named on a feed card (see ``top_presets.journal_key``).
+
+    Equality of keys, never substrings, so "Journal of Finance" leaves out
+    "Journal of Finance: Insights and Perspectives". A name with no key
+    (punctuation only) matches nothing.
+    """
+    key = journal_key(journal)
+    if not key:
+        return "1 = 0", []
+    expression, params = journal_key_sql(col)
+    return f"{expression} = %s", [*params, key]
 
 
 def top5_and_field_venue_clause(col: str = "p.venue") -> tuple[str, list[str]]:
