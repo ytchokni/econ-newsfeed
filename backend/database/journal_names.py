@@ -74,7 +74,8 @@ JOURNAL_ABBREVIATIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Games and Economic Behavior", ("GEB", "Games Econ Behav")),
     ("Journal of Econometrics", ("JoE", "J Econom", "J Econometrics")),
     ("Quantitative Economics", ("QE", "Quant Econ")),
-    ("Econometric Theory", ("ET", "Econom Theory")),
+    ("Econometric Theory", ("Econom Theory",)),
+    ("Economic Theory", ("Econ Theory",)),
     ("The RAND Journal of Economics", ("RJE", "RAND J Econ")),
     ("Journal of Business & Economic Statistics", ("JBES", "J Bus Econ Stat")),
     ("Journal of Economic Dynamics and Control", ("JEDC", "J Econ Dyn Control")),
@@ -86,7 +87,8 @@ JOURNAL_ABBREVIATIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Journal of the Association of Environmental and Resource Economists", ("JAERE",)),
     ("Journal of Urban Economics", ("JUE", "J Urban Econ")),
     ("Journal of Economic Behavior & Organization", ("JEBO", "J Econ Behav Organ")),
-    ("Journal of Comparative Economics", ("JCE", "J Comp Econ")),
+    ("Journal of Comparative Economics", ("J Comp Econ",)),
+    ("Journal of Cultural Economics", ("J Cult Econ",)),
     ("Journal of Population Economics", ("JPopE", "JOPE", "J Popul Econ")),
     ("Journal of Risk and Uncertainty", ("JRU", "J Risk Uncertain")),
     ("Journal of Policy Analysis and Management", ("JPAM", "J Policy Anal Manage")),
@@ -112,6 +114,8 @@ JOURNAL_ABBREVIATIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("The Journal of Law and Economics", ("J Law Econ",)),
     ("Canadian Journal of Economics", ("Can J Econ",)),
     ("Cambridge Journal of Economics", ("Camb J Econ",)),
+    ("Journal of Mathematical Economics", ("J Math Econ",)),
+    ("The Journal of Industrial Economics", ("J Ind Econ",)),
     # Neighbouring disciplines
     ("Proceedings of the National Academy of Sciences", ("PNAS", "Proc Natl Acad Sci", "Proc Natl Acad Sci USA")),
     ("American Political Science Review", ("APSR", "Am Polit Sci Rev")),
@@ -127,6 +131,15 @@ AMBIGUOUS_ABBREVIATIONS: dict[str, tuple[str, ...]] = {
     "Journal of Accounting and Economics": ("JAE",),
     "Canadian Journal of Economics": ("CJE",),
     "Cambridge Journal of Economics": ("CJE",),
+    "Econometric Theory": ("ET",),
+    "Economic Theory": ("ET",),
+    "Journal of Comparative Economics": ("JCE",),
+    "Journal of Cultural Economics": ("JCE",),
+    # JIE and JME on their own mean International and Monetary Economics
+    # (every stored row checked so far); next to the full name they also name
+    # these two, so "JME (Journal of Mathematical Economics)" is shown right.
+    "Journal of Mathematical Economics": ("JME",),
+    "The Journal of Industrial Economics": ("JIE",),
 }
 
 
@@ -169,6 +182,24 @@ def full_name_for(name: str | None) -> str | None:
     return _KEY_TO_FULL.get(_key(name or ""))
 
 
+def short_case_pattern(abbr_key: str) -> str | None:
+    """Case-sensitive regex a 2-3 letter abbreviation must match as written.
+
+    Short abbreviations are also ordinary words ("Red", "Te", "Jet"), so they
+    count only in capitals: "RED", "TE", or "JoE" style (first and last
+    letter capital). Group 2 is the abbreviation. The same pattern runs in
+    Python and in MySQL (``REGEXP_LIKE(col, pattern, 'c')``). None when the
+    key is not such an abbreviation.
+    """
+    if not (abbr_key.isalpha() and 2 <= len(abbr_key) <= 3):
+        return None
+    upper = abbr_key.upper()
+    casings = [upper]
+    if len(upper) == 3:
+        casings.append(upper[0] + upper[1].lower() + upper[2])
+    return "(^|[^A-Za-z0-9])(" + "|".join(casings) + ")([^A-Za-z0-9]|$)"
+
+
 def _span_pattern(abbr_key: str) -> re.Pattern[str]:
     words = [r"(?:and|&)" if w == "and" else re.escape(w) for w in abbr_key.split()]
     return re.compile(
@@ -204,13 +235,23 @@ def _display_part(part: str) -> str:
             return part
         # "JEEM Journal of Environmental Economics and Management": name once.
         return full
-    match = _span_pattern(key).search(part)
-    if match is None:
-        return full
-    before = part[:match.start()]
+    case_pattern = short_case_pattern(key)
+    if case_pattern is not None:
+        cased = re.search(case_pattern, part)
+        if cased is None:
+            return part  # "Red", "Te": a word, not an abbreviation
+        start, end = cased.span(2)
+        if part[end:end + 1] == ".":
+            end += 1
+    else:
+        match = _span_pattern(key).search(part)
+        if match is None:
+            return full
+        start, end = match.span()
+    before = part[:start]
     if full.startswith("The ") and re.search(r"\bthe\s+$", before, re.IGNORECASE):
         full = full[4:]  # "forthcoming in the QJE": no "the The"
-    return before + full + part[match.end():]
+    return before + full + part[end:]
 
 
 def display_venue(venue: str | None) -> str | None:
@@ -224,19 +265,36 @@ def display_venue(venue: str | None) -> str | None:
     return ";".join(_display_part(part) for part in venue.split(";"))
 
 
-def journal_filter_keys(journal: str | None) -> list[str]:
-    """Journal keys the single-journal filter accepts for ``journal``.
+def journal_filter_terms(journal: str | None) -> list[tuple[str, str | None, bool]]:
+    """What the single-journal filter accepts for ``journal``.
 
-    A listed journal, by full name or abbreviation, matches all its spellings;
-    any other name matches its own key only (empty when it has none).
+    A list of ``(key, case_pattern, wanted)``: a row matches a term when its
+    journal key equals ``key`` and, if ``case_pattern`` is set, its venue
+    matches that case-sensitive pattern (``wanted``) or does not (not
+    ``wanted``). A listed journal, by full name or abbreviation, matches all
+    its spellings, its 2-3 letter abbreviations only in capitals; any other
+    name matches its own key only (nothing when it has none). The word "Red"
+    matches "Red" but not "RED", which is the Review of Economic Dynamics.
     """
     key = _key(journal or "")
     if not key:
         return []
     full = _KEY_TO_FULL.get(key)
+    if full is not None and key in _BY_ABBREVIATION:
+        case_pattern = short_case_pattern(key)
+        if case_pattern is not None and not re.search(case_pattern, journal or ""):
+            return [(key, case_pattern, False)]
     if full is None:
-        return [key]
-    return list(_GROUP_KEYS[full])
+        return [(key, None, True)]
+    return [
+        (k, short_case_pattern(k) if k in _BY_ABBREVIATION else None, True)
+        for k in _GROUP_KEYS[full]
+    ]
+
+
+def journal_filter_keys(journal: str | None) -> list[str]:
+    """The journal keys in :func:`journal_filter_terms`."""
+    return [key for key, _, _ in journal_filter_terms(journal)]
 
 
 def abbreviation_keys() -> dict[str, str]:

@@ -299,6 +299,26 @@ def test_journal_key_sql_matches_python(db, venue):
     assert cur.fetchone()[0] == journal_key(venue)
 
 
+@pytest.mark.parametrize(("journal", "venue", "wanted"), [
+    ("Review of Economic Dynamics", "RED", True),
+    ("Review of Economic Dynamics", "Red", False),
+    ("Review of Economic Dynamics", "Review of Economic Dynamics", True),
+    ("Theoretical Economics", "Forthcoming, TE", True),
+    ("Theoretical Economics", "Te", False),
+    ("Journal of Econometrics", "JoE", True),
+    ("Journal of Econometrics", "Joe", False),
+    ("Red", "Red", True),
+    ("Red", "RED", False),
+])
+def test_short_abbreviations_match_only_in_capitals_in_mysql(db, journal, venue, wanted):
+    from backend.database.search_helpers import journal_equals_clause
+
+    clause, params = journal_equals_clause("v.venue", journal)
+    cur = db.cursor()
+    cur.execute(f"SELECT {clause} FROM (SELECT %s AS venue) v", [*params, venue])
+    assert bool(cur.fetchone()[0]) is wanted
+
+
 def test_search_combines_with_researcher_jel_and_dates(db):
     from datetime import datetime
 

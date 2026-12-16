@@ -72,6 +72,16 @@ def test_abbreviations_are_written_out(stored, shown):
     "JLE",
     "JAE",
     "CJE",
+    "ET",
+    "JCE",
+    "ET, forthcoming",
+    # Short abbreviations count only in capitals: these are words.
+    "Red",
+    "Te",
+    "red",
+    "Jet",
+    "Ej",
+    "Res",
     # A bracket naming another journal is not dropped.
     "Journal of Finance (RFS)",
 ])
@@ -85,6 +95,8 @@ def test_every_listed_abbreviation_shows_its_full_title(full, abbreviations):
     for abbreviation in abbreviations:
         assert display_venue(abbreviation) == full
         assert display_venue(abbreviation.upper()) == full
+        if 2 <= len(abbreviation) <= 3:
+            assert display_venue(abbreviation.capitalize()) == abbreviation.capitalize()
         assert full_name_for(abbreviation) == full
         assert journal_key(abbreviation) in journal_filter_keys(full)
         assert journal_filter_keys(abbreviation) == journal_filter_keys(full)
@@ -192,3 +204,43 @@ def test_ambiguous_abbreviations_group_only_with_the_full_name():
     assert "journal of labor economics jle" in journal_filter_keys("Journal of Labor Economics")
     assert "jle" not in journal_filter_keys("Journal of Labor Economics")
     assert journal_filter_keys("JLE") == ["jle"]
+
+
+@pytest.mark.parametrize(("stored", "shown"), [
+    ("RED", "Review of Economic Dynamics"),
+    ("TE", "Theoretical Economics"),
+    ("JoE", "Journal of Econometrics"),
+    ("JOE", "Journal of Econometrics"),
+    ("Forthcoming, TE", "Forthcoming, Theoretical Economics"),
+    ("QJE.", "The Quarterly Journal of Economics"),
+    ("Econometric Theory (ET)", "Econometric Theory"),
+    ("Economic Theory (ET), 2025", "Economic Theory, 2025"),
+    ("Journal of Cultural Economics (JCE)", "Journal of Cultural Economics"),
+    ("Journal of Comparative Economics (JCE)", "Journal of Comparative Economics"),
+    # JME and JIE alone are Monetary and International Economics; the full
+    # name beside them can say otherwise.
+    ("JME", "Journal of Monetary Economics"),
+    ("JIE", "Journal of International Economics"),
+    ("JME (Journal of Mathematical Economics)", "Journal of Mathematical Economics"),
+    ("Journal of Mathematical Economics (JME)", "Journal of Mathematical Economics"),
+    ("JIE (Journal of Industrial Economics)", "The Journal of Industrial Economics"),
+    ("Journal of Industrial Economics (JIE), 2024", "Journal of Industrial Economics, 2024"),
+])
+def test_review_cases(stored, shown):
+    assert display_venue(stored) == shown
+
+
+def test_et_and_jce_group_only_next_to_the_full_name():
+    assert journal_filter_keys("ET") == ["et"]
+    assert journal_filter_keys("JCE") == ["jce"]
+    assert "et" not in journal_filter_keys("Econometric Theory")
+    assert "econometric theory et" in journal_filter_keys("Econometric Theory")
+    assert "economic theory et" in journal_filter_keys("Economic Theory")
+    assert "jce" not in journal_filter_keys("Journal of Cultural Economics")
+
+
+def test_jme_alone_stays_with_monetary_economics():
+    assert "jme" in journal_filter_keys("Journal of Monetary Economics")
+    assert "jme" not in journal_filter_keys("Journal of Mathematical Economics")
+    assert "journal of mathematical economics jme" in journal_filter_keys(
+        "Journal of Mathematical Economics")

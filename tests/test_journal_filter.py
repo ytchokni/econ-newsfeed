@@ -21,6 +21,11 @@ def _connection():
     conn.create_function(
         "REGEXP_REPLACE", 3, lambda s, p, r: None if s is None else re.sub(p, r, s),
     )
+    # MySQL's match type 'c' is case-sensitive, as Python's re is by default.
+    conn.create_function(
+        "REGEXP_LIKE", 3,
+        lambda s, p, f: None if s is None else int(re.search(p, s, 0 if "c" in f else re.I) is not None),
+    )
     return conn
 
 
@@ -112,6 +117,13 @@ def feed(monkeypatch):
         (7, "status_change", "JF", None, 0, "Deposit insurance"),
         (8, "status_change", "Working paper", "Forthcoming, J. Finance", 1, "Credit lines"),
         (9, "new_paper", "Journal of Finance (JF), 2025", None, 0, "Payment systems"),
+        # Short abbreviations count only in capitals: "Red" is a word.
+        (10, "status_change", "RED", None, 0, "Search frictions"),
+        (11, "status_change", "Red", None, 0, "A colour"),
+        (12, "status_change", "Review of Economic Dynamics, 2024", None, 0, "Business cycles"),
+        # "ET" is Econometric Theory or Economic Theory: never grouped alone.
+        (13, "status_change", "ET", None, 0, "Selective disclosure in contests"),
+        (14, "status_change", "Economic Theory", None, 0, "Bayesian-Walrasian equilibria"),
     ]
     for paper_id, event_type, venue, event_venue, captured, title in fixtures:
         conn.execute(
@@ -150,6 +162,25 @@ def test_an_abbreviated_journal_link_matches_the_whole_journal(feed, journal):
     assert {row["paper_id"] for row in rows} == {1, 2, 5, 7, 8, 9}
 
 
+@pytest.mark.parametrize("journal", ["Review of Economic Dynamics", "RED"])
+def test_a_short_abbreviation_matches_only_in_capitals(feed, journal):
+    rows, _ = feed(journal=journal)
+
+    assert {row["paper_id"] for row in rows} == {10, 12}
+
+
+def test_the_word_matches_only_the_word(feed):
+    rows, _ = feed(journal="Red")
+
+    assert {row["paper_id"] for row in rows} == {11}
+
+
+def test_an_ambiguous_abbreviation_matches_only_itself(feed):
+    assert {r["paper_id"] for r in feed(journal="ET")[0]} == {13}
+    assert {r["paper_id"] for r in feed(journal="Economic Theory")[0]} == {14}
+    assert feed(journal="Econometric Theory")[1] == 0
+
+
 def test_an_unlisted_name_still_matches_only_itself(feed):
     rows, _ = feed(journal="Journal of Finance: Insights and Perspectives")
 
@@ -160,7 +191,7 @@ def test_an_unlisted_name_still_matches_only_itself(feed):
 def test_no_journal_means_no_journal_filter(feed, journal):
     _, total = feed(journal=journal)
 
-    assert total == 9
+    assert total == 14
 
 
 def test_publications_endpoint_forwards_journal_and_search(client):

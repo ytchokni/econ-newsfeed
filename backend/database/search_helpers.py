@@ -5,7 +5,7 @@ import os
 
 
 from backend.database.top_presets import journal_key_sql
-from backend.database.journal_names import journal_filter_keys
+from backend.database.journal_names import journal_filter_terms
 
 
 def escape_like(value: str) -> str:
@@ -115,14 +115,24 @@ def journal_equals_clause(col: str, journal: str) -> tuple[str, list[str]]:
     full name shown on a card also finds rows stored as "JOLE". A name with no
     key (punctuation only) matches nothing.
     """
-    keys = journal_filter_keys(journal)
-    if not keys:
+    terms = journal_filter_terms(journal)
+    if not terms:
         return "1 = 0", []
-    expression, params = journal_key_sql(col)
-    if len(keys) == 1:
-        return f"{expression} = %s", [*params, keys[0]]
-    placeholders = ", ".join(["%s"] * len(keys))
-    return f"{expression} IN ({placeholders})", [*params, *keys]
+    expression, key_params = journal_key_sql(col)
+    clauses: list[str] = []
+    params: list[str] = []
+    plain = [key for key, case_pattern, _ in terms if case_pattern is None]
+    if plain:
+        clauses.append(f"{expression} IN ({', '.join(['%s'] * len(plain))})")
+        params += [*key_params, *plain]
+    for key, case_pattern, wanted in terms:
+        if case_pattern is None:
+            continue
+        # 2-3 letter abbreviations count only in capitals ("RED", not "Red").
+        negate = "" if wanted else "NOT "
+        clauses.append(f"({expression} = %s AND {negate}REGEXP_LIKE({col}, %s, 'c'))")
+        params += [*key_params, key, case_pattern]
+    return "(" + " OR ".join(clauses) + ")", params
 
 
 def top5_and_field_venue_clause(col: str = "p.venue") -> tuple[str, list[str]]:
