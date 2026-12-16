@@ -95,6 +95,8 @@ def verify_webhook(secret: str, headers, body: bytes, now: float | None = None) 
     expected = sign_webhook(secret, msg_id, timestamp, body)
     for entry in signatures.split():
         version, _, signature = entry.partition(",")
-        if version == "v1" and hmac.compare_digest(signature, expected):
+        # Bytes, not str: compare_digest raises TypeError on non-ASCII str.
+        if version == "v1" and hmac.compare_digest(
+                signature.encode("utf-8", "replace"), expected.encode()):
             return True
     return False

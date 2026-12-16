@@ -988,9 +988,10 @@ def resubscribe(request: Request, token: str = Query(..., max_length=200)):
 # Resend webhook: bounces and spam complaints suppress the digest
 # ---------------------------------------------------------------------------
 
-# Bounce types that do not make an address undeliverable (a full mailbox,
-# a temporary failure). Every other bounce (Permanent, Undetermined) counts.
-_TRANSIENT_BOUNCE_TYPES = {"transient"}
+# Only a permanent bounce (the mailbox does not exist) suppresses an address:
+# that suppression never lifts, so a transient, undetermined or unlabelled
+# bounce is logged and the next digest is tried as usual.
+_SUPPRESSING_BOUNCE_TYPE = "permanent"
 _webhook_log = logging.getLogger("backend.api")
 
 
@@ -1009,7 +1010,8 @@ async def resend_webhook(request: Request):
     secret in RESEND_WEBHOOK_SECRET.
 
     A permanent bounce or a spam complaint adds the address to
-    email_suppressions and switches its digest off. Other events are
+    email_suppressions and switches its digest off. Transient, Undetermined
+    and unlabelled bounces are only logged. Other events are
     acknowledged and ignored, so Resend does not retry them.
     """
     secret = mail.webhook_secret()
@@ -1035,8 +1037,11 @@ async def resend_webhook(request: Request):
     elif event_type == "email.bounced":
         bounce = data.get("bounce") if isinstance(data.get("bounce"), dict) else {}
         bounce_type = str(bounce.get("type") or "").strip()
-        if bounce_type.lower() in _TRANSIENT_BOUNCE_TYPES:
-            _webhook_log.info("resend_webhook transient bounce ignored email_id=%s", data.get("email_id"))
+        if bounce_type.lower() != _SUPPRESSING_BOUNCE_TYPE:
+            _webhook_log.info(
+                "resend_webhook non-permanent bounce not suppressed type=%r email_id=%s",
+                bounce_type or None, data.get("email_id"),
+            )
             return {"ok": True, "suppressed": 0}
         reason = email_suppressions.BOUNCE
         detail = " / ".join(

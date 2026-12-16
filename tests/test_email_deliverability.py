@@ -194,6 +194,8 @@ def test_webhook_signature_rejects_tampering_staleness_and_missing_parts():
     assert not mail.verify_webhook("whsec_not base64!", headers, body)
     stale = _signed_headers(body, ts=int(time.time()) - 600)
     assert not mail.verify_webhook(WEBHOOK_SECRET, stale, body)
+    # A garbage non-ASCII signature is a mismatch, not an exception.
+    assert not mail.verify_webhook(WEBHOOK_SECRET, {**headers, "svix-signature": "v1,ünïcödé"}, body)
     for missing in ("svix-id", "svix-timestamp", "svix-signature"):
         partial = {k: v for k, v in headers.items() if k != missing}
         assert not mail.verify_webhook(WEBHOOK_SECRET, partial, body)
@@ -245,21 +247,34 @@ def test_complaint_suppresses_the_recipient(client, record):
                                    detail="spam complaint", resend_email_id="e1")
 
 
-@pytest.mark.parametrize("bounce_type", ["Permanent", "Undetermined", None])
-def test_permanent_or_unclear_bounce_suppresses(client, record, bounce_type):
-    bounce = {"type": bounce_type, "subType": "General", "message": "No such user"}
+def test_permanent_bounce_suppresses(client, record):
+    bounce = {"type": "Permanent", "subType": "General", "message": "No such user"}
     resp = _post(client, {"type": "email.bounced",
                           "data": {"email_id": "e2", "to": "gone@example.com", "bounce": bounce}})
-    assert resp.status_code == 200
+    assert resp.status_code == 200 and resp.json()["suppressed"] == 1
     args, kwargs = record.call_args
     assert args == ("gone@example.com", "bounce")
     assert "No such user" in kwargs["detail"]
 
 
-def test_transient_bounce_and_other_events_change_nothing(client, record):
-    resp = _post(client, {"type": "email.bounced",
-                          "data": {"to": ["full@example.com"], "bounce": {"type": "Transient"}}})
+@pytest.mark.parametrize("bounce", [
+    {"type": "Transient"},
+    {"type": "Undetermined", "message": "Unknown failure"},
+    {"type": "SomethingNew"},
+    {},
+    None,
+])
+def test_non_permanent_or_unlabelled_bounce_changes_nothing(client, record, bounce):
+    """A bounce suppression never lifts, so only an explicit Permanent counts."""
+    data = {"to": ["maybe@example.com"]}
+    if bounce is not None:
+        data["bounce"] = bounce
+    resp = _post(client, {"type": "email.bounced", "data": data})
     assert resp.status_code == 200 and resp.json()["suppressed"] == 0
+    record.assert_not_called()
+
+
+def test_other_events_change_nothing(client, record):
     for event_type in ("email.delivered", "email.opened", "email.sent"):
         assert _post(client, {"type": event_type, "data": {"to": ["a@example.com"]}}).status_code == 200
     record.assert_not_called()
@@ -270,6 +285,9 @@ def test_bad_or_stale_signature_is_rejected(client, record):
     headers = _signed_headers(body)
     headers["svix-signature"] = "v1,AAAA"
     assert client.post("/api/webhooks/resend", content=body, headers=headers).status_code == 401
+    headers["svix-signature"] = "v1,ünïcödé"
+    assert client.post("/api/webhooks/resend", content=body,
+                       headers={k: v.encode() for k, v in headers.items()}).status_code == 401
     resp = _post(client, {"type": "email.complained", "data": {"to": ["a@example.com"]}},
                  ts=int(time.time()) - 3600)
     assert resp.status_code == 401
