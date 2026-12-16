@@ -14,6 +14,8 @@ import type {
   UserFollowing,
   TrackedPaperIds,
   TrackedPapers,
+  BibImportPreview,
+  BulkTrackResult,
 } from "./types";
 import { buildPublicationsUrl } from "./feed-params";
 
@@ -491,6 +493,23 @@ export async function trackPaper(paperId: number, token: string): Promise<void> 
 
 export async function untrackPaper(paperId: number, token: string): Promise<void> {
   await fetchJsonAuth(`/api/users/tracked-papers/${paperId}`, token, { method: "DELETE" });
+}
+
+/** Which entries of a .bib file are on the site; tracks nothing. */
+export async function previewBibImport(bibtex: string, token: string): Promise<BibImportPreview> {
+  return fetchJsonAuth<BibImportPreview>("/api/users/tracked-papers/import/preview", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ bibtex }),
+  });
+}
+
+export async function trackPapers(paperIds: number[], token: string): Promise<BulkTrackResult> {
+  return fetchJsonAuth<BulkTrackResult>("/api/users/tracked-papers/bulk", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ paper_ids: paperIds }),
+  });
 }
 
 export function useNotificationPrefs(token: string | null) {

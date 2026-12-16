@@ -41,6 +41,36 @@ def track_paper(user_id: int, paper_id: int) -> bool:
     return True
 
 
+def track_papers(user_id: int, paper_ids: list[int]) -> dict:
+    """Track several papers at once (the .bib import), up to the limit.
+
+    Returns the ids newly tracked, how many were tracked already, how many
+    did not fit under TRACKED_PAPERS_MAX and how many are not papers.
+    """
+    wanted = list(dict.fromkeys(int(pid) for pid in paper_ids))
+    if not wanted:
+        return {"tracked": [], "already_tracked": 0, "over_limit": 0, "not_found": 0}
+    placeholders = ",".join(["%s"] * len(wanted))
+    existing = {int(r["id"]) for r in fetch_all(
+        f"SELECT id FROM papers WHERE id IN ({placeholders})", tuple(wanted))}
+    current = set(get_tracked_paper_ids(user_id))
+    new = [pid for pid in wanted if pid in existing and pid not in current]
+    room = max(0, TRACKED_PAPERS_MAX - len(current))
+    to_add = new[:room]
+    if to_add:
+        values = ",".join(["(%s, %s)"] * len(to_add))
+        execute_query(
+            f"INSERT IGNORE INTO user_tracked_papers (user_id, paper_id) VALUES {values}",
+            tuple(v for pid in to_add for v in (user_id, pid)),
+        )
+    return {
+        "tracked": to_add,
+        "already_tracked": sum(1 for pid in wanted if pid in current),
+        "over_limit": len(new) - len(to_add),
+        "not_found": sum(1 for pid in wanted if pid not in existing),
+    }
+
+
 def untrack_paper(user_id: int, paper_id: int) -> None:
     """Stop tracking a paper. Idempotent."""
     execute_query(
