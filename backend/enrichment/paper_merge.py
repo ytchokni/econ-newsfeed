@@ -24,6 +24,8 @@ _CHILD_TABLES = [
     ("paper_snapshots", "paper_id"),
     ("openalex_coauthors", "paper_id"),
     ("paper_topics", "paper_id"),
+    # A user tracking both copies keeps one row (the duplicate's cascades).
+    ("user_tracked_papers", "paper_id"),
 ]
 
 

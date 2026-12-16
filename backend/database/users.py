@@ -143,26 +143,61 @@ def update_notification_prefs(user_id: int, digest_enabled: bool) -> None:
         "digest_choice_pending = FALSE, digest_choice_at = VALUES(digest_choice_at)",
         (user_id, digest_enabled, datetime.now(timezone.utc)),
     )
+    if digest_enabled:
+        lift_complaint_for_user(user_id)
+
+
+def lift_complaint_for_user(user_id: int) -> None:
+    """The user opted in again: forget an earlier spam complaint (not a bounce).
+
+    See backend/database/email_suppressions.py.
+    """
+    execute_query(
+        "DELETE s FROM email_suppressions s JOIN users u ON LOWER(u.email) = s.email "
+        "WHERE u.id = %s AND s.reason = 'complaint'",
+        (user_id,),
+    )
 
 
 def get_digest_recipients() -> list[dict]:
-    """Return users with digest enabled and their followed researcher IDs."""
+    """Users with the digest on who follow a researcher or track a paper.
+
+    Each row carries ``researcher_ids`` (followed, newest first) and
+    ``paper_ids`` (tracked, newest first). Addresses in email_suppressions
+    (bounces, spam complaints) are left out.
+    """
+    from backend.database.tracked_papers import get_tracked_paper_ids_by_user
+
     rows = fetch_all(
-        """SELECT u.id, u.email, u.name,
-                  np.last_digest_sent, u.created_at,
-                  GROUP_CONCAT(uf.researcher_id ORDER BY uf.created_at DESC) AS researcher_ids_csv
+        """SELECT u.id, u.email, u.name, np.last_digest_sent, u.created_at
            FROM users u
            JOIN user_notification_prefs np ON np.user_id = u.id
-           JOIN user_follows uf ON uf.user_id = u.id
            WHERE np.digest_enabled = TRUE
-           GROUP BY u.id, u.email, u.name, np.last_digest_sent, u.created_at
-           HAVING COUNT(uf.researcher_id) > 0""",
+             -- Bounced or spam-reported addresses (email_suppressions.py).
+             AND NOT EXISTS (SELECT 1 FROM email_suppressions s
+                             WHERE s.email = LOWER(u.email))
+             AND (EXISTS (SELECT 1 FROM user_follows uf WHERE uf.user_id = u.id)
+                  OR EXISTS (SELECT 1 FROM user_tracked_papers tp WHERE tp.user_id = u.id))
+           ORDER BY u.id""",
     )
-    result = []
-    for row in rows:
-        ids = [int(x) for x in row['researcher_ids_csv'].split(',')]
-        result.append({**row, 'researcher_ids': ids})
-    return result
+    if not rows:
+        return []
+    user_ids = [int(row["id"]) for row in rows]
+    placeholders = ",".join(["%s"] * len(user_ids))
+    follows: dict[int, list[int]] = {}
+    for row in fetch_all(
+        f"""SELECT user_id, researcher_id FROM user_follows
+            WHERE user_id IN ({placeholders})
+            ORDER BY created_at DESC, researcher_id DESC""",
+        tuple(user_ids),
+    ):
+        follows.setdefault(int(row["user_id"]), []).append(int(row["researcher_id"]))
+    tracked = get_tracked_paper_ids_by_user(user_ids)
+    return [
+        {**row, "researcher_ids": follows.get(int(row["id"]), []),
+         "paper_ids": tracked.get(int(row["id"]), [])}
+        for row in rows
+    ]
 
 
 def get_feed_events_for_researchers(
@@ -306,3 +341,5 @@ def set_digest_enabled_by_token(user_id: int, enabled: bool) -> None:
         "digest_choice_at = %s",
         (enabled, now, user_id, enabled, now),
     )
+    if enabled:
+        lift_complaint_for_user(user_id)

@@ -69,6 +69,8 @@ from backend.database import (
 from backend.auth import current_session_sync, get_current_user, optional_user_sync
 from backend.database import sessions as session_store
 import backend.email_login as email_login
+from backend import mail
+from backend.database import email_suppressions
 import mysql.connector
 from backend import api_protection
 from backend.api_protection import (
@@ -892,6 +894,69 @@ def unfollow_researcher(researcher_id: int, user: dict = Depends(get_current_use
         Database.remove_follow(user["id"], researcher_id)
 
 
+# Tracked papers: a user follows one paper ("Track"). Only the paper's current
+# state is returned; never when it was found or when its status changed.
+TRACKED_PAPERS_READ_LIMIT = "60/minute;1000/hour"
+TRACKED_PAPERS_WRITE_LIMIT = "30/minute;300/hour"
+
+
+@app.get("/api/users/tracked-papers")
+@limiter.limit(TRACKED_PAPERS_READ_LIMIT)
+def get_tracked_paper_ids(request: Request, user: dict = Depends(get_current_user)):
+    """Ids of the papers the current user tracks (for Track buttons)."""
+    with connection_scope():
+        ids = Database.get_tracked_paper_ids(user["id"])
+    return {"paper_ids": ids, "max": Database.TRACKED_PAPERS_MAX}
+
+
+@app.get("/api/users/tracked-papers/details")
+@limiter.limit(TRACKED_PAPERS_READ_LIMIT)
+def get_tracked_papers(request: Request, user: dict = Depends(get_current_user)):
+    """The tracked papers as they are now: title, authors, status, venue, year."""
+    with connection_scope():
+        rows = Database.get_tracked_papers(user["id"])
+        authors_by_pub = get_authors_for_papers([row["id"] for row in rows])
+    items = [
+        {
+            "id": row["id"],
+            "title": row["title"],
+            "status": row["status"],
+            # Full journal name, never an abbreviation (as everywhere else).
+            "venue": display_venue(row["venue"]),
+            "year": row["year"],
+            "doi": row["doi"],
+            "authors": [
+                {"id": a["id"], "first_name": a["first_name"], "last_name": a["last_name"]}
+                for a in authors_by_pub.get(row["id"], [])
+            ],
+        }
+        for row in rows
+    ]
+    return {"items": items, "max": Database.TRACKED_PAPERS_MAX}
+
+
+@app.post("/api/users/tracked-papers/{paper_id}", status_code=204)
+@limiter.limit(TRACKED_PAPERS_WRITE_LIMIT)
+def track_paper(request: Request, paper_id: int, user: dict = Depends(get_current_user)):
+    """Track a paper. Idempotent."""
+    with connection_scope():
+        if not Database.paper_exists(paper_id):
+            raise HTTPException(status_code=404, detail="Publication not found")
+        if not Database.track_paper(user["id"], paper_id):
+            raise HTTPException(
+                status_code=409,
+                detail=f"You can track at most {Database.TRACKED_PAPERS_MAX} papers",
+            )
+
+
+@app.delete("/api/users/tracked-papers/{paper_id}", status_code=204)
+@limiter.limit(TRACKED_PAPERS_WRITE_LIMIT)
+def untrack_paper(request: Request, paper_id: int, user: dict = Depends(get_current_user)):
+    """Stop tracking a paper. Idempotent."""
+    with connection_scope():
+        Database.untrack_paper(user["id"], paper_id)
+
+
 @app.get("/api/users/notifications")
 def get_notifications(user: dict = Depends(get_current_user)):
     """Get the current user's notification preferences."""
@@ -980,6 +1045,89 @@ def resubscribe(request: Request, token: str = Query(..., max_length=200)):
         {"digest_enabled": True, "message": "You are subscribed to the weekly digest again."},
         headers={"Cache-Control": "no-store"},
     )
+
+
+# ---------------------------------------------------------------------------
+# Resend webhook: bounces and spam complaints suppress the digest
+# ---------------------------------------------------------------------------
+
+# Only a permanent bounce (the mailbox does not exist) suppresses an address:
+# that suppression never lifts, so a transient, undetermined or unlabelled
+# bounce is logged and the next digest is tried as usual.
+_SUPPRESSING_BOUNCE_TYPE = "permanent"
+_webhook_log = logging.getLogger("backend.api")
+
+
+def _webhook_recipients(data: dict) -> list[str]:
+    to = data.get("to")
+    if isinstance(to, str):
+        to = [to]
+    return [addr for addr in (to or []) if isinstance(addr, str)]
+
+
+@app.post("/api/webhooks/resend")
+@limiter.limit("120/minute")
+async def resend_webhook(request: Request):
+    """Resend delivery events (Svix-signed). Register this URL at Resend with
+    the ``email.bounced`` and ``email.complained`` events, and put its signing
+    secret in RESEND_WEBHOOK_SECRET.
+
+    A permanent bounce or a spam complaint adds the address to
+    email_suppressions and switches its digest off. Transient, Undetermined
+    and unlabelled bounces are only logged. Other events are
+    acknowledged and ignored, so Resend does not retry them.
+    """
+    secret = mail.webhook_secret()
+    if not secret:
+        raise HTTPException(status_code=503, detail="Webhook is not configured")
+    body = await request.body()
+    if not mail.verify_webhook(secret, request.headers, body):
+        _webhook_log.warning("resend_webhook rejected: bad or stale signature")
+        raise HTTPException(status_code=401, detail="Invalid signature")
+    try:
+        event = json.loads(body)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    if not isinstance(event, dict):
+        raise HTTPException(status_code=400, detail="Invalid event")
+    event_type = event.get("type")
+    data = event.get("data") if isinstance(event.get("data"), dict) else {}
+
+    reason = detail = None
+    if event_type == "email.complained":
+        reason = email_suppressions.COMPLAINT
+        detail = "spam complaint"
+    elif event_type == "email.bounced":
+        bounce = data.get("bounce") if isinstance(data.get("bounce"), dict) else {}
+        bounce_type = str(bounce.get("type") or "").strip()
+        if bounce_type.lower() != _SUPPRESSING_BOUNCE_TYPE:
+            _webhook_log.info(
+                "resend_webhook non-permanent bounce not suppressed type=%r email_id=%s",
+                bounce_type or None, data.get("email_id"),
+            )
+            return {"ok": True, "suppressed": 0}
+        reason = email_suppressions.BOUNCE
+        detail = " / ".join(
+            str(part) for part in (bounce_type, bounce.get("subType"), bounce.get("message")) if part
+        )
+    if reason is None:
+        return {"ok": True, "suppressed": 0}
+
+    recipients = _webhook_recipients(data)
+    await asyncio.to_thread(_record_suppressions, recipients, reason, detail, data.get("email_id"))
+    _webhook_log.info(
+        "resend_webhook %s suppressed=%d email_id=%s", event_type, len(recipients), data.get("email_id"),
+    )
+    return {"ok": True, "suppressed": len(recipients)}
+
+
+def _record_suppressions(recipients: list[str], reason: str, detail: str | None,
+                         email_id: str | None) -> None:
+    # One short transaction per address (record_suppression checks out its own).
+    for address in recipients:
+        email_suppressions.record_suppression(
+            address, reason, detail=detail, resend_email_id=email_id,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1106,7 +1254,7 @@ def list_publications(
             researcher_ids = [int(x) for x in researcher_id.split(",") if x.strip()]
         except ValueError:
             raise HTTPException(status_code=400, detail="researcher_id must be comma-separated integers")
-    valid_presets = {"top20", "top5_rr_accepted", "has_top5", "following", "top5_journals", "top5_and_field", "top100_repec", "repec_top50"}
+    valid_presets = {"top20", "top5_rr_accepted", "has_top5", "following", "tracked", "top5_journals", "top5_and_field", "top100_repec", "repec_top50"}
     if preset and preset not in valid_presets:
         raise HTTPException(status_code=400, detail=f"Invalid preset value. Must be one of: {', '.join(sorted(valid_presets))}")
 
@@ -1119,6 +1267,16 @@ def list_publications(
             if not followed_ids:
                 return {"items": [], "total": 0, "page": page, "per_page": per_page, "pages": 0}
         else:
+            return {"items": [], "total": 0, "page": page, "per_page": per_page, "pages": 0}
+
+    # preset=tracked: updates on papers the signed-in user tracks.
+    tracked_paper_ids = None
+    if preset == "tracked":
+        opt_user = optional_user_sync(request)
+        if opt_user:
+            with connection_scope():
+                tracked_paper_ids = Database.get_tracked_paper_ids(opt_user["id"])
+        if not tracked_paper_ids:
             return {"items": [], "total": 0, "page": page, "per_page": per_page, "pages": 0}
 
     status_list, institution_list, since_dt, until_dt = _parse_feed_filters(
@@ -1136,6 +1294,7 @@ def list_publications(
             preset=preset, search=search, event_type=event_type,
             jel_code=jel_code, offset=offset, limit=per_page,
             followed_ids=followed_ids, journal=journal,
+            paper_ids=tracked_paper_ids,
         )
         pages = cap_pages(math.ceil(total / per_page) if total else 0, paging)
 

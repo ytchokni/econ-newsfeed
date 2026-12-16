@@ -52,6 +52,12 @@ beforeEach(() => {
   mockPublication = { ...basePublication };
 });
 
+// The Track button has its own tests (components/__tests__/TrackButton.test.tsx).
+jest.mock("@/components/TrackButton", () => ({
+  __esModule: true,
+  default: ({ paperId }: { paperId: number }) => <button>Track {paperId}</button>,
+}));
+
 jest.mock("@/lib/api", () => ({
   usePublication: () => ({
     data: mockPublication,

@@ -29,6 +29,7 @@ const forceDynamicModuleForPath: Record<string, string> = {
   "/researchers": "researchers/page.tsx",
   // The settings page is a client component; its config lives in the layout.
   "/settings": "settings/layout.tsx",
+  "/tracked": "tracked/layout.tsx",
   "/unsubscribe": "unsubscribe/page.tsx",
 };
 

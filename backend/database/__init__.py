@@ -114,6 +114,15 @@ from backend.database.users import (
     verify_unsubscribe_token,
 )
 from backend.database.email_login import get_user_by_id
+from backend.database.tracked_papers import (
+    TRACKED_PAPERS_MAX,
+    paper_exists,
+    track_paper,
+    untrack_paper,
+    get_tracked_paper_ids,
+    get_tracked_papers,
+    get_tracked_paper_updates,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -229,3 +238,10 @@ class Database:
     generate_unsubscribe_token = staticmethod(generate_unsubscribe_token)
     verify_unsubscribe_token = staticmethod(verify_unsubscribe_token)
     get_user_by_id = staticmethod(get_user_by_id)
+    TRACKED_PAPERS_MAX = TRACKED_PAPERS_MAX
+    paper_exists = staticmethod(paper_exists)
+    track_paper = staticmethod(track_paper)
+    untrack_paper = staticmethod(untrack_paper)
+    get_tracked_paper_ids = staticmethod(get_tracked_paper_ids)
+    get_tracked_papers = staticmethod(get_tracked_papers)
+    get_tracked_paper_updates = staticmethod(get_tracked_paper_updates)

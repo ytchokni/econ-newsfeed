@@ -1,10 +1,14 @@
 import useSWR from "swr";
 import {
   followResearcher,
-  followingFeedUrl,
+  personalFeedUrl,
   followingSwrKey,
   notificationPrefsSwrKey,
   signOutEverywhere,
+  trackPaper,
+  trackedPaperDetailsSwrKey,
+  trackedPapersSwrKey,
+  untrackPaper,
   unfollowResearcher,
   updateNotificationPrefs,
   useFollowing,
@@ -133,9 +137,26 @@ describe("signed-in API helpers", () => {
   });
 
   it("maps only the publications path to the feed proxy", () => {
-    expect(followingFeedUrl("/api/publications?preset=following")).toBe("/api/me/feed?preset=following");
-    expect(followingFeedUrl("/api/publications")).toBe("/api/me/feed");
-    expect(followingFeedUrl("/api/publications-x?a=1")).toBe("/api/publications-x?a=1");
+    expect(personalFeedUrl("/api/publications?preset=following")).toBe("/api/me/feed?preset=following");
+    expect(personalFeedUrl("/api/publications")).toBe("/api/me/feed");
+    expect(personalFeedUrl("/api/publications-x?a=1")).toBe("/api/publications-x?a=1");
+  });
+
+  it("loads the Tracked feed and tracks papers through the proxy", async () => {
+    mockedUseSWR.mockReturnValue({});
+    usePublications(1, 20, { preset: "tracked" }, "user:7");
+    expect(mockedUseSWR.mock.calls[0][0]).toEqual(["/api/me/feed?page=1&per_page=20&preset=tracked", "user:7"]);
+    expect(trackedPapersSwrKey("user:7")).toEqual(["/api/me/tracked-papers", "user:7"]);
+    expect(trackedPaperDetailsSwrKey(null)).toBeNull();
+
+    fetchMock.mockResolvedValue(mockResponse(204));
+    await trackPaper(5);
+    await untrackPaper(5);
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+      ["/api/me/tracked-papers/5", "POST"],
+      ["/api/me/tracked-papers/5", "DELETE"],
+    ]);
+    fetchMock.mock.calls.forEach(([, init]) => expectNoAuthorization(init));
   });
 
   it("reports a refused session so the page can sign out", async () => {

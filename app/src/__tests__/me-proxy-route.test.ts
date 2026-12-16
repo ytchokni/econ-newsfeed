@@ -162,7 +162,37 @@ describe("/api/me proxy", () => {
     );
   });
 
-  it("only proxies the Following feed, not other publication queries", async () => {
+  it("forwards the Tracked feed and tracked-paper calls", async () => {
+    fetchMock.mockResolvedValue(upstream(200, { items: [], total: 0, page: 1, per_page: 20, pages: 0 }));
+    const cookie = await sessionCookie();
+    expect((await call("/api/me/feed?preset=tracked", { headers: { cookie, ...sameOrigin } })).status).toBe(200);
+    fetchMock.mockImplementation(async () => upstream(200, { paper_ids: [5], max: 500 }));
+    expect((await call("/api/me/tracked-papers", { headers: { cookie, ...sameOrigin } })).status).toBe(200);
+    expect((await call("/api/me/tracked-papers/details", { headers: { cookie, ...sameOrigin } })).status).toBe(200);
+    fetchMock.mockResolvedValue(upstream(409, { error: { code: "conflict", message: "limit" } }));
+    const full = await call("/api/me/tracked-papers/5", { method: "POST", headers: { cookie, ...sameOrigin } });
+    expect(full.status).toBe(409);
+    fetchMock.mockResolvedValue(upstream(204));
+    expect((await call("/api/me/tracked-papers/5", { method: "DELETE", headers: { cookie, ...sameOrigin } })).status).toBe(204);
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+      ["http://api:8000/api/publications?preset=tracked", "GET"],
+      ["http://api:8000/api/users/tracked-papers", "GET"],
+      ["http://api:8000/api/users/tracked-papers/details", "GET"],
+      ["http://api:8000/api/users/tracked-papers/5", "POST"],
+      ["http://api:8000/api/users/tracked-papers/5", "DELETE"],
+    ]);
+  });
+
+  it("refuses a cross-site Track", async () => {
+    const res = await call("/api/me/tracked-papers/5", {
+      method: "POST",
+      headers: { cookie: await sessionCookie(), "sec-fetch-site": "cross-site", origin: "https://evil.example" },
+    });
+    expect(res.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("only proxies the personal feeds, not other publication queries", async () => {
     const res = await call("/api/me/feed?preset=has_top5", { headers: { cookie: await sessionCookie(), ...sameOrigin } });
     expect(res.status).toBe(400);
     expect(fetchMock).not.toHaveBeenCalled();

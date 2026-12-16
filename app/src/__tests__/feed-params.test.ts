@@ -81,6 +81,15 @@ describe("For You / Following view", () => {
     });
   });
 
+  it("reads feed=tracked and requests tracked papers in place of the user's preset", () => {
+    expect(parseFeedView(new URLSearchParams("tab=all&feed=tracked"))).toBe("tracked");
+    expect(filtersFromParams(new URLSearchParams("tab=all&preset=tracked"))).toEqual({});
+    expect(feedRequestFilters({ preset: "top5_and_field", search: "trade" }, "all", "tracked")).toEqual({
+      preset: "tracked",
+      search: "trade",
+    });
+  });
+
   it("requests followed researchers in place of the user's preset", () => {
     expect(feedRequestFilters({ preset: "top5_and_field", search: "trade" }, "all", "following")).toEqual({
       preset: "following",

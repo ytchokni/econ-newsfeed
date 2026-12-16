@@ -97,7 +97,7 @@ REQUIRED_SCHEMA_QUERY = """SELECT (
            AND TABLE_NAME IN ('digest_deliveries', 'enrichment_daily_budget', 'institutions',
                               'researcher_affiliation_checks',
                               'researcher_affiliation_changes', 'researcher_bio_quotes',
-                              'revoked_sessions')) = 7
+                              'revoked_sessions', 'user_tracked_papers')) = 8
 ) AS schema_ready"""
 
 
@@ -658,6 +658,20 @@ _TABLE_DEFINITIONS = {
             FOREIGN KEY (researcher_id) REFERENCES researchers(id) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,
+    # Papers a user tracks ("Track" on a paper card or page). Only the paper's
+    # current state is shown to the user; merge_paper_group moves rows to the
+    # surviving paper (backend/enrichment/paper_merge.py _CHILD_TABLES).
+    "user_tracked_papers": """
+        CREATE TABLE IF NOT EXISTS user_tracked_papers (
+            user_id INT NOT NULL,
+            paper_id INT NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, paper_id),
+            INDEX idx_paper_id (paper_id),
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY (paper_id) REFERENCES papers(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """,
     "user_notification_prefs": """
         CREATE TABLE IF NOT EXISTS user_notification_prefs (
             user_id INT PRIMARY KEY,
@@ -702,6 +716,18 @@ _TABLE_DEFINITIONS = {
             consumed_at DATETIME(6) NULL DEFAULT NULL,
             INDEX idx_email_created (email, created_at),
             INDEX idx_created (created_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """,
+    # Addresses the weekly digest skips: Resend bounces and spam complaints
+    # (backend/database/email_suppressions.py). Lower-cased addresses.
+    "email_suppressions": """
+        CREATE TABLE IF NOT EXISTS email_suppressions (
+            email VARCHAR(255) NOT NULL PRIMARY KEY,
+            reason VARCHAR(16) NOT NULL,
+            detail VARCHAR(255) DEFAULT NULL,
+            resend_email_id VARCHAR(64) DEFAULT NULL,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,
     "enrichment_daily_budget": """

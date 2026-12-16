@@ -30,8 +30,8 @@ interface MeRoute {
   pattern: RegExp;
   methods: readonly string[];
   target: (match: RegExpMatchArray) => string;
-  /** Query parameters that must be present with exactly these values. */
-  requiredQuery?: Record<string, string>;
+  /** Query parameters that must be present, with one of these values. */
+  requiredQuery?: Record<string, readonly string[]>;
 }
 
 const ROUTES: readonly MeRoute[] = [
@@ -41,14 +41,25 @@ const ROUTES: readonly MeRoute[] = [
     methods: ["POST", "DELETE"],
     target: (m) => `/api/users/follow/${m[1]}`,
   },
+  { pattern: /^tracked-papers$/, methods: ["GET"], target: () => "/api/users/tracked-papers" },
+  {
+    pattern: /^tracked-papers\/details$/,
+    methods: ["GET"],
+    target: () => "/api/users/tracked-papers/details",
+  },
+  {
+    pattern: /^tracked-papers\/(\d{1,12})$/,
+    methods: ["POST", "DELETE"],
+    target: (m) => `/api/users/tracked-papers/${m[1]}`,
+  },
   { pattern: /^notifications$/, methods: ["GET", "PATCH"], target: () => "/api/users/notifications" },
   { pattern: /^sessions\/revoke-all$/, methods: ["POST"], target: () => "/api/users/sessions/revoke-all" },
-  // The Following feed: the only publications query that needs the visitor.
+  // The Following and Tracked feeds: the publications queries that need the visitor.
   {
     pattern: /^feed$/,
     methods: ["GET"],
     target: () => "/api/publications",
-    requiredQuery: { preset: "following" },
+    requiredQuery: { preset: ["following", "tracked"] },
   },
 ];
 
@@ -171,8 +182,11 @@ export async function proxyMeRequest(
   }
 
   const params = request.nextUrl.searchParams;
-  for (const [name, value] of Object.entries(route.requiredQuery ?? {})) {
-    if (params.get(name) !== value) return json(400, "bad_request", `${name} must be ${value}`);
+  for (const [name, values] of Object.entries(route.requiredQuery ?? {})) {
+    const value = params.get(name);
+    if (value === null || !values.includes(value)) {
+      return json(400, "bad_request", `${name} must be one of: ${values.join(", ")}`);
+    }
   }
 
   const secret = env.NEXTAUTH_SECRET || "";

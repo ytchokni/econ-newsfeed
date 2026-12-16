@@ -5,6 +5,7 @@ import Link from "next/link";
 import type { Publication } from "@/lib/types";
 import { statusPillConfig, chipForStatus, formatAuthor } from "@/lib/publication-utils";
 import Highlight from "./Highlight";
+import TrackButton from "./TrackButton";
 
 /**
  * A journal name. In the feed it is a button that filters the feed to that
@@ -207,6 +208,7 @@ export default function PublicationCard({
           ))
         }
         <span className="flex-1" />
+        <TrackButton paperId={publication.id} status={publication.status} />
       </div>
 
       {/* OpenAlex co-authors */}

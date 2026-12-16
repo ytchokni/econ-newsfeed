@@ -12,6 +12,8 @@ import type {
   ResearcherDetail,
   ResearcherFilters,
   UserFollowing,
+  TrackedPaperIds,
+  TrackedPapers,
 } from "./types";
 import { buildPublicationsUrl } from "./feed-params";
 
@@ -47,9 +49,9 @@ export async function getResearcher(id: number): Promise<ResearcherDetail> {
 }
 
 /**
- * The feed. The Following preset needs the visitor, so it goes through the
- * signed-in proxy (/api/me/feed) once there is a user; the cache key carries
- * the user id so another account never sees this one's cached feed.
+ * The feed. The Following and Tracked presets need the visitor, so they go
+ * through the signed-in proxy (/api/me/feed) once there is a user; the cache
+ * key carries the user id so another account never sees this one's feed.
  */
 export function usePublications(
   page = 1,
@@ -59,11 +61,9 @@ export function usePublications(
   enabled = true,
 ) {
   const url = buildPublicationsUrl(page, perPage, filters);
-  const key = !enabled
-    ? null
-    : filters?.preset === "following" && userId
-      ? ([followingFeedUrl(url), userId] as const)
-      : url;
+  // The Following and Tracked feeds belong to the signed-in user.
+  const personal = filters?.preset === "following" || filters?.preset === "tracked";
+  const key = !enabled ? null : personal && userId ? ([personalFeedUrl(url), userId] as const) : url;
   return useSWR<PaginatedResponse<Publication>>(
     key,
     (arg: string | readonly [string, string]) =>
@@ -73,7 +73,7 @@ export function usePublications(
 }
 
 /** /api/publications?... → /api/me/feed?... (same query). */
-export function followingFeedUrl(publicationsUrl: string): string {
+export function personalFeedUrl(publicationsUrl: string): string {
   return publicationsUrl.replace(/^\/api\/publications(?=\?|$)/, "/api/me/feed");
 }
 
@@ -470,6 +470,36 @@ export async function followResearcher(researcherId: number): Promise<void> {
 
 export async function unfollowResearcher(researcherId: number): Promise<void> {
   await fetchJsonAuth(`/api/me/follow/${researcherId}`, { method: "DELETE" });
+}
+
+export const trackedPapersSwrKey = (userId: string | null | undefined) =>
+  userId ? ["/api/me/tracked-papers", userId] as const : null;
+
+export const trackedPaperDetailsSwrKey = (userId: string | null | undefined) =>
+  userId ? ["/api/me/tracked-papers/details", userId] as const : null;
+
+/** Ids of the papers the signed-in user tracks (for Track buttons). */
+export function useTrackedPapers(userId: string | null | undefined) {
+  return useSWR<TrackedPaperIds>(
+    trackedPapersSwrKey(userId),
+    ([url]: readonly [string, string]) => fetchJsonAuth(url),
+  );
+}
+
+/** The tracked papers with their current status (the /tracked page). */
+export function useTrackedPaperDetails(userId: string | null | undefined) {
+  return useSWR<TrackedPapers>(
+    trackedPaperDetailsSwrKey(userId),
+    ([url]: readonly [string, string]) => fetchJsonAuth(url),
+  );
+}
+
+export async function trackPaper(paperId: number): Promise<void> {
+  await fetchJsonAuth(`/api/me/tracked-papers/${paperId}`, { method: "POST" });
+}
+
+export async function untrackPaper(paperId: number): Promise<void> {
+  await fetchJsonAuth(`/api/me/tracked-papers/${paperId}`, { method: "DELETE" });
 }
 
 export const notificationPrefsSwrKey = (userId: string | null | undefined) =>
