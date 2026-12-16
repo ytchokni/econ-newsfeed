@@ -80,6 +80,10 @@ REQUIRED_SCHEMA_QUERY = """SELECT (
     AND (SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'html_content'
            AND INDEX_NAME IN ('idx_extraction_state', 'idx_extracted_at')) = 2
+    AND (SELECT COUNT(DISTINCT TABLE_NAME, INDEX_NAME) FROM information_schema.STATISTICS
+         WHERE TABLE_SCHEMA = DATABASE() AND INDEX_TYPE = 'FULLTEXT' AND
+           ((TABLE_NAME = 'papers' AND INDEX_NAME = 'ft_title_abstract') OR
+            (TABLE_NAME = 'researchers' AND INDEX_NAME = 'ft_name'))) = 2
     AND (SELECT COUNT(*) FROM information_schema.TABLES
          WHERE TABLE_SCHEMA = DATABASE()
            AND TABLE_NAME IN ('digest_deliveries', 'enrichment_daily_budget', 'institutions',

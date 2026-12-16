@@ -74,9 +74,12 @@ from backend.api_protection import (
     data_limit,
     enforce_paging,
     is_internal,
+    is_internal_or_not_search,
     options_limit,
     rate_limit_key,
+    search_limit,
 )
+from backend.database.feed_search import MAX_QUERY_CHARS
 from backend.database.snapshots import STATUS_ORDER
 from backend.database.researchers import (
     get_bio_quote_sources,
@@ -1033,6 +1036,7 @@ def verify_email_login_code(request: Request, body: EmailCodeVerifyBody):
 
 @app.get("/api/publications", response_model=PaginatedPublications)
 @limiter.shared_limit(data_limit, scope="data", exempt_when=is_internal)
+@limiter.limit(search_limit, exempt_when=is_internal_or_not_search)
 def list_publications(
     request: Request,
     response: Response,
@@ -1045,11 +1049,15 @@ def list_publications(
     until: str | None = Query(None),
     institution: str | None = Query(None),
     preset: str | None = Query(None),
-    search: str | None = Query(None, max_length=200),
+    search: str | None = Query(None, max_length=MAX_QUERY_CHARS),
     event_type: str | None = Query(None),
     jel_code: str | None = Query(None),
 ):
     """List feed events (new papers and status changes).
+
+    ``search`` finds words in titles, abstracts and author names (see
+    backend/database/feed_search.py); it has its own rate limit on top of the
+    shared data budget.
 
     Queries the feed_events table joined to papers. Only non-seed,
     non-published papers with known status generate events, so no
