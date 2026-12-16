@@ -64,6 +64,7 @@ def get_or_create_user(google_id: str, email: str, name: str | None = None,
         "VALUES (%s, %s, %s, %s, %s)",
         (google_id, email, name, picture_url, datetime.now(timezone.utc)),
     )
+    create_signup_notification_prefs(user_id)
     return fetch_one("SELECT * FROM users WHERE id = %s", (user_id,))
 
 
@@ -97,26 +98,50 @@ def get_followed_researcher_ids(user_id: int) -> list[int]:
     return [r['researcher_id'] for r in rows]
 
 
+def create_signup_notification_prefs(user_id: int) -> None:
+    """Record a new account's digest setting: off, and the sign-up question still open.
+
+    Called right after the ``users`` row is inserted. The weekly digest is
+    opt-in: it stays off until the user answers the question shown after
+    their first sign-in (or turns it on in settings).
+    """
+    execute_query(
+        "INSERT IGNORE INTO user_notification_prefs "
+        "(user_id, digest_enabled, digest_choice_pending) VALUES (%s, FALSE, TRUE)",
+        (user_id,),
+    )
+
+
 def get_notification_prefs(user_id: int) -> dict:
-    """Get notification prefs, creating defaults if needed."""
+    """Get notification prefs; a user without a row has the digest off.
+
+    Reading never creates a row: a row is written only when the account is
+    created or the user makes a choice, so no one is opted in by visiting
+    the settings page.
+    """
     row = fetch_one(
         "SELECT * FROM user_notification_prefs WHERE user_id = %s", (user_id,),
     )
     if row:
         return row
-    execute_query(
-        "INSERT INTO user_notification_prefs (user_id, digest_enabled) VALUES (%s, TRUE)",
-        (user_id,),
-    )
-    return {"user_id": user_id, "digest_enabled": True, "last_digest_sent": None}
+    return {
+        "user_id": user_id,
+        "digest_enabled": False,
+        "digest_choice_pending": False,
+        "digest_choice_at": None,
+        "last_digest_sent": None,
+    }
 
 
 def update_notification_prefs(user_id: int, digest_enabled: bool) -> None:
-    """Update digest preference. Creates row if missing."""
+    """Store the user's digest choice (sign-up question or settings). Creates row if missing."""
     execute_query(
-        "INSERT INTO user_notification_prefs (user_id, digest_enabled) VALUES (%s, %s) "
-        "ON DUPLICATE KEY UPDATE digest_enabled = VALUES(digest_enabled)",
-        (user_id, digest_enabled),
+        "INSERT INTO user_notification_prefs "
+        "(user_id, digest_enabled, digest_choice_pending, digest_choice_at) "
+        "VALUES (%s, %s, FALSE, %s) "
+        "ON DUPLICATE KEY UPDATE digest_enabled = VALUES(digest_enabled), "
+        "digest_choice_pending = FALSE, digest_choice_at = VALUES(digest_choice_at)",
+        (user_id, digest_enabled, datetime.now(timezone.utc)),
     )
 
 
@@ -272,9 +297,12 @@ def set_digest_enabled_by_token(user_id: int, enabled: bool) -> None:
     The INSERT ... SELECT is a no-op for deleted accounts instead of failing
     the foreign key, so stale links still get a friendly answer.
     """
+    now = datetime.now(timezone.utc)
     execute_query(
-        "INSERT INTO user_notification_prefs (user_id, digest_enabled) "
-        "SELECT id, %s FROM users WHERE id = %s "
-        "ON DUPLICATE KEY UPDATE digest_enabled = %s",
-        (enabled, user_id, enabled),
+        "INSERT INTO user_notification_prefs "
+        "(user_id, digest_enabled, digest_choice_pending, digest_choice_at) "
+        "SELECT id, %s, FALSE, %s FROM users WHERE id = %s "
+        "ON DUPLICATE KEY UPDATE digest_enabled = %s, digest_choice_pending = FALSE, "
+        "digest_choice_at = %s",
+        (enabled, now, user_id, enabled, now),
     )

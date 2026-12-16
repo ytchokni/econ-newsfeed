@@ -37,6 +37,7 @@ from backend.pipeline.chunking import chunk_page
 from backend.pipeline.html_fetcher import CONTENT_MAX_CHARS, HTMLFetcher, page_cut_before_chunking
 from backend.enrichment.link_extractor import match_and_save_paper_links
 from backend.pipeline.paper_saver import PaperSaver, validate_title_change
+from backend.pipeline.section_filter import drop_media_items
 from backend.pipeline.publication import (Publication, extraction_chunk_size, note_earlier_failure,
                                           page_deadline, page_timed_out)
 from backend.publication_rules import (
@@ -205,8 +206,8 @@ def persist_extraction(url: str, url_id: int, pubs: list[dict],
                        require_observed_old_status: bool | Callable[[str], bool] = False) -> None:
     """Persist extraction results in one call.
 
-    Absorbs the full post-extraction sequence: save papers, emit feed events,
-    reconcile title renames, match/save links, append snapshots.  Both
+    Absorbs the full post-extraction sequence: save papers, match/save links,
+    emit feed events, reconcile title renames, append snapshots.  Both
     extract_one_url() delegates here.
 
     existing_status_events: on a seed extraction, still emit status_change
@@ -217,7 +218,16 @@ def persist_extraction(url: str, url_id: int, pubs: list[dict],
     require_observed_old_status: set by the first full read of a page earlier
     extractions saw cut at CONTENT_MAX_CHARS (see _append_snapshots).
     """
+    try:
+        raw_html = HTMLFetcher.get_raw_html(url_id)
+    except Exception as e:  # the media filter is optional; saving is not
+        logging.warning("Could not read stored HTML of %s for the media filter: %s", url, e)
+        raw_html = None
+    pubs = drop_media_items(pubs, raw_html, url)
     results = PaperSaver.save_publications(url, pubs, is_seed=is_seed)
+    # Links first: an SSRN/arXiv/NBER link dates a paper the page gives no
+    # year for, and the new_paper check reads it.
+    match_and_save_paper_links(url_id, pubs)
     FeedEventEmitter.emit_new_paper_events(results, url, is_seed=is_seed, event_date=event_date)
 
     if reconcile_titles:
@@ -227,7 +237,6 @@ def persist_extraction(url: str, url_id: int, pubs: list[dict],
                 FeedEventEmitter.emit_title_change(r.paper_id, r.old_title, r.new_title,
                                                   event_date=event_date, source_url=url)
 
-    match_and_save_paper_links(url_id, pubs)
     if not is_seed:
         _append_snapshots(pubs, url, event_date, require_observed_old_status=require_observed_old_status)
     elif existing_status_events:

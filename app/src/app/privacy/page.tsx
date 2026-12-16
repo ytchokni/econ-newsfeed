@@ -76,8 +76,15 @@ export default function PrivacyPage() {
           You can sign in with Google, or with a one-time code sent to your email address, to
           follow researchers and receive a weekly email digest. We process your email address,
           for Google sign-in also your name, Google account ID and profile picture link (from
-          Google), the researchers you follow, your digest setting, and which feed items were
-          already sent to you.
+          Google), the researchers you follow, your digest setting and when you last chose it,
+          and which feed items were already sent to you.
+        </p>
+        <p>
+          <strong>Weekly digest:</strong> for accounts created from 16 December 2026 the digest
+          is off unless you ask for it: after you create an account we ask whether you want it,
+          and the box starts unchecked. Accounts created before then keep their earlier setting,
+          which was on by default. Whenever your account was created, you can turn the digest off
+          at any time.
         </p>
         <p>
           <strong>Email sign-in:</strong> we send a 6-digit code to your address through Resend.
@@ -86,15 +93,31 @@ export default function PrivacyPage() {
           about a day.
         </p>
         <p>
-          <strong>Legal basis:</strong> providing the service you signed up for (Art. 6(1)(b) GDPR).
-          You can turn the digest off in your{" "}
+          <strong>Signing out:</strong> when you sign out, we store a random identifier of that
+          sign-in with your account so it cannot be used again, and delete it after about 13
+          months. &ldquo;Sign out of all devices&rdquo; in your settings stores the time you
+          used it with your account.
+        </p>
+        <p>
+          <strong>Legal basis:</strong> for your account and follows, providing the service you
+          signed up for (Art. 6(1)(b) GDPR); for the weekly digest, if you asked for it, your
+          consent (Art. 6(1)(a) GDPR), otherwise for accounts created before 16 December 2026
+          sending you the digest that came with your account (Art. 6(1)(b) GDPR). You can stop it
+          at any time, with effect for the future, in your{" "}
           <Link href="/settings" className="text-[var(--link)] hover:underline">email preferences</Link>{" "}
           or with the unsubscribe link in every digest. To delete your account, email us.
         </p>
         <p>
           <strong>Cookies:</strong> we only set cookies needed to keep you signed in (and, for
-          administrators, an admin session) (§ 25(2) no. 2 TDDDG). There are no advertising or
-          tracking cookies; the visitor statistics below use none.
+          administrators, an admin session) (§ 25(2) no. 2 TDDDG). The sign-in cookie lasts
+          until you close your browser and expires after 12 hours without a visit; if you tick
+          &ldquo;Remember me&rdquo;, it lasts 30 days from your last visit. Either way you must
+          sign in again a year after you signed in, and signing out deletes it at once. While
+          you sign in with Google, a cookie keeps your &ldquo;Remember me&rdquo; choice for at
+          most 10 minutes. If you answer the digest
+          question with &ldquo;Not now&rdquo;, your browser&rsquo;s session storage remembers that
+          until you close the tab, so we don&rsquo;t ask again on every page. There are no
+          advertising or tracking cookies; the visitor statistics below use none.
         </p>
       </LegalSection>
 

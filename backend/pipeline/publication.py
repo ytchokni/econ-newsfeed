@@ -451,11 +451,36 @@ _TITLE_BRACKET_SUFFIXES = re.compile(
 )
 
 
+_QUOTE_PAIRS = {'"': '"', '“': '”', '„': '“', '«': '»', '‘': '’', "'": "'", '”': '”'}
+# Citation punctuation after a title ("Title," (2023) ...). A trailing period
+# is kept unless the model left a space before it ("Title ."), since many
+# stored titles end in one.
+_TITLE_TRAILING_PUNCT = re.compile(r'(?:\s*[,;:]|\s+\.)+$')
+
+
+def strip_title_wrapping(title: str) -> str:
+    """Remove the quotes a page puts around a title and the citation comma after it.
+
+    '"Assessing Horizontal Mergers",' -> 'Assessing Horizontal Mergers'.
+    Quotes are removed only as a pair around the whole title with no other
+    quote of that kind inside ('"A" and "B"' is left alone).
+    """
+    title = (title or '').strip()
+    for _ in range(2):
+        title = _TITLE_TRAILING_PUNCT.sub('', title).strip()
+        if len(title) >= 3 and title[0] in _QUOTE_PAIRS:
+            close = _QUOTE_PAIRS[title[0]]
+            inner = title[1:-1] if title[-1] == close else None
+            if inner is not None and title[0] not in inner and close not in inner:
+                title = inner.strip()
+    return title
+
+
 def clean_title(title: str) -> str:
     """Strip metadata annotations and ensure title starts with uppercase."""
     title = _TITLE_METADATA_SUFFIXES.sub('', title)
     title = _TITLE_BRACKET_SUFFIXES.sub('', title)
-    title = title.strip()
+    title = strip_title_wrapping(title)
     if title and title[0].islower():
         title = title[0].upper() + title[1:]
     return title
@@ -756,6 +781,7 @@ For each publication, extract:
 {_EVIDENCE_INSTRUCTIONS}
 
 IMPORTANT: Extract titles VERBATIM from the page content. Do not use your knowledge of papers to add subtitles, correct titles, or fill in information not present on the page. If no publications are found, return an empty list.
+Items listed under a Media, Press, Interviews, Blog or Op-eds heading (in any language, e.g. "Presse", "I media") are press coverage, not publications: skip them.
 
 Content:
 {text_content[:CONTENT_MAX_CHARS]}"""

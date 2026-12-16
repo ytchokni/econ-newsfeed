@@ -773,11 +773,16 @@ def test_email_login_creates_account_without_google_id(monkeypatch):
     monkeypatch.setattr(real_store, "fetch_one", fake_fetch_one)
     inserted = []
     monkeypatch.setattr(real_store, "execute_query", lambda q, p: inserted.append((q, p)) or 11)
+    import backend.database.users as users
+    prefs = []
+    monkeypatch.setattr(users, "execute_query", lambda q, p: prefs.append((q, p)))
 
     user = real_store.get_or_create_email_user("new@example.com", T0)
     assert user["id"] == 11
     assert "google_id" in inserted[0][0] and "NULL" in inserted[0][0]
     assert inserted[0][1] == ("new@example.com", T0)
+    # The new account's digest is off until the sign-up question is answered.
+    assert len(prefs) == 1 and "digest_choice_pending" in prefs[0][0] and prefs[0][1] == (11,)
 
 
 class _UsersTable:
@@ -785,6 +790,7 @@ class _UsersTable:
 
     def __init__(self, rows):
         self.rows = rows
+        self.pending_prefs = []
 
     def fetch_one(self, query, params):
         if "WHERE google_id = %s" in query:
@@ -810,6 +816,9 @@ class _UsersTable:
             self.rows.append({"id": new_id, "google_id": google_id, "email": email,
                               "name": name, "picture_url": picture})
             return new_id
+        if query.startswith("INSERT IGNORE INTO user_notification_prefs"):
+            self.pending_prefs.append(params[0])
+            return 0
         if query.startswith("UPDATE users SET email"):
             email, name, picture, _, user_id = params
             for r in self.rows:

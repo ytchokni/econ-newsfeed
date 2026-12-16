@@ -7,6 +7,7 @@ from starlette.concurrency import run_in_threadpool
 from jose import JWTError, jwt
 
 from backend.database import Database, connection_scope
+from backend.database import sessions as session_store
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,28 @@ def _decode_jwt(token: str) -> dict:
     return jwt.decode(token, NEXTAUTH_SECRET, algorithms=[ALGORITHM])
 
 
+def session_is_live(payload: dict, user: dict) -> bool:
+    """False once the session was signed out, or the account signed out everywhere.
+
+    ``sid`` and ``auth_time`` are set by the frontend at sign-in (see
+    app/src/lib/auth-options.ts). A token from before they existed has no
+    ``auth_time`` and counts as signed in at time 0, so "Sign out of all
+    devices" ends it too.
+    """
+    revoked_at = user.get("sessions_revoked_at")
+    if revoked_at is not None:
+        auth_time = payload.get("auth_time")
+        signed_in = auth_time if isinstance(auth_time, (int, float)) else 0
+        if signed_in <= session_store.epoch_seconds(revoked_at):
+            return False
+    sid = payload.get("sid")
+    if isinstance(sid, str) and sid:
+        with connection_scope():
+            if session_store.is_session_revoked(sid):
+                return False
+    return True
+
+
 async def get_current_user(request: Request) -> dict:
     """FastAPI dependency: require a valid JWT and return the user record.
 
@@ -52,6 +75,18 @@ async def get_current_user(request: Request) -> dict:
 
 def current_user_sync(request: Request) -> dict:
     """get_current_user for sync code (thread pool)."""
+    return current_session_sync(request)[0]
+
+
+def current_session_sync(request: Request) -> tuple[dict, dict]:
+    """The signed-in user and the verified token payload; 401 otherwise."""
+    user, payload = _user_for_token(request)
+    if not session_is_live(payload, user):
+        raise HTTPException(status_code=401, detail="Session ended")
+    return user, payload
+
+
+def _user_for_token(request: Request) -> tuple[dict, dict]:
     token = _extract_token(request)
     if not token:
         raise HTTPException(status_code=401, detail="Not authenticated")
@@ -78,14 +113,14 @@ def current_user_sync(request: Request) -> dict:
             user = Database.get_user_by_id(user_id)
         if not user:
             raise HTTPException(status_code=401, detail="Account no longer exists")
-        return user
+        return user, payload
 
     with connection_scope():
         user = Database.get_or_create_user(
             google_id=google_id, email=email, name=name, picture_url=picture,
             email_verified=payload.get("email_verified") is True,
         )
-    return user
+    return user, payload
 
 
 async def get_optional_user(request: Request) -> dict | None:
@@ -117,8 +152,10 @@ def optional_user_sync(request: Request) -> dict | None:
         if user_id is None:
             return None
         with connection_scope():
-            return Database.get_user_by_id(user_id)
-
-    with connection_scope():
-        user = Database.get_user_by_google_id(google_id)
+            user = Database.get_user_by_id(user_id)
+    else:
+        with connection_scope():
+            user = Database.get_user_by_google_id(google_id)
+    if user and not session_is_live(payload, user):
+        return None
     return user

@@ -4,6 +4,7 @@ import { fontVariables } from "./font-variables";
 import Header from "@/components/Header";
 import SiteFooter from "@/components/SiteFooter";
 import PageViewCounter from "@/components/PageViewCounter";
+import DigestSignupPrompt from "@/components/DigestSignupPrompt";
 import { AuthProvider } from "@/lib/auth";
 import {
   SITE_DESCRIPTION,
@@ -53,6 +54,7 @@ export default function RootLayout({
           <Header />
           <main>{children}</main>
           <SiteFooter />
+          <DigestSignupPrompt />
         </AuthProvider>
         <PageViewCounter />
       </body>

@@ -4,7 +4,7 @@ import { useCallback, useState } from "react";
 import { useRouter } from "next/navigation";
 import { signOut } from "next-auth/react";
 import { useAuth } from "@/lib/auth";
-import { useNotificationPrefs, updateNotificationPrefs, useCapabilities } from "@/lib/api";
+import { useNotificationPrefs, updateNotificationPrefs, useCapabilities, signOutEverywhere } from "@/lib/api";
 
 export default function SettingsPage() {
   const { user, isAuthenticated, isLoading, accessToken } = useAuth();
@@ -12,6 +12,8 @@ export default function SettingsPage() {
   const { data: prefs, mutate } = useNotificationPrefs(accessToken);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [endingAll, setEndingAll] = useState(false);
+  const [endAllError, setEndAllError] = useState<string | null>(null);
   const { data: capabilities, error: capabilityError } = useCapabilities();
   const digestAvailable = !capabilityError && capabilities?.weekly_digest_available === true;
 
@@ -31,6 +33,19 @@ export default function SettingsPage() {
       setSaving(false);
     }
   }, [accessToken, prefs, mutate, digestAvailable]);
+
+  const endAllSessions = useCallback(async () => {
+    if (!accessToken) return;
+    setEndingAll(true);
+    setEndAllError(null);
+    try {
+      await signOutEverywhere(accessToken);
+      await signOut({ callbackUrl: "/" });
+    } catch {
+      setEndAllError("Could not sign out your other devices. Please try again.");
+      setEndingAll(false);
+    }
+  }, [accessToken]);
 
   if (isLoading) return null;
   if (!isAuthenticated) {
@@ -113,6 +128,19 @@ export default function SettingsPage() {
         >
           Sign out
         </button>
+        <div className="mt-5 border-t border-[var(--border)] pt-5">
+          <button
+            onClick={endAllSessions}
+            disabled={endingAll || !accessToken}
+            className="text-sm text-red-500 hover:text-red-600 font-medium transition-colors disabled:opacity-50"
+          >
+            {endingAll ? "Signing out everywhere…" : "Sign out of all devices"}
+          </button>
+          <p className="mt-1 text-xs text-[var(--text-muted)]">
+            Ends every session of this account, including ones on computers you no longer use.
+          </p>
+          {endAllError && <p role="alert" className="mt-2 text-sm text-red-600">{endAllError}</p>}
+        </div>
       </section>
     </div>
   );

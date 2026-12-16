@@ -75,7 +75,9 @@ REQUIRED_SCHEMA_QUERY = """SELECT (
             (TABLE_NAME = 'html_content' AND COLUMN_NAME = 'extraction_retry_at') OR
             (TABLE_NAME = 'html_content' AND COLUMN_NAME = 'extracted_untruncated') OR
             (TABLE_NAME = 'researchers' AND COLUMN_NAME = 'hidden') OR
-            (TABLE_NAME = 'researchers' AND COLUMN_NAME = 'institution_id'))) = 6
+            (TABLE_NAME = 'researchers' AND COLUMN_NAME = 'institution_id') OR
+            (TABLE_NAME = 'user_notification_prefs' AND COLUMN_NAME = 'digest_choice_pending') OR
+            (TABLE_NAME = 'users' AND COLUMN_NAME = 'sessions_revoked_at'))) = 8
     AND (SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'html_content'
            AND INDEX_NAME IN ('idx_extraction_state', 'idx_extracted_at')) = 2
@@ -83,8 +85,34 @@ REQUIRED_SCHEMA_QUERY = """SELECT (
          WHERE TABLE_SCHEMA = DATABASE()
            AND TABLE_NAME IN ('digest_deliveries', 'enrichment_daily_budget', 'institutions',
                               'researcher_affiliation_checks',
-                              'researcher_affiliation_changes', 'researcher_bio_quotes')) = 6
+                              'researcher_affiliation_changes', 'researcher_bio_quotes',
+                              'revoked_sessions')) = 7
 ) AS schema_ready"""
+
+
+def _ensure_digest_opt_in_schema(cursor) -> None:
+    """Make the weekly digest opt-in for accounts created from now on.
+
+    Adds the sign-up question's columns and turns the column default off.
+    Stored rows keep their ``digest_enabled`` value: existing users'
+    choices are not changed, and they are not asked again
+    (``digest_choice_pending`` is FALSE for them).
+    """
+    for col, definition in (
+        ("digest_choice_pending", "BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("digest_choice_at", "DATETIME DEFAULT NULL"),
+    ):
+        try:
+            cursor.execute(f"ALTER TABLE user_notification_prefs ADD COLUMN {col} {definition}")
+        except Exception as e:
+            if getattr(e, 'errno', None) != 1060:
+                logging.warning("Migration warning for user_notification_prefs.%s: %s", col, e)
+    try:
+        cursor.execute(
+            "ALTER TABLE user_notification_prefs ALTER COLUMN digest_enabled SET DEFAULT FALSE"
+        )
+    except Exception as e:
+        logging.warning("Migration: user_notification_prefs.digest_enabled default: %s", e)
 
 
 def _ensure_snapshot_guard(cursor) -> None:
@@ -595,6 +623,8 @@ _TABLE_DEFINITIONS = {
             picture_url TEXT,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            -- "Sign out of all devices": sessions signed in until then are refused.
+            sessions_revoked_at DATETIME DEFAULT NULL,
             UNIQUE KEY uq_google_id (google_id),
             INDEX idx_email (email)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -612,7 +642,12 @@ _TABLE_DEFINITIONS = {
     "user_notification_prefs": """
         CREATE TABLE IF NOT EXISTS user_notification_prefs (
             user_id INT PRIMARY KEY,
-            digest_enabled BOOLEAN DEFAULT TRUE,
+            -- Opt-in: the weekly digest goes out only after the user chose it.
+            digest_enabled BOOLEAN DEFAULT FALSE,
+            -- TRUE from account creation until the user answers the sign-up question.
+            digest_choice_pending BOOLEAN NOT NULL DEFAULT FALSE,
+            -- When the user last chose (sign-up question, settings, unsubscribe link).
+            digest_choice_at DATETIME DEFAULT NULL,
             last_digest_sent DATETIME,
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -625,6 +660,16 @@ _TABLE_DEFINITIONS = {
             PRIMARY KEY (user_id, event_id),
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
             FOREIGN KEY (event_id) REFERENCES feed_events(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """,
+    # Signed-out session ids (backend/database/sessions.py).
+    "revoked_sessions": """
+        CREATE TABLE IF NOT EXISTS revoked_sessions (
+            sid VARCHAR(64) NOT NULL PRIMARY KEY,
+            user_id INT NOT NULL,
+            revoked_at DATETIME NOT NULL,
+            INDEX idx_revoked_at (revoked_at),
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,
     "email_login_codes": """
@@ -781,6 +826,8 @@ def create_tables() -> None:
                         ("researcher_urls", "scrape_checked_at", "DATETIME DEFAULT NULL"),
                         ("scrape_log", "is_fetch_run", "BOOLEAN NOT NULL DEFAULT FALSE"),
                         ("scrape_log", "resumed_count", "INT NOT NULL DEFAULT 0"),
+                        # "Sign out of all devices" (backend/database/sessions.py).
+                        ("users", "sessions_revoked_at", "DATETIME DEFAULT NULL"),
                     ]
                     for table, col, definition in _migrations:
                         try:
@@ -804,6 +851,9 @@ def create_tables() -> None:
                             conn.commit()
                     except Exception as e:
                         logging.warning("Migration: users.google_id nullable: %s", e)
+
+                    _ensure_digest_opt_in_schema(cursor)
+                    conn.commit()
 
                     # Historical rows have no known ingestion time. Preserve NULL,
                     # while future inserts record ingestion independently of source date.
