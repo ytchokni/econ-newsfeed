@@ -87,14 +87,15 @@ FEED_VOLUME_BASELINE_DAYS = 28
 FEED_VOLUME_MIN_SHARE = 0.25
 FEED_VOLUME_MAX_MEDIAN_RATIO = 2
 FEED_VOLUME_MIN_PER_DAY = 10
-# The homepage with no parameters shows status changes into top-5 and
-# top-field journals (by the event's venue, fe.event_venue). Its longest gap
-# from October to 29 Nov 2026 outside an outage was 42h.
+# The homepage with no parameters shows status changes into the RePEc Top 50
+# journals (backend/database/repec_top50.py, by the event's venue,
+# fe.event_venue). With the narrower top-5 and top-field list it replaced, the
+# longest gap from October to 29 Nov 2026 outside an outage was 42h.
 DEFAULT_VIEW_MAX_AGE_HOURS = 72
 # Hand copy of defaultFeedUrl() in app/src/lib/feed-params.ts with per_page=1;
 # app/src/__tests__/feed-params.test.ts pins the frontend to these parameters,
 # so change both together.
-DEFAULT_VIEW_QUERY = ("/api/publications?page=1&per_page=1&preset=top5_and_field"
+DEFAULT_VIEW_QUERY = ("/api/publications?page=1&per_page=1&preset=repec_top50"
                       "&event_type=status_change&status=revise_and_resubmit,accepted,published")
 # backend.database.schema.SNAPSHOT_GUARD_TRIGGER (#244 replaced the unversioned
 # trigger, which #282's check looked for, so the check failed from 27 Nov 2026

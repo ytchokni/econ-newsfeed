@@ -13,7 +13,7 @@ import {
 it("describes the default feed a visitor without query parameters sees", () => {
   expect(defaultFeedUrl()).toBe(
     "/api/publications?page=1&per_page=20&status=revise_and_resubmit%2Caccepted%2Cpublished" +
-      "&preset=top5_and_field&event_type=status_change",
+      "&preset=repec_top50&event_type=status_change",
   );
 });
 
@@ -50,7 +50,7 @@ it("matches the homepage view the production monitor watches", () => {
   expect(params(monitorUrl)).toEqual({
     event_type: "status_change",
     page: "1",
-    preset: "top5_and_field",
+    preset: "repec_top50",
     status: "revise_and_resubmit,accepted,published",
   });
 });

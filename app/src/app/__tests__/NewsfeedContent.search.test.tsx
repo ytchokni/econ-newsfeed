@@ -87,12 +87,12 @@ describe("Feed search", () => {
     const box = screen.getByRole("textbox", { name: "Search titles, abstracts and authors" });
     await user.type(box, "minimum wage");
 
-    await waitFor(() => expect(window.location.search).toBe("?tab=publications&preset=top5_and_field&q=minimum+wage"));
+    await waitFor(() => expect(window.location.search).toBe("?tab=publications&preset=repec_top50&q=minimum+wage"));
     const searched = publicationRequests().filter((u) => u.searchParams.get("search"));
     // One request for the finished words, not one per keystroke.
     expect(searched.map((u) => u.searchParams.get("search"))).toEqual(["minimum wage"]);
     // The search keeps the tab and preset.
-    expect(searched[0].searchParams.get("preset")).toBe("top5_and_field");
+    expect(searched[0].searchParams.get("preset")).toBe("repec_top50");
     expect(searched[0].searchParams.get("event_type")).toBe("status_change");
   });
 

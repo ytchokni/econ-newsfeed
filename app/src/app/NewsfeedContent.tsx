@@ -111,6 +111,7 @@ const PRESET_LABELS: Record<string, string> = {
   top20: "Top-20 Departments",
   has_top5: "Researchers with a Top-5",
   top5_journals: "Top-5 Journals",
+  repec_top50: "RePEc Top-50 Journals (default)",
   top5_and_field: "Top-5 & Top Field Journals",
   top100_repec: "Top-100 RePEc Journals",
 };
@@ -120,7 +121,9 @@ const PRESET_LABELS: Record<string, string> = {
  * (it is narrower), and choosing one of them drops the journal filter, so the
  * two never combine into an empty feed.
  */
-const JOURNAL_SET_PRESETS = new Set(["top5_and_field", "top5_journals", "top100_repec", "top5_rr_accepted"]);
+const JOURNAL_SET_PRESETS = new Set([
+  "repec_top50", "top5_and_field", "top5_journals", "top100_repec", "top5_rr_accepted",
+]);
 
 type DatePresetKey = "7d" | "month" | "quarter";
 
@@ -168,6 +171,7 @@ const TAB_DEFS: { key: TabValue; label: string }[] = [
 function drawerPresetsForTab(tab: TabValue): { value: string; label: string }[] {
   if (tab === "publications") {
     return [
+      { value: "repec_top50", label: "RePEc Top-50 (default)" },
       { value: "top5_and_field", label: "Top-5 & Top Field Journals" },
       { value: "top5_journals", label: "Top-5 Journals" },
       { value: "top100_repec", label: "Top-100 RePEc" },

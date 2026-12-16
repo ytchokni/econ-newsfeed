@@ -263,6 +263,9 @@ def test_search_combines_with_presets(db):
     assert ids("automation", preset="top5_and_field",
                event_type="status_change") == [12]
     assert ids("pension", preset="top5_journals") == []
+    # The default view: Econometrica and the Journal of Public Economics are
+    # both in the RePEc Top 50.
+    assert ids("wage", preset="repec_top50", event_type="status_change") == [12, 18]
 
 
 def test_search_combines_with_a_journal(db):

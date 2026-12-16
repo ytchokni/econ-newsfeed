@@ -173,6 +173,7 @@ from backend.database.feed_search import (
     name_rank_sql as _name_rank_sql,
 )
 from backend.database.institutions import institution_filter as _institution_filter
+from backend.database.repec_top50 import repec_top50_venue_clause as _repec_top50_venue_clause
 from backend.database.top_presets import (
     top5_venue_clause as _top5_venue_clause,
     top20_affiliation_clause as _top20_affiliation_clause,
@@ -402,7 +403,7 @@ def search_feed_events(
         params.append(until)
 
     if institution_list and (not preset or preset in {
-        "top5_rr_accepted", "top5_journals", "top5_and_field", "top100_repec",
+        "top5_rr_accepted", "top5_journals", "top5_and_field", "top100_repec", "repec_top50",
     }):
         inst_clause, inst_params = _institution_filter(institution_list)
         conditions.append(
@@ -443,6 +444,11 @@ def search_feed_events(
 
     if preset == "top5_and_field":
         venue_clause, venue_params = _top5_and_field_venue_clause(_FEED_EVENT_VENUE_SQL)
+        conditions.append(venue_clause)
+        params.extend(venue_params)
+
+    if preset == "repec_top50":
+        venue_clause, venue_params = _repec_top50_venue_clause(_FEED_EVENT_VENUE_SQL)
         conditions.append(venue_clause)
         params.extend(venue_params)
 

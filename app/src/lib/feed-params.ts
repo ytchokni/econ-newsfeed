@@ -21,6 +21,12 @@ export function filterUrlParam(key: FilterParamKey): string {
   return URL_PARAM_NAMES[key] ?? key;
 }
 
+/**
+ * The journal list a visitor's feed starts with: the RePEc Top 50
+ * (backend/database/repec_top50.py). scripts/monitor.py watches this view.
+ */
+export const DEFAULT_FEED_PRESET = "repec_top50";
+
 /** Longest search the API accepts (backend MAX_QUERY_CHARS). */
 export const MAX_SEARCH_CHARS = 100;
 
@@ -78,7 +84,7 @@ export function filtersFromParams(params: URLSearchParams): FeedFilters {
   if (filters.preset === FOLLOWING_PRESET) delete filters.preset;
   // Explicit tabs or filters describe a shared view, including cleared filters.
   if (!params.has("tab") && Object.keys(filters).length === 0) {
-    filters.preset = "top5_and_field";
+    filters.preset = DEFAULT_FEED_PRESET;
   }
   return filters;
 }

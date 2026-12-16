@@ -268,7 +268,7 @@ describe("For You / Following tabs", () => {
     expect(screen.getByRole("tab", { name: "Following" })).toHaveAttribute("aria-selected", "false");
     expect(screen.queryByRole("button", { name: /my feed/i })).not.toBeInTheDocument();
     expect(publicationCalls().map((c) => c.url)).toEqual([defaultFeedUrl()]);
-    expect(screen.getByRole("button", { name: "Remove Top-5 & Top Field Journals" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove RePEc Top-50 Journals (default)" })).toBeInTheDocument();
   });
 
   it("switch to Following: followed researchers only, signed request, linkable URL", async () => {
@@ -285,17 +285,17 @@ describe("For You / Following tabs", () => {
     const followingCall = publicationCalls().find((c) => c.url.includes("preset=following"));
     expect(followingCall?.auth).toBe(`Bearer ${TOKEN}`);
     // The user's own preset does not apply here, so its chip is hidden...
-    expect(screen.queryByRole("button", { name: "Remove Top-5 & Top Field Journals" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove RePEc Top-50 Journals (default)" })).not.toBeInTheDocument();
     // ...but it stays in the URL for when they go back to For You.
     const url = new URLSearchParams((mockReplace.mock.calls.at(-1)![0] as string).split("?")[1]);
     expect(url.get("feed")).toBe("following");
-    expect(url.get("preset")).toBe("top5_and_field");
+    expect(url.get("preset")).toBe("repec_top50");
 
     await user.click(screen.getByRole("tab", { name: "For You" }));
     await screen.findByText("For You Paper");
     const back = new URLSearchParams((mockReplace.mock.calls.at(-1)![0] as string).split("?")[1]);
     expect(back.has("feed")).toBe(false);
-    expect(screen.getByRole("button", { name: "Remove Top-5 & Top Field Journals" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove RePEc Top-50 Journals (default)" })).toBeInTheDocument();
   });
 
   it("show every update without a preset on All, and keep the preset for For You", async () => {
@@ -315,13 +315,13 @@ describe("For You / Following tabs", () => {
       );
     });
     expect(publicationCalls().at(-1)!.auth).toBeUndefined();
-    expect(screen.queryByRole("button", { name: "Remove Top-5 & Top Field Journals" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove RePEc Top-50 Journals (default)" })).not.toBeInTheDocument();
     const url = new URLSearchParams((mockReplace.mock.calls.at(-1)![0] as string).split("?")[1]);
     expect(url.get("feed")).toBe("all");
-    expect(url.get("preset")).toBe("top5_and_field");
+    expect(url.get("preset")).toBe("repec_top50");
 
     await user.click(screen.getByRole("tab", { name: "For You" }));
-    expect(await screen.findByRole("button", { name: "Remove Top-5 & Top Field Journals" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Remove RePEc Top-50 Journals (default)" })).toBeInTheDocument();
     const back = new URLSearchParams((mockReplace.mock.calls.at(-1)![0] as string).split("?")[1]);
     expect(back.has("feed")).toBe(false);
   });

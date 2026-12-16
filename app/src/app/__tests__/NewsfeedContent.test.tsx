@@ -223,7 +223,7 @@ describe("NewsfeedContent", () => {
     ).toEqual(["Work in Progress", "Working Papers", "Publications", "All"]);
   });
 
-  it("defaults to Publications filtered to Top-5 and top field journals", async () => {
+  it("defaults to Publications filtered to the RePEc Top-50 journals", async () => {
     mockFetch(page1);
 
     renderWithSWR(<NewsfeedContent />);
@@ -239,8 +239,8 @@ describe("NewsfeedContent", () => {
     const params = new URL(pubCalls[0], "http://localhost").searchParams;
     expect(params.get("event_type")).toBe("status_change");
     expect(params.get("status")).toBe("revise_and_resubmit,accepted,published");
-    expect(params.get("preset")).toBe("top5_and_field");
-    expect(screen.getByRole("button", { name: "Remove Top-5 & Top Field Journals" })).toBeInTheDocument();
+    expect(params.get("preset")).toBe("repec_top50");
+    expect(screen.getByRole("button", { name: "Remove RePEc Top-50 Journals (default)" })).toBeInTheDocument();
   });
 
   it("switches from All to Publications", async () => {
@@ -301,7 +301,7 @@ describe("NewsfeedContent", () => {
     const user = userEvent.setup();
     const view = renderWithSWR(<NewsfeedContent />);
 
-    await user.click(screen.getByRole("button", { name: "Remove Top-5 & Top Field Journals" }));
+    await user.click(screen.getByRole("button", { name: "Remove RePEc Top-50 Journals (default)" }));
 
     expect(screen.queryByRole("region", { name: "Applied filters" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Filters" })).toBeInTheDocument();
@@ -323,11 +323,11 @@ describe("NewsfeedContent", () => {
   describe("follows URL changes it did not make", () => {
     async function expectFiltered() {
       expect(await screen.findByRole("button", { name: "Remove Search: trade" })).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Remove Top-5 & Top Field Journals" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Remove RePEc Top-50 Journals (default)" })).not.toBeInTheDocument();
     }
 
     async function expectDefault() {
-      expect(await screen.findByRole("button", { name: "Remove Top-5 & Top Field Journals" })).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: "Remove RePEc Top-50 Journals (default)" })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Remove Search: trade" })).not.toBeInTheDocument();
     }
 
@@ -380,7 +380,7 @@ describe("NewsfeedContent", () => {
       mockFetch(page1);
       const user = userEvent.setup();
       renderWithSWR(<NewsfeedContent />);
-      await user.click(screen.getByRole("button", { name: "Remove Top-5 & Top Field Journals" }));
+      await user.click(screen.getByRole("button", { name: "Remove RePEc Top-50 Journals (default)" }));
       expect(mockReplace).toHaveBeenLastCalledWith("/?tab=publications");
       expect(window.location.search).toBe("?tab=publications");
       expect(screen.queryByRole("region", { name: "Applied filters" })).not.toBeInTheDocument();
@@ -403,7 +403,7 @@ describe("NewsfeedContent", () => {
     await user.click(screen.getByRole("button", { name: "All" }));
 
     expect(mockReplace).toHaveBeenLastCalledWith(
-      "/?tab=all&preset=top5_and_field");
+      "/?tab=all&preset=repec_top50");
   });
 
   it.each([

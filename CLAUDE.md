@@ -143,7 +143,7 @@ the 28 days before capped at 2× the median of the days with at least 10
 events, and always below 10 a day), enrichment, the snapshot-guard trigger
 (`SNAPSHOT_GUARD_TRIGGER`, kept equal to `schema.py`'s), and LLM calls rejected
 for billing or credentials. From the runner it also checks that the homepage's
-default view, status changes into top-5 and top-field journals, has an item
+default view, status changes into RePEc Top-50 journals, has an item
 under 72 h old (`homepage_default_view`; its query is pinned to
 `defaultFeedUrl()` by `app/src/__tests__/feed-params.test.ts`). A failure opens one GitHub issue labelled `monitor-alert` and asks
 Claude to fix it with an `@claude` comment (handled by `claude.yml`). The
@@ -164,6 +164,15 @@ JPE, QJE or REStud (sister journals, look-alikes and R&Rs do not count); the
 `backend/database/top_presets.py` that MySQL and Python apply identically.
 Both feed and directory presets read `researchers.has_top5_pub`, refreshed for a
 page's authors on save and in full after each scrape job's paper merge.
+
+The feed's default view (no URL parameters) is the `repec_top50` preset:
+`backend/database/repec_top50.py` holds a dated snapshot of RePEc's aggregate
+journal ranking (ranks 1-54 minus three Fed "Proceedings" and the defunct
+Journal of Business) and matches whole journal names with the Top-5 matcher's
+normalization, so it always includes the Top-5. Its source and date are in the
+module; refresh it by editing that list. Clicking a journal on a feed card filters
+to that one journal (`journal` parameter, `top_presets.journal_key`), which
+replaces any journal-list preset.
 
 **Data spot-check:** a Claude cloud scheduled task ("econ-newsfeed daily data
 spot-check", `trig_01FcGbCwf7NE8GYnE8w8nvrq`, edited at
