@@ -143,13 +143,28 @@ def update_notification_prefs(user_id: int, digest_enabled: bool) -> None:
         "digest_choice_pending = FALSE, digest_choice_at = VALUES(digest_choice_at)",
         (user_id, digest_enabled, datetime.now(timezone.utc)),
     )
+    if digest_enabled:
+        lift_complaint_for_user(user_id)
+
+
+def lift_complaint_for_user(user_id: int) -> None:
+    """The user opted in again: forget an earlier spam complaint (not a bounce).
+
+    See backend/database/email_suppressions.py.
+    """
+    execute_query(
+        "DELETE s FROM email_suppressions s JOIN users u ON LOWER(u.email) = s.email "
+        "WHERE u.id = %s AND s.reason = 'complaint'",
+        (user_id,),
+    )
 
 
 def get_digest_recipients() -> list[dict]:
     """Users with the digest on who follow a researcher or track a paper.
 
     Each row carries ``researcher_ids`` (followed, newest first) and
-    ``paper_ids`` (tracked, newest first).
+    ``paper_ids`` (tracked, newest first). Addresses in email_suppressions
+    (bounces, spam complaints) are left out.
     """
     from backend.database.tracked_papers import get_tracked_paper_ids_by_user
 
@@ -158,6 +173,9 @@ def get_digest_recipients() -> list[dict]:
            FROM users u
            JOIN user_notification_prefs np ON np.user_id = u.id
            WHERE np.digest_enabled = TRUE
+             -- Bounced or spam-reported addresses (email_suppressions.py).
+             AND NOT EXISTS (SELECT 1 FROM email_suppressions s
+                             WHERE s.email = LOWER(u.email))
              AND (EXISTS (SELECT 1 FROM user_follows uf WHERE uf.user_id = u.id)
                   OR EXISTS (SELECT 1 FROM user_tracked_papers tp WHERE tp.user_id = u.id))
            ORDER BY u.id""",
@@ -323,3 +341,5 @@ def set_digest_enabled_by_token(user_id: int, enabled: bool) -> None:
         "digest_choice_at = %s",
         (enabled, now, user_id, enabled, now),
     )
+    if enabled:
+        lift_complaint_for_user(user_id)

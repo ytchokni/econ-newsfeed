@@ -69,6 +69,8 @@ from backend.database import (
 from backend.auth import current_session_sync, get_current_user, optional_user_sync
 from backend.database import sessions as session_store
 import backend.email_login as email_login
+from backend import mail
+from backend.database import email_suppressions
 import mysql.connector
 from backend import api_protection
 from backend.api_protection import (
@@ -1043,6 +1045,89 @@ def resubscribe(request: Request, token: str = Query(..., max_length=200)):
         {"digest_enabled": True, "message": "You are subscribed to the weekly digest again."},
         headers={"Cache-Control": "no-store"},
     )
+
+
+# ---------------------------------------------------------------------------
+# Resend webhook: bounces and spam complaints suppress the digest
+# ---------------------------------------------------------------------------
+
+# Only a permanent bounce (the mailbox does not exist) suppresses an address:
+# that suppression never lifts, so a transient, undetermined or unlabelled
+# bounce is logged and the next digest is tried as usual.
+_SUPPRESSING_BOUNCE_TYPE = "permanent"
+_webhook_log = logging.getLogger("backend.api")
+
+
+def _webhook_recipients(data: dict) -> list[str]:
+    to = data.get("to")
+    if isinstance(to, str):
+        to = [to]
+    return [addr for addr in (to or []) if isinstance(addr, str)]
+
+
+@app.post("/api/webhooks/resend")
+@limiter.limit("120/minute")
+async def resend_webhook(request: Request):
+    """Resend delivery events (Svix-signed). Register this URL at Resend with
+    the ``email.bounced`` and ``email.complained`` events, and put its signing
+    secret in RESEND_WEBHOOK_SECRET.
+
+    A permanent bounce or a spam complaint adds the address to
+    email_suppressions and switches its digest off. Transient, Undetermined
+    and unlabelled bounces are only logged. Other events are
+    acknowledged and ignored, so Resend does not retry them.
+    """
+    secret = mail.webhook_secret()
+    if not secret:
+        raise HTTPException(status_code=503, detail="Webhook is not configured")
+    body = await request.body()
+    if not mail.verify_webhook(secret, request.headers, body):
+        _webhook_log.warning("resend_webhook rejected: bad or stale signature")
+        raise HTTPException(status_code=401, detail="Invalid signature")
+    try:
+        event = json.loads(body)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    if not isinstance(event, dict):
+        raise HTTPException(status_code=400, detail="Invalid event")
+    event_type = event.get("type")
+    data = event.get("data") if isinstance(event.get("data"), dict) else {}
+
+    reason = detail = None
+    if event_type == "email.complained":
+        reason = email_suppressions.COMPLAINT
+        detail = "spam complaint"
+    elif event_type == "email.bounced":
+        bounce = data.get("bounce") if isinstance(data.get("bounce"), dict) else {}
+        bounce_type = str(bounce.get("type") or "").strip()
+        if bounce_type.lower() != _SUPPRESSING_BOUNCE_TYPE:
+            _webhook_log.info(
+                "resend_webhook non-permanent bounce not suppressed type=%r email_id=%s",
+                bounce_type or None, data.get("email_id"),
+            )
+            return {"ok": True, "suppressed": 0}
+        reason = email_suppressions.BOUNCE
+        detail = " / ".join(
+            str(part) for part in (bounce_type, bounce.get("subType"), bounce.get("message")) if part
+        )
+    if reason is None:
+        return {"ok": True, "suppressed": 0}
+
+    recipients = _webhook_recipients(data)
+    await asyncio.to_thread(_record_suppressions, recipients, reason, detail, data.get("email_id"))
+    _webhook_log.info(
+        "resend_webhook %s suppressed=%d email_id=%s", event_type, len(recipients), data.get("email_id"),
+    )
+    return {"ok": True, "suppressed": len(recipients)}
+
+
+def _record_suppressions(recipients: list[str], reason: str, detail: str | None,
+                         email_id: str | None) -> None:
+    # One short transaction per address (record_suppression checks out its own).
+    for address in recipients:
+        email_suppressions.record_suppression(
+            address, reason, detail=detail, resend_email_id=email_id,
+        )
 
 
 # ---------------------------------------------------------------------------

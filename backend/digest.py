@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 import resend
 
+from backend import mail
 from backend.database import Database
 from backend.database.users import record_digest_delivery
 from backend.database.journal_names import display_venue
@@ -16,7 +17,9 @@ logger = logging.getLogger(__name__)
 
 RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "")
 DIGEST_FROM_EMAIL = os.environ.get("DIGEST_FROM_EMAIL", "digest@econ-newsfeed.com")
-FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:3000")
+# Every link in an email points here (https://www.econnewsfeed.org in
+# production), never at the API host: mismatched link domains look like spam.
+FRONTEND_URL = mail.site_url()
 NEXTAUTH_SECRET = os.environ.get("NEXTAUTH_SECRET", "")
 
 # A digest covers at most this far back: from the last send (or, for a first
@@ -75,13 +78,29 @@ def unsubscribe_link(token: str) -> str:
     return f"{FRONTEND_URL}/api/users/unsubscribe?token={quote(token, safe='')}"
 
 
-def unsubscribe_headers(unsubscribe_url: str) -> dict[str, str]:
+def unsubscribe_mailto(address: str, unsubscribe_url: str) -> str:
+    """mailto: fallback for clients without RFC 8058 one-click.
+
+    It reaches a person (the Reply-To mailbox), so the body carries the
+    unsubscribe link they can open for the sender.
+    """
+    query = (f"subject={quote('Unsubscribe from weekly digest')}"
+             f"&body={quote('Please unsubscribe me: ' + unsubscribe_url, safe='')}")
+    return f"mailto:{address}?{query}"
+
+
+def unsubscribe_headers(unsubscribe_url: str, mailto: str | None = None) -> dict[str, str]:
     """RFC 2369 / RFC 8058 headers so mail clients show their own unsubscribe button.
 
-    HTTPS only: the sending address is not a monitored inbox, so no mailto.
+    The HTTPS URL comes first and takes the one-click POST (Gmail and Yahoo
+    use it); the mailto (only when a monitored Reply-To mailbox is
+    configured) is the RFC 2369 fallback for other clients.
     """
+    targets = [f"<{unsubscribe_url}>"]
+    if mailto:
+        targets.append(f"<{unsubscribe_mailto(mailto, unsubscribe_url)}>")
     return {
-        "List-Unsubscribe": f"<{unsubscribe_url}>",
+        "List-Unsubscribe": ", ".join(targets),
         "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
     }
 
@@ -395,19 +414,27 @@ def _render_digest_text(events: list[dict], user_name: str | None,
 def _send_email(to: str, subject: str, html: str, text: str | None = None,
                 headers: dict[str, str] | None = None, *,
                 from_email: str | None = None) -> bool:
-    """Send an email via Resend. Returns True on success."""
+    """Send an email via Resend. Returns True on success.
+
+    Every message has a plain-text part, comes from "Econ Newsfeed <address>"
+    and, when a monitored mailbox is configured, carries a Reply-To.
+    """
     if not RESEND_API_KEY:
         logger.warning("RESEND_API_KEY not set, skipping email to %s", to)
         return False
+    if not text:
+        raise ValueError("every email needs a plain-text part")
     resend.api_key = RESEND_API_KEY
     params: dict = {
-        "from": from_email or DIGEST_FROM_EMAIL,
+        "from": mail.with_sender_name(from_email or DIGEST_FROM_EMAIL),
         "to": [to],
         "subject": subject,
         "html": html,
+        "text": text,
     }
-    if text:
-        params["text"] = text
+    reply_to = mail.reply_to()
+    if reply_to:
+        params["reply_to"] = reply_to
     if headers:
         params["headers"] = headers
     try:
@@ -481,7 +508,7 @@ def run_weekly_digest() -> int:
         )
 
         if _send_email(user["email"], subject, html, text,
-                       unsubscribe_headers(unsubscribe_url)):
+                       unsubscribe_headers(unsubscribe_url, mail.reply_to())):
             # The capped-off events count as delivered too (the email links
             # to them), so they don't pile up into the next digest.
             delivered = [event["event_id"] for event in fetched]

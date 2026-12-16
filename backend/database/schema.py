@@ -718,6 +718,18 @@ _TABLE_DEFINITIONS = {
             INDEX idx_created (created_at)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,
+    # Addresses the weekly digest skips: Resend bounces and spam complaints
+    # (backend/database/email_suppressions.py). Lower-cased addresses.
+    "email_suppressions": """
+        CREATE TABLE IF NOT EXISTS email_suppressions (
+            email VARCHAR(255) NOT NULL PRIMARY KEY,
+            reason VARCHAR(16) NOT NULL,
+            detail VARCHAR(255) DEFAULT NULL,
+            resend_email_id VARCHAR(64) DEFAULT NULL,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """,
     "enrichment_daily_budget": """
         CREATE TABLE IF NOT EXISTS enrichment_daily_budget (
             provider VARCHAR(32) NOT NULL,

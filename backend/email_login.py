@@ -23,6 +23,7 @@ from html import escape
 import mysql.connector
 
 import backend.digest as digest
+from backend import mail
 from backend.database import email_login as store
 
 logger = logging.getLogger(__name__)
@@ -75,7 +76,7 @@ def _secret() -> str:
 
 
 def _frontend_url() -> str:
-    return os.environ.get("FRONTEND_URL", "http://localhost:3000")
+    return mail.site_url()
 
 
 # docker-compose fills DIGEST_FROM_EMAIL with this when .env leaves it out. It
@@ -260,8 +261,8 @@ def _render_email(code: str) -> tuple[str, str, str]:
         f"Econ Newsfeed\n{site}\n"
     )
     html = f"""<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"></head>
+<html lang="en">
+<head><meta charset="utf-8"><title>Econ Newsfeed sign-in code</title></head>
 <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#1a2332;">
   <p style="font-size:18px;font-weight:600;margin:0 0 16px;">Econ Newsfeed</p>
   <p style="margin:0 0 8px;">Your sign-in code is:</p>
