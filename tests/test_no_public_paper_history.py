@@ -165,3 +165,54 @@ def test_researcher_sitemap_lastmod_is_the_bio_date_only():
     sql = fetch.call_args.args[0]
     assert "description_updated_at AS lastmod" in sql
     assert "discovered_at" not in sql and "feed_events" not in sql
+
+
+class _Cursor:
+    def __init__(self, existing):
+        self.existing, self.sql = existing, []
+
+    def execute(self, sql, params=None):
+        self.sql.append(sql)
+
+    def fetchone(self):
+        return (self.existing,)
+
+
+@pytest.mark.parametrize("existing, altered", [(0, True), (1, False)])
+def test_latest_event_index_is_added_once(existing, altered):
+    from backend.database import schema
+    cursor = _Cursor(existing)
+    schema._ensure_feed_latest_event_index(cursor)
+    alters = [s for s in cursor.sql if s.startswith("ALTER TABLE feed_events")]
+    assert bool(alters) is altered
+    if altered:
+        assert "ADD INDEX idx_paper_latest (paper_id, created_at, id, event_type, old_status, new_status)" in alters[0]
+        assert "LOCK=NONE" in alters[0]
+
+
+def test_latest_event_index_failure_does_not_stop_startup():
+    from backend.database import schema
+
+    class Failing(_Cursor):
+        def execute(self, sql, params=None):
+            if sql.startswith("ALTER"):
+                raise RuntimeError("lock wait timeout")
+
+    schema._ensure_feed_latest_event_index(Failing(0))  # logs, does not raise
+
+
+def test_latest_event_index_is_optional_for_readiness():
+    from backend.database import schema
+    assert schema.FEED_LATEST_EVENT_INDEX not in schema.REQUIRED_SCHEMA_QUERY
+
+
+def test_index_matches_the_latest_event_probe():
+    """The probe filters on paper_id and orders by (created_at, id); the index
+    leads with exactly those and covers the visibility columns."""
+    from backend.database import schema
+    from backend.database.papers import latest_visible_event_sql
+    sql, _ = latest_visible_event_sql("fe")
+    cols = [c.strip() for c in schema.FEED_LATEST_EVENT_INDEX_COLUMNS.split(",")]
+    assert cols[:3] == ["paper_id", "created_at", "id"]
+    for col in cols:
+        assert f"fe_later.{col}" in sql
