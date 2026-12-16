@@ -276,6 +276,23 @@ def test_search_combines_with_a_journal(db):
     assert ids("institutions", journal="Econometrica") == []
 
 
+@pytest.mark.parametrize("venue", [
+    "İzleme Dergisi",
+    "İktisat İşletme ve Finans",
+    "Économie et Statistique, n° 510",
+    "The Journal of Finance, vol. 79(2), April 2024",
+    "Brookings Papers on Economic Activity, Spring 2024",
+    "Journal of Human Resources (conditionally accepted)",
+])
+def test_journal_key_sql_matches_python(db, venue):
+    from backend.database.top_presets import journal_key, journal_key_sql
+
+    expression, params = journal_key_sql("v.venue")
+    cur = db.cursor()
+    cur.execute(f"SELECT {expression} FROM (SELECT %s AS venue) v", [*params, venue])
+    assert cur.fetchone()[0] == journal_key(venue)
+
+
 def test_search_combines_with_researcher_jel_and_dates(db):
     from datetime import datetime
 

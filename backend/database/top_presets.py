@@ -116,7 +116,9 @@ def normalize_text(value: str | None) -> str:
     """Python mirror of :func:`normalized_sql`."""
     if not value:
         return ""
-    return _NON_ALNUM.sub(" ", value.lower().replace("&", " and "))
+    # Python lower-cases "İ" to "i" plus a combining dot, which would split the
+    # word; MySQL's LOWER gives a plain "i".
+    return _NON_ALNUM.sub(" ", value.replace("İ", "I").lower().replace("&", " and "))
 
 
 def normalized_sql(col: str) -> str:
@@ -154,15 +156,17 @@ def is_top5_publication(venue: str | None, status: str | None) -> bool:
 # One journal, as named on a feed card
 # ---------------------------------------------------------------------------
 
-# Whole month names only: ``_MONTH`` would also take "marketing" or "decision".
+# Whole month and season names only: ``_MONTH`` would also take "marketing"
+# or "decision".
 _MONTH_WORD = (
     "(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july"
-    "|aug|august|sep|sept|september|oct|october|nov|november|dec|december)"
+    "|aug|august|sep|sept|september|oct|october|nov|november|dec|december"
+    "|spring|summer|fall|autumn|winter)"
 )
 _KEY_TAIL = (
     "( ((vol|volume|no|nr|number|issue|pages|page|pp|p|pg) ?)?[0-9]+[a-z]?"
     f"| {_MONTH_WORD}"
-    "| forthcoming| accepted| in press| lead article| lead paper)"
+    "| forthcoming| conditionally accepted| accepted| in press| lead article| lead paper)"
 )
 # Stripped from the normalized venue: a "Forthcoming in"-style lead and "The"
 # at the start, citation detail (volume, issue, year, month) at the end.
