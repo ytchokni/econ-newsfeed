@@ -139,4 +139,50 @@ describe("SearchInput", () => {
     render(<SearchInput value="" onChange={jest.fn()} placeholder="Search by name or institution..." />);
     expect(screen.getByRole("textbox", { name: "Search by name or institution" })).toBeInTheDocument();
   });
+
+  it("clears on Escape and cancels the pending search", async () => {
+    const onChange = jest.fn();
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    render(<SearchInput value="" onChange={onChange} placeholder="Search..." />);
+
+    await user.type(screen.getByRole("textbox"), "trade{Escape}");
+    act(() => { jest.advanceTimersByTime(300); });
+
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith("");
+  });
+
+  it("focuses on / only when asked to, and never while typing elsewhere", async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    const { rerender } = render(
+      <>
+        <input aria-label="Other field" />
+        <SearchInput value="" onChange={jest.fn()} placeholder="Search..." />
+      </>,
+    );
+    await user.keyboard("/");
+    expect(screen.getByRole("textbox", { name: "Search" })).not.toHaveFocus();
+
+    rerender(
+      <>
+        <input aria-label="Other field" />
+        <SearchInput value="" onChange={jest.fn()} placeholder="Search..." slashShortcut />
+      </>,
+    );
+    await user.click(screen.getByRole("textbox", { name: "Other field" }));
+    await user.keyboard("/");
+    expect(screen.getByRole("textbox", { name: "Other field" })).toHaveValue("/");
+
+    (document.activeElement as HTMLElement).blur();
+    await user.keyboard("/");
+    expect(screen.getByRole("textbox", { name: "Search" })).toHaveFocus();
+    expect(screen.getByRole("textbox", { name: "Search" })).toHaveValue("");
+  });
+
+  it("passes the length cap to the field and is a search landmark", () => {
+    render(<SearchInput value="" onChange={jest.fn()} placeholder="Search..." maxLength={100} />);
+    expect(screen.getByRole("textbox")).toHaveAttribute("maxLength", "100");
+    expect(screen.getByRole("search")).toContainElement(screen.getByRole("textbox"));
+  });
 });

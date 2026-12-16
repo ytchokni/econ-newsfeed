@@ -3,9 +3,11 @@ import {
   defaultFeedUrl,
   feedRequestFilters,
   filtersFromParams,
+  MAX_SEARCH_CHARS,
   mergeTabFilters,
   parseFeedView,
   parseTab,
+  setFilterParams,
 } from "@/lib/feed-params";
 
 it("describes the default feed a visitor without query parameters sees", () => {
@@ -84,5 +86,28 @@ describe("For You / Following view", () => {
       preset: "following",
       search: "trade",
     });
+  });
+});
+
+describe("search in the feed URL", () => {
+  it("reads ?q= and older ?search= links", () => {
+    expect(filtersFromParams(new URLSearchParams("tab=all&q=minimum+wage")).search).toBe("minimum wage");
+    expect(filtersFromParams(new URLSearchParams("tab=all&search=trade")).search).toBe("trade");
+    expect(filtersFromParams(new URLSearchParams("tab=all&q=new&search=old")).search).toBe("new");
+  });
+
+  it("writes the search as ?q=", () => {
+    const params = new URLSearchParams();
+    setFilterParams(params, { search: "trade war", preset: "top5_journals" });
+    expect(params.toString()).toBe("preset=top5_journals&q=trade+war");
+  });
+
+  it("caps a search from the URL at the length the API accepts", () => {
+    const long = "x".repeat(150);
+    expect(filtersFromParams(new URLSearchParams(`tab=all&q=${long}`)).search).toHaveLength(MAX_SEARCH_CHARS);
+  });
+
+  it("asks the API with its own parameter name", () => {
+    expect(buildPublicationsUrl(1, 20, { search: "trade" })).toBe("/api/publications?page=1&per_page=20&search=trade");
   });
 });
