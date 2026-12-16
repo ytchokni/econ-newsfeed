@@ -667,11 +667,13 @@ class PaperSaver:
                                     break
 
                         # Layer 0: the same person already on this paper.
-                        # Vancouver initials are left out: a wrong full-name
-                        # match an earlier save made would only be repeated.
+                        # Vancouver initials ("Acemoglu D") only reuse a tracked
+                        # researcher: an untracked full name there may be a wrong
+                        # match an earlier save made (Michael Wiebe for "Wiebe M").
                         stub = None
-                        if author_id is None and existing and not initials_only:
-                            author_id = _existing_author_for(first_name, last_name, existing, linked)
+                        pool = [e for e in existing if e['tracked']] if initials_only else existing
+                        if author_id is None and pool:
+                            author_id = _existing_author_for(first_name, last_name, pool, linked)
                             hit = next((e for e in existing if e['id'] == author_id), None)
                             if (hit and not hit['tracked'] and is_initials_only(hit['first_name'])
                                     and not is_initials_only(first_name)):
@@ -728,15 +730,16 @@ class PaperSaver:
                                     "INSERT IGNORE INTO authorship (researcher_id, publication_id, author_order) VALUES (%s, %s, %s)",
                                     (_current_id(owner['id']), publication_id, 0),
                                 )
-                                credited[_current_id(owner['id'])] = owner
                             else:
                                 logging.info("Did not attach page owner %s to explicit byline for %s",
                                              owner['id'], title)
 
-                    # The owner's own page is the evidence: an untracked record
-                    # with the owner's name (a co-author page's "C. Williamson"
-                    # for Claudia Williamson Kramer) that this byline did not
-                    # name is the owner listed twice.
+                    # The owner's own page is the evidence: when this byline
+                    # names the owner, an untracked record with the owner's name
+                    # (a co-author page's "C. Williamson" for Claudia Williamson
+                    # Kramer) that the byline did not name is the owner listed
+                    # twice. Not for an owner attached at position 0: a partial
+                    # byline may have left out a same-initial co-author.
                     for owner_id, owner in credited.items():
                         for e in existing:
                             if (e['id'] == owner_id or e['id'] in linked or e['tracked']

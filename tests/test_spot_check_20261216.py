@@ -58,6 +58,12 @@ def test_same_paper_author_keeps_different_people_apart(a, b):
     assert not same_paper_author(*a, *b)
 
 
+def test_surname_like_middle_name_routes_initial_byline_in_strong_mode_only():
+    """Known side effect: on Robert Kennedy Smith's page, "R. Kennedy" routes to him."""
+    assert same_person("Robert Kennedy", "Smith", "R.", "Kennedy", strong=True)
+    assert not same_person("Robert Kennedy", "Smith", "R.", "Kennedy")
+
+
 def test_former_surname_among_given_names_is_a_strong_match_only():
     assert same_person("Claudia C.", "Williamson", "Claudia Williamson", "Kramer", strong=True)
     assert same_person("Claudia Williamson", "Kramer", "Claudia R.", "Williamson", strong=True)
@@ -154,13 +160,25 @@ def test_owner_byline_under_former_surname_routes_to_owner_and_drops_stub():
     assert deleted == [(33620, 7)]
 
 
-def test_owner_attached_at_zero_drops_untracked_twin_from_another_page():
+def test_owner_attached_at_zero_keeps_records_from_other_pages():
+    """A partial byline may leave out a same-initial co-author: nothing is removed."""
     owner = {"id": 22175, "first_name": "Claudia Williamson", "last_name": "Kramer"}
     existing = [{"id": 198955, "first_name": "Claudia R.", "last_name": "Williamson", "tracked": False},
                 {"id": 41, "first_name": "Russell S.", "last_name": "Sobel", "tracked": True}]
     inserted, deleted, _ = _save_existing([["Russell S.", "Sobel"]], existing, owners=[owner])
     assert (22175, 7, 0) in inserted
-    assert deleted == [(198955, 7)]
+    assert deleted == []
+
+
+def test_vancouver_initials_reuse_a_tracked_author_already_on_the_paper():
+    """"Acemoglu D, Johnson S" on a health economist's page: Daron is already credited."""
+    existing = [{"id": 1, "first_name": "Daron", "last_name": "Acemoglu", "tracked": True},
+                {"id": 2, "first_name": "Simon", "last_name": "Johnson", "tracked": False}]
+    inserted, _, rid = _save_existing([["D", "Acemoglu"], ["SH", "Johnson"], ["JA", "Robinson"]], existing,
+                                      resolve=[600, 601])
+    assert inserted[0] == (1, 7, 1)                  # tracked: reused
+    assert (600, 7, 2) in inserted                   # untracked full name: not reused
+    assert [c.kwargs.get("initials_only") for c in rid.call_args_list] == [True, True]
 
 
 def test_tracked_namesake_is_never_dropped():
@@ -263,6 +281,7 @@ def test_is_initials_only(given, expected):
     ("P aul de", "Paul de"),
     ("A paricio Fenoll", "Aparicio Fenoll"),
     ("J van der Weele", "J van der Weele"),
+    ("E zu", "E zu"),
     ("A de", "A de"),
     ("J van", "J van"),
     ("M. J.", "M. J."),
@@ -404,5 +423,32 @@ def test_paper_announced_under_news_is_kept(heading):
 
 @pytest.mark.parametrize("heading", ["Media", "In the Media", "Press", "Interviews", "Op-eds", "Blog posts", "I media"])
 def test_press_headings_drop_their_items(heading):
-    html = f"<h3>{heading}</h3><p>Saab vänder sig till startups – scoutat över 500 bolag</p>"
+    html = (f"<h3>Publications</h3><p>A Real Working Paper Title</p>"
+            f"<h3>{heading}</h3><p>Saab vänder sig till startups – scoutat över 500 bolag</p>")
     assert drop_media_items([{"title": "Saab vänder sig till startups – scoutat över 500 bolag"}], html) == []
+
+
+TITLE = "Exchange-Rate Limit Cycles: A New Forecasting Benchmark"
+
+
+@pytest.mark.parametrize("html", [
+    # A bold label ends the media section.
+    f"<h2>Media</h2><p>Interview in the FT</p><p><b>Working Papers</b></p><ul><li>{TITLE}</li></ul>",
+    # A menu heading in the site chrome heads nothing.
+    f"<nav><h3>Press</h3><a>Events</a></nav><h2>Publications</h2><div><ul><li>{TITLE}</li></ul></div>",
+    f"<header><h3>Media</h3></header><div><ul><li>{TITLE}</li></ul></div>",
+    # A paragraph label ends the media section.
+    f"<h1>Jane Doe</h1><h2>Blog</h2><p>post</p><p>Papers:</p><p>{TITLE}</p>",
+    # No publications heading or label on the page: nothing is filtered.
+    f"<h2>Blog</h2><p>post</p><p>{TITLE}</p>",
+])
+def test_papers_after_a_media_heading_are_kept_when_their_own_section_has_no_heading(html):
+    pubs = [{"title": TITLE}]
+    assert drop_media_items(pubs, html) == pubs
+
+
+def test_bold_media_section_after_publications_label_still_drops():
+    html = (f"<p><b>Publications</b></p><p>{TITLE}</p>"
+            "<h3>In the Media</h3><p>Saab vänder sig till startups – scoutat över 500 bolag</p>")
+    pubs = [{"title": TITLE}, {"title": "Saab vänder sig till startups – scoutat över 500 bolag"}]
+    assert drop_media_items(pubs, html) == pubs[:1]

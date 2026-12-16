@@ -129,7 +129,7 @@ _LOWERCASE_PARTICLES = frozenset({
     "van", "von", "den", "der", "het", "ten", "ter",
     "bin", "ibn", "ben", "bint",
     "y", "e", "i",
-    "af", "av", "op",
+    "af", "av", "op", "zu", "zum", "zur", "vom",
 })
 
 

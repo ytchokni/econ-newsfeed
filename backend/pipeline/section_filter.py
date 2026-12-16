@@ -39,58 +39,105 @@ MEDIA_HEADING_RE = re.compile(
 _TITLE_PREFIX_CHARS = 60
 
 
+# Section labels of a publication list, as headings or as bold/paragraph
+# labels ("<p><b>Working Papers</b></p>", "<p>Papers:</p>").
+PUBLICATIONS_LABEL_RE = re.compile(
+    r"(?:(?:selected|recent|refereed|peer[-\s]reviewed|published|journal|academic)\s+)?"
+    r"(?:publications?|papers?|working\s+papers?|discussion\s+papers?|research(?:\s+papers?)?"
+    r"|works?\s+in\s+progress|research\s+in\s+progress|articles?|journal\s+articles?|books?"
+    r"|book\s+chapters?|chapters?|forthcoming|reports?|policy\s+papers?|pre-?prints?"
+    r"|publikationer|publikationen|ver(?:ö|oe)ffentlichungen|publicaciones|publica(?:ç|c)(?:õ|o)es"
+    r"|pubblicazioni|publications\s+scientifiques|julkaisut|publicaties)",
+    re.IGNORECASE,
+)
+# Site chrome: a "News" menu entry there heads no part of the page.
+_CHROME_TAGS = frozenset({"nav", "header", "footer", "aside"})
+_LABEL_MAX_CHARS = 60
+
+
+def _clean_label(text: str) -> str:
+    return " ".join(text.split()).strip(" :.-–—|")
+
+
 def _is_media_heading(text: str) -> bool:
-    return MEDIA_HEADING_RE.fullmatch(" ".join(text.split()).strip(" :.-–—|")) is not None
+    return MEDIA_HEADING_RE.fullmatch(_clean_label(text)) is not None
 
 
-def _page_sections(raw_html: str) -> tuple[str, list[tuple[int, str]]]:
-    """(normalized page text, [(offset where a heading starts, heading text)])."""
+def _is_publications_label(text: str) -> bool:
+    return PUBLICATIONS_LABEL_RE.fullmatch(_clean_label(text)) is not None
+
+
+def _page_sections(raw_html: str) -> tuple[str, list[tuple[int, str, str]]]:
+    """(normalized page text, [(offset, label, kind)]) with kind "media",
+    "publications" or "other".
+
+    Boundaries are h1-h6 headings outside site chrome, and standalone
+    publication labels (a bold or paragraph element holding only
+    "Working Papers"), which end a media section the way a heading does.
+    """
     soup = BeautifulSoup(raw_html, "html.parser")
     parts: list[str] = []
-    headings: list[tuple[int, str]] = []
+    bounds: list[tuple[int, str, str]] = []
     length = 0
     seen_headings: set[int] = set()
     for node in soup.find_all(string=True):
-        parent = node.parent
-        if parent is None or any(p.name in _SKIP_TAGS for p in node.parents if p.name):
+        if node.parent is None:
             continue
+        ancestors = [p.name for p in node.parents if p.name]
+        if any(name in _SKIP_TAGS for name in ancestors):
+            continue
+        in_chrome = any(name in _CHROME_TAGS for name in ancestors)
         heading = next((p for p in node.parents if p.name in _HEADING_TAGS), None)
         if heading is not None:
             if id(heading) not in seen_headings:
                 seen_headings.add(id(heading))
-                headings.append((length, heading.get_text(" ", strip=True)))
+                label = heading.get_text(" ", strip=True)
+                if not in_chrome:
+                    kind = ("media" if _is_media_heading(label)
+                            else "publications" if _is_publications_label(label) else "other")
+                    bounds.append((length, label, kind))
             continue
+        raw = str(node).strip()
+        if (not in_chrome and raw and len(raw) <= _LABEL_MAX_CHARS
+                and _clean_label(node.parent.get_text(" ", strip=True)) == _clean_label(raw)
+                and _is_publications_label(raw)):
+            bounds.append((length, raw, "publications"))
         text = normalize_title(str(node))
         if text:
             parts.append(text)
             length += len(text) + 1
-    return " ".join(parts), headings
+    return " ".join(parts), bounds
 
 
-def _section_at(headings: list[tuple[int, str]], offset: int) -> str | None:
+def _section_at(bounds: list[tuple[int, str, str]], offset: int) -> tuple[str, str] | None:
     current = None
-    for start, text in headings:
+    for start, label, kind in bounds:
         if start > offset:
             break
-        current = text
+        current = (label, kind)
     return current
 
 
 def drop_media_items(pubs: list[dict], raw_html: str | None, url: str = "") -> list[dict]:
     """pubs without the items listed only under media/press headings.
 
+    Only on pages that also have their own publications heading or label.
     An item is kept when its title is not found in the HTML, or when any of
-    its occurrences sits outside a media heading (a paper both listed and
-    covered in the news stays).
+    its occurrences sits outside a media section (a paper both listed and
+    covered in the press stays). A media section ends at the next heading or
+    publications label; headings in nav/header/footer/aside are ignored.
     """
     if not pubs or not raw_html or "<h" not in raw_html.lower():
         return pubs
     try:
-        text, headings = _page_sections(raw_html)
+        text, bounds = _page_sections(raw_html)
     except Exception as e:  # a filter: never block saving the page
         logging.warning("Could not read headings of %s: %s", url, e)
         return pubs
-    if not any(_is_media_heading(h) for _, h in headings):
+    # Only a page that sets its publications apart from its media column
+    # ("Publikationer" | "Media") is filtered; otherwise keep everything.
+    kinds = {kind for _, _, kind in bounds}
+    if "media" not in kinds or "publications" not in kinds:
         return pubs
     kept = []
     for pub in pubs:
@@ -98,9 +145,9 @@ def drop_media_items(pubs: list[dict], raw_html: str | None, url: str = "") -> l
         if len(needle) > _TITLE_PREFIX_CHARS:
             needle = needle[:_TITLE_PREFIX_CHARS].rsplit(" ", 1)[0]
         offsets = [m.start() for m in re.finditer(re.escape(needle), text)] if len(needle) >= 12 else []
-        sections = [_section_at(headings, o) for o in offsets]
-        if sections and all(s is not None and _is_media_heading(s) for s in sections):
-            logging.info("Dropped %r from %s: listed under %r", pub.get("title"), url, sections[0])
+        sections = [_section_at(bounds, o) for o in offsets]
+        if sections and all(sec is not None and sec[1] == "media" for sec in sections):
+            logging.info("Dropped %r from %s: listed under %r", pub.get("title"), url, sections[0][0])
             continue
         kept.append(pub)
     return kept
