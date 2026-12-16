@@ -196,6 +196,7 @@ def test_saver_upgrades_matching_safe_legacy_hash_before_insert():
     cursor.fetchall.return_value = [(7, title, old_hash)]
     cursor.fetchone.side_effect = [(7, title), (None, None, None, 'working_paper'), None]
     with patch('backend.pipeline.paper_saver.get_connection', return_value=conn), \
+         patch('backend.pipeline.paper_saver._paper_authors', return_value=[]), \
          patch('backend.pipeline.paper_saver.fetch_all', return_value=[]):
         results = PaperSaver.save_publications('https://source.test', [
             {'title': title, 'authors': [], 'status': 'working_paper'},

@@ -150,6 +150,33 @@ def _capitalize_word(word: str) -> str:
     return word.capitalize()
 
 
+_SPLIT_CAPITAL_RE = re.compile(r"(?<![^\s\-])([^\W\d_a-z])\s+([^\W\d_A-Z]{2,})(?![^\s\-])")
+
+
+def join_split_capital(name: str) -> str:
+    """Rejoin a word whose capital letter was split off: "M onica" -> "Monica".
+
+    Page text taken from drop caps or letter-spaced spans puts a space after
+    the first letter. A capital followed by a lowercase word other than a
+    particle ("A de", "J van") is never an initial before a name.
+    """
+    if not name:
+        return name
+
+    def join(m: re.Match) -> str:
+        if not m.group(1).isupper() or not m.group(2).islower() or m.group(2) in _LOWERCASE_PARTICLES:
+            return m.group(0)
+        return m.group(1) + m.group(2)
+
+    return _SPLIT_CAPITAL_RE.sub(join, name)
+
+
+def is_initials_only(given: str | None) -> bool:
+    """True for a given name made only of initials ("M.", "A. C.", "J.-P.")."""
+    parts = [p for p in re.split(r"[\s.\-]+", given or "") if p]
+    return bool(parts) and all(len(p) == 1 for p in parts)
+
+
 def normalize_name_case(name: str) -> str:
     """Normalize capitalization of a researcher name component.
 
@@ -436,8 +463,8 @@ def prefetch_disambiguation(first_name: str, last_name: str) -> None:
     answers = getattr(_prefetch_local, "answers", None)
     if answers is None:
         return
-    first_name = repair_text(fix_encoding(first_name)[0])
-    last_name = repair_text(fix_encoding(last_name)[0])
+    first_name = join_split_capital(repair_text(fix_encoding(first_name)[0]))
+    last_name = join_split_capital(repair_text(fix_encoding(last_name)[0]))
     if is_bad_researcher_name(first_name, last_name):  # after repair, as in get_researcher_id
         return
     first_name = normalize_name_case(first_name)
@@ -597,8 +624,14 @@ def _ask_disambiguation(first_name: str, last_name: str, candidates: list[dict])
 def get_researcher_id(first_name: str, last_name: str, position: str | None = None,
                       affiliation: str | None = None,
                       openalex_author_id: str | None = None,
-                      conn: "mysql.connector.connection.MySQLConnection | None" = None) -> int:
+                      conn: "mysql.connector.connection.MySQLConnection | None" = None,
+                      initials_only: bool = False) -> int:
     """Get the researcher ID based on name.
+
+    initials_only: the given name is a bare initials string from a
+    Vancouver-style byline ("Wiebe M"). It then matches only records whose
+    given name is initials too: "M." Wiebe on a surgery paper is not the
+    economist Michael Wiebe, and no model is asked.
 
     Matching priority:
     1. Exact first_name + last_name match
@@ -611,8 +644,8 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
     # model copied ("J&aacutecome", "Jos&#233;") and UTF-8 read as Latin-1
     # ("Ã…smund") that ftfy leaves alone in short strings. Done before the
     # name guard, which would otherwise refuse "&#233;" for its digits.
-    first_name = repair_text(fix_encoding(first_name)[0])
-    last_name = repair_text(fix_encoding(last_name)[0])
+    first_name = join_split_capital(repair_text(fix_encoding(first_name)[0]))
+    last_name = join_split_capital(repair_text(fix_encoding(last_name)[0]))
 
     # Name validation guard — reject bad names before any DB interaction
     if is_bad_researcher_name(first_name, last_name):
@@ -663,6 +696,9 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
     if exact is not None:
         return exact
 
+    if initials_only:
+        openalex_author_id = None
+
     # Existing IDs can be contaminated by old surname-only backfills. Never
     # treat an ID as stronger evidence than a conflicting person's name.
     if openalex_author_id:
@@ -689,6 +725,8 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
         "SELECT id, first_name, last_name FROM researchers WHERE last_name = %s AND hidden = FALSE",
         (last_name,),
     )
+    if initials_only:
+        candidates = [c for c in candidates if is_initials_only(c['first_name'])]
 
     # 2.5. Compatible name match — initials, prefixes, multi-initials,
     # nicknames ("Andy" for an existing "Andrew"), accent variants
@@ -713,7 +751,7 @@ def get_researcher_id(first_name: str, last_name: str, position: str | None = No
             return match['id']
 
     # 3. Same-last-name candidates — let LLM decide if any is the same person
-    llm_candidates = _llm_candidates(first_name, last_name, candidates) if candidates else []
+    llm_candidates = _llm_candidates(first_name, last_name, candidates) if candidates and not initials_only else []
     if llm_candidates:
         match_id = _disambiguate_researcher(first_name, last_name, llm_candidates,
                                             in_transaction=conn is not None)

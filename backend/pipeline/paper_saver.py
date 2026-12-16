@@ -15,12 +15,14 @@ from backend.database import (
 )
 from backend.database.researchers import (
     DisambiguationNeeded, allow_disambiguation_in_transaction, answer_disambiguation,
-    disambiguation_prefetch, is_abbreviation_of, is_compatible_name, is_null_name, merge_researchers,
+    disambiguation_prefetch, is_abbreviation_of, is_compatible_name, is_initials_only, is_null_name,
+    merge_researchers,
     prefetch_disambiguation, refresh_has_top5_for, split_full_name,
 )
 from backend.database.garbled_names import garbled_match
 from backend.database.identity import (
-    SHARED_PAGE, match_score, on_merge, page_ownership_problem, same_person, strip_repeated_surname,
+    SHARED_PAGE, _core, match_score, on_merge, page_ownership_problem, same_person, split_name,
+    strip_repeated_surname,
 )
 from backend.database.snapshots import _STATUS_RANK
 from backend.database.papers import title_hash_candidates
@@ -30,7 +32,7 @@ from backend.pipeline.publication import clean_title
 from datetime import datetime, timezone
 import logging
 
-_author_id_cache: dict[tuple[str, str], int] = {}
+_author_id_cache: dict[tuple[str, str, bool], int] = {}
 # Rounds of "roll back, ask the model outside the transaction, save the rest"
 # per page; a page needing more saves its remaining papers without asking.
 _MAX_DISAMBIGUATION_ROUNDS = 10
@@ -302,6 +304,12 @@ def _garbled_owner(owner: dict, first: str, last: str) -> bool:
     return bool(kinds) and "unknown_token" not in kinds
 
 
+def _is_owner_name(owner: dict, first: str, last: str) -> bool:
+    """A byline name the owner's page may use for the owner (see _owner_byline_index)."""
+    return bool(first) and (same_person(owner['first_name'], owner['last_name'], first, last, strong=True)
+                            or _garbled_owner(owner, first, last))
+
+
 def _owner_byline_index(owners: list[dict], authors: list[tuple[str, str]]) -> dict[int, int]:
     """Map byline positions to the page owner they name ({index: owner_id}).
 
@@ -315,8 +323,7 @@ def _owner_byline_index(owners: list[dict], authors: list[tuple[str, str]]) -> d
         for idx, (first, last) in enumerate(authors):
             if idx in routed or not first:
                 continue
-            if not (same_person(owner['first_name'], owner['last_name'], first, last, strong=True)
-                    or _garbled_owner(owner, first, last)):
+            if not _is_owner_name(owner, first, last):
                 continue
             score = match_score(owner['first_name'], owner['last_name'], first, last)
             if best is None or score > best[0]:
@@ -324,6 +331,101 @@ def _owner_byline_index(owners: list[dict], authors: list[tuple[str, str]]) -> d
         if best is not None:
             routed[best[1]] = owner['id']
     return routed
+
+
+_VANCOUVER_GIVEN = re.compile(r'[A-Z]{1,3}|[A-Z](?: [A-Z]){1,2}')
+
+
+def _vancouver_positions(byline: list[tuple[str, str] | None]) -> set[int]:
+    """Byline positions whose given name is Vancouver-style initials ("Wiebe M",
+    "Kennedy ED": medical and science publication lists).
+
+    The byline counts as Vancouver when at least two names, and at least half
+    of them, give bare capital initials, one of them two or more letters
+    ("ED" is Erin D., not Ed). Each such given name is an initials string, not
+    a first name.
+    """
+    named = [(i, b) for i, b in enumerate(byline) if b]
+    hits = {i for i, (first, _) in named if _VANCOUVER_GIVEN.fullmatch(first.strip())}
+    multi = any(len(byline[i][0].replace(' ', '')) >= 2 for i in hits)
+    if len(hits) >= 2 and multi and 2 * len(hits) >= len(named):
+        return hits
+    return set()
+
+
+def _initials(given: str) -> str:
+    """'AC' / 'A C' -> 'A. C.'"""
+    return ' '.join(f'{c}.' for c in given.replace(' ', ''))
+
+
+def _surname_core(first: str, last: str) -> str:
+    return ''.join(_core(split_name(first, last)[1]))
+
+
+def same_paper_author(first: str, last: str, other_first: str, other_last: str) -> bool:
+    """Two bylines of one paper name the same person.
+
+    The paper itself is the evidence, so beyond the default name match this
+    accepts a garbled letter ("C. Yalç¼¶n" / "Cihan Yalçın"), a one-letter
+    surname typo ("Mario Carillo" / "M. Carrillo") and the other strong
+    variants (a former surname kept among the given names), but only for
+    surnames of six letters or more: Zhang/Zheng or Meyer/Mayer can be two
+    co-authors of one paper.
+    """
+    if not first or not other_first:
+        return False
+    if same_person(first, last, other_first, other_last):
+        return True
+    for args in ((first, last, other_first, other_last), (other_first, other_last, first, last)):
+        kinds = garbled_match(*args)
+        if kinds and 'unknown_token' not in kinds:
+            return True
+    return (same_person(first, last, other_first, other_last, strong=True)
+            and min(len(_surname_core(first, last)), len(_surname_core(other_first, other_last))) >= 6)
+
+
+def _paper_authors(cursor, paper_id: int) -> list[dict]:
+    """Authors a paper already has (from this or other pages), with whether
+    each one has a tracked page."""
+    cursor.execute(
+        """SELECT DISTINCT r.id, r.first_name, r.last_name,
+                  EXISTS(SELECT 1 FROM researcher_urls ru WHERE ru.researcher_id = r.id)
+           FROM authorship a JOIN researchers r ON r.id = a.researcher_id
+           WHERE a.publication_id = %s""",
+        (paper_id,),
+    )
+    return [{"id": row[0], "first_name": row[1] or "", "last_name": row[2] or "", "tracked": bool(row[3])}
+            for row in cursor.fetchall() or []]
+
+
+def _existing_author_for(first: str, last: str, existing: list[dict], taken: set[int]) -> int | None:
+    """The one author the paper already has under this byline name, if any.
+
+    An exact name wins (it is what get_researcher_id would return); otherwise
+    exactly one compatible author must be left, so "J. Smith" on a paper with
+    Jonathan and Jessica Smith resolves as before.
+    """
+    free = [e for e in existing if e['id'] not in taken]
+    exact = [e for e in free if e['first_name'].strip().casefold() == first.strip().casefold()
+             and e['last_name'].strip().casefold() == last.strip().casefold()]
+    if exact:
+        return exact[0]['id']
+    hits = [e for e in free if same_paper_author(first, last, e['first_name'], e['last_name'])]
+    return hits[0]['id'] if len(hits) == 1 else None
+
+
+def _pub_byline(authors) -> list[tuple[str, str, bool] | None]:
+    """(given, surname, initials_only) per byline position, None for unusable names.
+
+    Vancouver-style initials ("Kennedy ED") become "E. D." with initials_only set.
+    """
+    byline = []
+    for author in authors or ():
+        name = _split_author(author) if author else None
+        byline.append(name if name and name[1] else None)
+    vancouver = _vancouver_positions(byline)
+    return [None if b is None else (_initials(b[0]), b[1], True) if i in vancouver else (b[0], b[1], False)
+            for i, b in enumerate(byline)]
 
 
 def _split_author(author) -> tuple[str, str]:
@@ -366,11 +468,11 @@ class PaperSaver:
         """
         with disambiguation_prefetch():
             for pub in publications:
-                for author in pub.get('authors') or ():
-                    if not author:
+                for name in _pub_byline(pub.get('authors')):
+                    if not name or name[2]:  # Vancouver initials never ask the model
                         continue
-                    first_name, last_name = _split_author(author)
-                    if (first_name, last_name) in _author_id_cache:
+                    first_name, last_name = name[:2]
+                    if (first_name, last_name, False) in _author_id_cache:
                         continue
                     try:
                         prefetch_disambiguation(first_name, last_name)
@@ -476,6 +578,11 @@ class PaperSaver:
                         publication_id = row[0]
                         if normalize_title(row[1]) != normalize_title(title):
                             raise ValueError('Title hash belongs to a different legacy title; repair identity first')
+                        # A title stored with the page's quotes or citation
+                        # comma ('"Title",') takes its clean form.
+                        healed = clean_title(row[1])
+                        if healed != row[1] and healed and normalize_title(healed) == normalize_title(row[1]):
+                            cursor.execute("UPDATE papers SET title = %s WHERE id = %s", (healed, publication_id))
 
                         cursor.execute("SELECT abstract, year, venue, status FROM papers WHERE id = %s FOR UPDATE", (publication_id,))
                         existing = cursor.fetchone()
@@ -516,25 +623,27 @@ class PaperSaver:
                     # for within-paper dedup of name variants
                     resolved_by_last: dict[str, list[tuple[int, str]]] = {}
 
-                    byline = []
-                    for author in pub['authors']:
-                        name = _split_author(author) if author else None
-                        byline.append(name if name and name[1] else None)
+                    byline = _pub_byline(pub['authors'])
                     # A byline name that is the page owner's resolves to the
                     # owner, never to a same-name stub record.
                     owner_at = _owner_byline_index(
-                        owners, [b if b else ("", "") for b in byline]) if ownership_problem != SHARED_PAGE else {}
+                        owners, [b[:2] if b else ("", "") for b in byline]) if ownership_problem != SHARED_PAGE else {}
+                    # Authors the paper already has, from this page or others:
+                    # "C. Gibbs" here is the "Chris Gibbs" another page listed.
+                    existing = [] if is_new else _paper_authors(cursor, publication_id)
+                    linked: set[int] = set()
 
                     for author_order, name in enumerate(byline, start=1):
                         if not name:
                             continue
-                        first_name, last_name = name
+                        first_name, last_name, initials_only = name
 
                         # Page owner named in the byline
                         last_key = last_name.lower().strip()
                         if (author_order - 1) in owner_at:
                             author_id = _current_id(owner_at[author_order - 1])
                             resolved_by_last.setdefault(last_key, []).append((author_id, first_name))
+                            linked.add(author_id)
                             cursor.execute(
                                 "INSERT IGNORE INTO authorship (researcher_id, publication_id, author_order) VALUES (%s, %s, %s)",
                                 (author_id, publication_id, author_order),
@@ -550,21 +659,43 @@ class PaperSaver:
                                     author_id = rid
                                     break
 
+                        # Layer 0: the same person already on this paper.
+                        # Vancouver initials are left out: a wrong full-name
+                        # match an earlier save made would only be repeated.
+                        stub = None
+                        if author_id is None and existing and not initials_only:
+                            author_id = _existing_author_for(first_name, last_name, existing, linked)
+                            hit = next((e for e in existing if e['id'] == author_id), None)
+                            if (hit and not hit['tracked'] and is_initials_only(hit['first_name'])
+                                    and not is_initials_only(first_name)):
+                                # "C." Gibbs from another page, "Chris Gibbs" here:
+                                # resolve the full name and let it replace the stub.
+                                stub, author_id = hit, None
+
                         if author_id is None:
-                            cache_key = (first_name, last_name)
+                            cache_key = (first_name, last_name, initials_only)
                             if cache_key in _author_id_cache:
                                 author_id = _author_id_cache[cache_key]
                             else:
+                                extra = {'initials_only': True} if initials_only else {}
                                 if ask_in_transaction:
                                     with allow_disambiguation_in_transaction():
-                                        author_id = get_researcher_id(first_name, last_name, conn=conn)
+                                        author_id = get_researcher_id(first_name, last_name, conn=conn, **extra)
                                 else:
-                                    author_id = get_researcher_id(first_name, last_name, conn=conn)
+                                    author_id = get_researcher_id(first_name, last_name, conn=conn, **extra)
                                 _author_id_cache[cache_key] = author_id
                                 cached_here.append(cache_key)
 
+                        if stub is not None and author_id is not None and author_id != stub['id']:
+                            cursor.execute("DELETE FROM authorship WHERE researcher_id = %s AND publication_id = %s",
+                                           (stub['id'], publication_id))
+                            linked.add(stub['id'])
+                            logging.info("Replaced %s %s (id=%s) by %s %s (id=%s) on paper %s",
+                                         stub['first_name'], stub['last_name'], stub['id'],
+                                         first_name, last_name, author_id, publication_id)
                         if author_id is not None:
                             resolved_by_last.setdefault(last_key, []).append((author_id, first_name))
+                            linked.add(author_id)
                             cursor.execute(
                                 "INSERT IGNORE INTO authorship (researcher_id, publication_id, author_order) VALUES (%s, %s, %s)",
                                 (author_id, publication_id, author_order),
@@ -574,6 +705,7 @@ class PaperSaver:
                     # extractor could not see the full author list. Never on a
                     # page that does not name its owner or that several
                     # unrelated researchers track (department/news pages).
+                    credited = {_current_id(o['id']): o for o in owners if o['id'] in set(owner_at.values())}
                     if owners and not ownership_problem:
                         named = set(owner_at.values())
                         for owner in owners:
@@ -589,9 +721,24 @@ class PaperSaver:
                                     "INSERT IGNORE INTO authorship (researcher_id, publication_id, author_order) VALUES (%s, %s, %s)",
                                     (_current_id(owner['id']), publication_id, 0),
                                 )
+                                credited[_current_id(owner['id'])] = owner
                             else:
                                 logging.info("Did not attach page owner %s to explicit byline for %s",
                                              owner['id'], title)
+
+                    # The owner's own page is the evidence: an untracked record
+                    # with the owner's name (a co-author page's "C. Williamson"
+                    # for Claudia Williamson Kramer) that this byline did not
+                    # name is the owner listed twice.
+                    for owner_id, owner in credited.items():
+                        for e in existing:
+                            if (e['id'] == owner_id or e['id'] in linked or e['tracked']
+                                    or not _is_owner_name(owner, e['first_name'], e['last_name'])):
+                                continue
+                            cursor.execute("DELETE FROM authorship WHERE researcher_id = %s AND publication_id = %s",
+                                           (e['id'], publication_id))
+                            logging.info("Replaced %s %s (id=%s) by page owner %s on paper %s",
+                                         e['first_name'], e['last_name'], e['id'], owner_id, publication_id)
 
                     conn.commit()
 
