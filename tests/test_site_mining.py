@@ -43,6 +43,7 @@ def candidate(**kwargs):
 def store():
     result = MagicMock()
     result.paper_titles.return_value = [TITLE]
+    result.owned_active_url.return_value = None
     result.approve_bundle.side_effect = lambda c, urls, name: {"held": False, "inserted": urls}
     return result
 
@@ -281,3 +282,143 @@ def test_registries_mode_runs_only_the_registry_step(monkeypatch):
     assert result["unlinked_researchers"] == 0 and isinstance(result, dict)
     with pytest.raises(ValueError):
         mining.run_site_mining_batch(mode="bogus")
+
+
+# --- sections of a site already tracked for the same researcher ---
+
+def own_site_candidate(section, home="https://alice.example/", page_type="RESEARCH"):
+    return candidate(url=section, source_url=home, source_kind="known_site",
+                     evidence={"source_researcher_id": 2, "page_type": page_type})
+
+
+def topic_research_page(paper=TITLE, title="Research"):
+    # No name heading; topic headings that look like names ("Political
+    # Economy", "Labor Markets") make validate_identity call it a
+    # multiple_people_page, as on moretti.econ.berkeley.edu/research.
+    return f"""<html><title>{title}</title><body><h1>{title}</h1>
+    <h2>Political Economy</h2><p>"{paper}", American Economic Review, 2021.</p>
+    <h2>Labor Markets</h2><p>Working papers on employment, wages and credit supply in
+    regional economies, with coauthors; published research and ongoing projects.</p>
+    </body></html>"""
+
+
+def tracked(db, url):
+    db.owned_active_url.side_effect = lambda rid, u: url if rid == 2 and mining.url_key(u) == mining.url_key(url) else None
+    return db
+
+
+def test_own_site_section_with_own_title_is_added_without_a_name_heading():
+    home = "https://alice.example/"
+    research = home + "research"
+    db = tracked(store(), home)
+    db, counts = verify(own_site_candidate(research), {
+        home: '<html><title>Home</title><body><p>Welcome.</p></body></html>',
+        research: topic_research_page(),
+    }, db)
+    assert mining.validate_identity(topic_research_page(), "Alice Smith")["reason"] == "multiple_people_page"
+    assert {(p["url"], p["page_type"]) for p in db.approve_bundle.call_args.args[1]} == {
+        (home, "HOME"), (research, "RESEARCH")}
+    assert counts["approved_sites"] == 1
+
+
+def test_tracked_home_keeps_its_stored_spelling():
+    stored = "http://alice.example"  # differs from the fetched https://alice.example/
+    research = "https://alice.example/research"
+    db = tracked(store(), stored)
+    db, _ = verify(own_site_candidate(research, home=stored), {
+        stored: '<html><title>Home</title><body><p>Welcome.</p></body></html>',
+        "https://alice.example/": '<html><title>Home</title><body><p>Welcome.</p></body></html>',
+        research: topic_research_page(),
+    }, db)
+    homes = [p["url"] for p in db.approve_bundle.call_args.args[1] if p["page_type"] == "HOME"]
+    assert stored in homes
+
+
+def test_own_site_section_without_own_title_stays_held():
+    home = "https://alice.example/"
+    research = home + "research"
+    db = tracked(store(), home)
+    db, counts = verify(own_site_candidate(research), {
+        home: '<html><title>Home</title><body><p>Welcome.</p></body></html>',
+        research: topic_research_page(paper="A Completely Different Paper on Monetary Policy Rules"),
+    }, db)
+    db.approve_bundle.assert_not_called()
+    assert counts["review"] == 1
+
+
+def test_own_site_section_naming_another_person_stays_held():
+    home = "https://alice.example/"
+    research = home + "research"
+    db = tracked(store(), home)
+    db, counts = verify(own_site_candidate(research), {
+        home: '<html><title>Home</title><body><p>Welcome.</p></body></html>',
+        research: topic_research_page(title="Bob Jones | Research"),
+    }, db)
+    db.approve_bundle.assert_not_called()
+    assert counts["review"] == 1
+
+
+def test_section_found_on_another_researchers_page_gets_no_own_site_pass():
+    home = "https://alice.example/"
+    research = home + "research"
+    db = tracked(store(), home)
+    c = own_site_candidate(research)
+    c["evidence"] = {"source_researcher_id": 1, "page_type": "RESEARCH"}
+    db, counts = verify(c, {home: '<html><title>Home</title><body><p>Welcome.</p></body></html>',
+                            research: topic_research_page()}, db)
+    db.owned_active_url.assert_not_called()
+    db.approve_bundle.assert_not_called()
+
+
+def test_untracked_source_gets_no_own_site_pass():
+    home = "https://alice.example/"
+    research = home + "research"
+    db, counts = verify(own_site_candidate(research), {   # owned_active_url -> None
+        home: '<html><title>Home</title><body><p>Welcome.</p></body></html>',
+        research: topic_research_page(),
+    })
+    db.approve_bundle.assert_not_called()
+    assert counts["review"] == 1
+
+
+def test_own_site_pass_skips_query_string_pages_of_shared_listings():
+    home = "https://alice.example/publications"
+    page2 = home + "?currentPage=2"
+    db = tracked(store(), home)
+    db, counts = verify(own_site_candidate(page2, home=home, page_type="PUBLICATIONS"), {
+        home: '<html><title>Home</title><body><p>Welcome.</p></body></html>',
+        "https://alice.example/": '<html><title>Home</title><body><p>Welcome.</p></body></html>',
+        page2: topic_research_page(title="Publications"),
+    }, db)
+    db.approve_bundle.assert_not_called()
+    assert counts["review"] == 1
+
+
+@pytest.mark.parametrize("page", ["/publikationen/seite-2", "/publikationen/page/2", "/publikationen/2023"])
+def test_own_site_pass_skips_path_pagination_of_a_campus_listing(page):
+    listing = "https://www.zew.de/forschung/abteilung-x/publikationen"
+    section = "https://www.zew.de/forschung/abteilung-x" + page
+    assert mining.scope_for(listing).mode == "campus_path"
+    db = tracked(store(), listing)
+    db, counts = verify(own_site_candidate(section, home=listing, page_type="PUBLICATIONS"), {
+        listing: topic_research_page(title="Publikationen"),
+        "https://www.zew.de/forschung/abteilung-x": topic_research_page(title="Abteilung X"),
+        section: topic_research_page(title="Publikationen"),
+    }, db)
+    db.owned_active_url.assert_not_called()
+    db.approve_bundle.assert_not_called()
+    assert counts["review"] == 1
+
+
+def test_own_site_pass_on_a_person_path_still_works():
+    home = "https://university.edu/people/alice"
+    research = home + "/research"
+    assert mining.scope_for(home).mode == "person_path"
+    db = tracked(store(), home)
+    db, counts = verify(own_site_candidate(research, home=home), {
+        home: '<html><title>Home</title><body><p>Welcome.</p></body></html>',
+        research: topic_research_page(),
+    }, db)
+    assert {(p["url"], p["page_type"]) for p in db.approve_bundle.call_args.args[1]} == {
+        (home, "HOME"), (research, "RESEARCH")}
+    assert counts["approved_sites"] == 1
