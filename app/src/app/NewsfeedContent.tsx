@@ -111,9 +111,19 @@ const PRESET_LABELS: Record<string, string> = {
   top20: "Top-20 Departments",
   has_top5: "Researchers with a Top-5",
   top5_journals: "Top-5 Journals",
+  repec_top50: "RePEc Top-50 Journals (default)",
   top5_and_field: "Top-5 & Top Field Journals",
   top100_repec: "Top-100 RePEc Journals",
 };
+
+/**
+ * Presets that pick a set of journals. A single journal filter replaces them
+ * (it is narrower), and choosing one of them drops the journal filter, so the
+ * two never combine into an empty feed.
+ */
+const JOURNAL_SET_PRESETS = new Set([
+  "repec_top50", "top5_and_field", "top5_journals", "top100_repec", "top5_rr_accepted",
+]);
 
 type DatePresetKey = "7d" | "month" | "quarter";
 
@@ -161,6 +171,7 @@ const TAB_DEFS: { key: TabValue; label: string }[] = [
 function drawerPresetsForTab(tab: TabValue): { value: string; label: string }[] {
   if (tab === "publications") {
     return [
+      { value: "repec_top50", label: "RePEc Top-50 (default)" },
       { value: "top5_and_field", label: "Top-5 & Top Field Journals" },
       { value: "top5_journals", label: "Top-5 Journals" },
       { value: "top100_repec", label: "Top-100 RePEc" },
@@ -308,7 +319,8 @@ export default function NewsfeedContent() {
     setActiveTab(tab);
     if (tab === "working_papers" || tab === "work_in_progress") {
       setFilters((current) =>
-        current.preset === "top5_and_field"
+        // Their drawer offers no journal lists, so none can stay on unseen.
+        current.preset && JOURNAL_SET_PRESETS.has(current.preset)
           ? { ...current, preset: undefined }
           : current
       );
@@ -379,8 +391,26 @@ export default function NewsfeedContent() {
       if (filters.preset === value) {
         handleFilterChange({ ...filters, preset: undefined });
       } else {
-        handleFilterChange({ ...filters, preset: value });
+        handleFilterChange({
+          ...filters,
+          preset: value,
+          journal: JOURNAL_SET_PRESETS.has(value) ? undefined : filters.journal,
+        });
       }
+    },
+    [filters, handleFilterChange]
+  );
+
+  const feedTopRef = useRef<HTMLDivElement | null>(null);
+  const handleJournalClick = useCallback(
+    (venue: string) => {
+      handleFilterChange({
+        ...filters,
+        journal: venue,
+        preset: filters.preset && JOURNAL_SET_PRESETS.has(filters.preset) ? undefined : filters.preset,
+      });
+      // The card clicked may be far down the page; show the new feed and its filter chip.
+      feedTopRef.current?.scrollIntoView?.({ block: "start" });
     },
     [filters, handleFilterChange]
   );
@@ -449,6 +479,14 @@ export default function NewsfeedContent() {
         key: `preset:${filters.preset}`,
         label: PRESET_LABELS[filters.preset] ?? filters.preset,
         onRemove: () => handleFilterChange({ ...filters, preset: undefined }),
+      });
+    }
+
+    if (filters.journal) {
+      result.push({
+        key: "journal",
+        label: `Journal: ${filters.journal}`,
+        onRemove: () => handleFilterChange({ ...filters, journal: undefined }),
       });
     }
 
@@ -621,7 +659,7 @@ export default function NewsfeedContent() {
       </div>
 
       {/* Search + Filters button */}
-      <div className="mt-5 flex items-center gap-3 flex-wrap">
+      <div ref={feedTopRef} className="mt-5 scroll-mt-4 flex items-center gap-3 flex-wrap">
         <div className="flex-1 min-w-[240px]">
           <SearchInput
             value={filters.search ?? ""}
@@ -759,7 +797,12 @@ export default function NewsfeedContent() {
                 </div>
 
                 {pubs.map((pub) => (
-                  <PublicationCard key={pub.event_id ?? pub.id} publication={pub} highlight={highlightTerms} />
+                  <PublicationCard
+                    key={pub.event_id ?? pub.id}
+                    publication={pub}
+                    highlight={highlightTerms}
+                    onJournalClick={handleJournalClick}
+                  />
                 ))}
               </section>
             ))}

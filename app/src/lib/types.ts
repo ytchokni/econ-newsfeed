@@ -147,6 +147,8 @@ export interface FeedFilters {
   since?: string;
   until?: string;
   researcher_id?: string;
+  /** One journal, as named on a feed card. */
+  journal?: string;
 }
 
 export interface ResearcherDetail extends Researcher {

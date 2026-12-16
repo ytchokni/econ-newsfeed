@@ -7,7 +7,7 @@ export type TabValue = "all" | "working_papers" | "publications" | "work_in_prog
 
 export const VALID_TABS: TabValue[] = ["all", "working_papers", "publications", "work_in_progress"];
 
-export const FILTER_PARAM_KEYS = ["institution", "preset", "search", "jel_code", "since", "until", "researcher_id"] as const satisfies readonly (keyof Omit<FeedFilters, "event_type" | "status" | "year">)[];
+export const FILTER_PARAM_KEYS = ["institution", "preset", "search", "jel_code", "since", "until", "researcher_id", "journal"] as const satisfies readonly (keyof Omit<FeedFilters, "event_type" | "status" | "year">)[];
 
 type FilterParamKey = (typeof FILTER_PARAM_KEYS)[number];
 
@@ -20,6 +20,12 @@ const LEGACY_URL_PARAM_NAMES: Partial<Record<FilterParamKey, string>> = { search
 export function filterUrlParam(key: FilterParamKey): string {
   return URL_PARAM_NAMES[key] ?? key;
 }
+
+/**
+ * The journal list a visitor's feed starts with: the RePEc Top 50
+ * (backend/database/repec_top50.py). scripts/monitor.py watches this view.
+ */
+export const DEFAULT_FEED_PRESET = "repec_top50";
 
 /** Longest search the API accepts (backend MAX_QUERY_CHARS). */
 export const MAX_SEARCH_CHARS = 100;
@@ -78,7 +84,7 @@ export function filtersFromParams(params: URLSearchParams): FeedFilters {
   if (filters.preset === FOLLOWING_PRESET) delete filters.preset;
   // Explicit tabs or filters describe a shared view, including cleared filters.
   if (!params.has("tab") && Object.keys(filters).length === 0) {
-    filters.preset = "top5_and_field";
+    filters.preset = DEFAULT_FEED_PRESET;
   }
   return filters;
 }
@@ -125,6 +131,7 @@ export function buildPublicationsUrl(
   if (filters?.since) params.set("since", filters.since);
   if (filters?.until) params.set("until", filters.until);
   if (filters?.researcher_id) params.set("researcher_id", filters.researcher_id);
+  if (filters?.journal) params.set("journal", filters.journal);
   return `/api/publications?${params.toString()}`;
 }
 

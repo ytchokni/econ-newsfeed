@@ -4,6 +4,9 @@ from __future__ import annotations
 import os
 
 
+from backend.database.top_presets import journal_key, journal_key_sql
+
+
 def escape_like(value: str) -> str:
     """Escape LIKE-special characters so user input is matched literally."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -60,24 +63,69 @@ TOP5_AND_FIELD_JOURNALS = (
 )
 
 
+def normalize_venue(venue: str | None) -> str:
+    """A journal name's identity: what ``normalized_venue_sql`` computes in SQL.
+
+    Capitalization, periods, commas, colons, surrounding spaces, "&" for "and"
+    and a leading "The" do not change a journal's identity. Keep the two in
+    step: the SQL side is compared with values this function produces.
+    """
+    if not venue:
+        return ""
+    text = venue.replace(".", "").replace(",", "").replace(":", "").replace("&", "and")
+    text = text.strip(" ").lower()
+    if text.startswith("the "):
+        text = text[4:].strip(" ")
+    return text
+
+
+def normalized_venue_sql(col: str) -> str:
+    """SQL twin of ``normalize_venue`` (MySQL; also runs in SQLite for tests).
+
+    ``col`` is an internal SQL expression, never a request parameter.
+    """
+    cleaned = (
+        f"LOWER(TRIM(REPLACE(REPLACE(REPLACE(REPLACE({col}, '.', ''), ',', ''), "
+        f"':', ''), '&', 'and')))"
+    )
+    return (
+        f"(CASE WHEN SUBSTRING({cleaned}, 1, 4) = 'the ' THEN TRIM(SUBSTRING({cleaned}, 5)) "
+        f"ELSE {cleaned} END)"
+    )
+
+
+def journal_set_clause(col: str, journals) -> tuple[str, list[str]]:
+    """Match a venue against journal identities (each a tuple of aliases).
+
+    Equality of normalized names, never substrings: a different journal whose
+    name contains a selected journal's name must stay out.
+    """
+    params = sorted({normalize_venue(alias) for journal in journals for alias in journal})
+    placeholders = ", ".join(["%s"] * len(params))
+    return f"{normalized_venue_sql(col)} IN ({placeholders})", params
+
+
+def journal_equals_clause(col: str, journal: str) -> tuple[str, list[str]]:
+    """Match one journal, as named on a feed card (see ``top_presets.journal_key``).
+
+    Equality of keys, never substrings, so "Journal of Finance" leaves out
+    "Journal of Finance: Insights and Perspectives". A name with no key
+    (punctuation only) matches nothing.
+    """
+    key = journal_key(journal)
+    if not key:
+        return "1 = 0", []
+    expression, params = journal_key_sql(col)
+    return f"{expression} = %s", [*params, key]
+
+
 def top5_and_field_venue_clause(col: str = "p.venue") -> tuple[str, list[str]]:
     """Match curated journal identities, allowing common punctuation variants.
 
-    Periods/colons, capitalization, surrounding whitespace, and a leading
-    "The" do not change a journal's identity. Do not use substring matching:
-    a different journal containing a selected journal's name must stay out.
+    See ``normalize_venue`` for what counts as the same name.
     ``col`` is an internal SQL identifier, never a request parameter.
     """
-    aliases = {
-        prefix + alias.lower().replace(".", "").replace(":", "")
-        for journal in TOP5_AND_FIELD_JOURNALS
-        for alias in journal
-        for prefix in ("", "the ")
-    }
-    params = sorted(aliases)
-    normalized_col = f"LOWER(TRIM(REPLACE(REPLACE({col}, '.', ''), ':', '')))"
-    placeholders = ", ".join(["%s"] * len(params))
-    return f"{normalized_col} IN ({placeholders})", params
+    return journal_set_clause(col, TOP5_AND_FIELD_JOURNALS)
 
 
 TOP100_REPEC_KEYWORDS = [

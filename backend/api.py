@@ -1081,6 +1081,7 @@ def list_publications(
     search: str | None = Query(None, max_length=MAX_QUERY_CHARS),
     event_type: str | None = Query(None),
     jel_code: str | None = Query(None),
+    journal: str | None = Query(None, max_length=300),
 ):
     """List feed events (new papers and status changes).
 
@@ -1100,7 +1101,7 @@ def list_publications(
             researcher_ids = [int(x) for x in researcher_id.split(",") if x.strip()]
         except ValueError:
             raise HTTPException(status_code=400, detail="researcher_id must be comma-separated integers")
-    valid_presets = {"top20", "top5_rr_accepted", "has_top5", "following", "top5_journals", "top5_and_field", "top100_repec"}
+    valid_presets = {"top20", "top5_rr_accepted", "has_top5", "following", "top5_journals", "top5_and_field", "top100_repec", "repec_top50"}
     if preset and preset not in valid_presets:
         raise HTTPException(status_code=400, detail=f"Invalid preset value. Must be one of: {', '.join(sorted(valid_presets))}")
 
@@ -1129,7 +1130,7 @@ def list_publications(
             institution_list=institution_list or None,
             preset=preset, search=search, event_type=event_type,
             jel_code=jel_code, offset=offset, limit=per_page,
-            followed_ids=followed_ids,
+            followed_ids=followed_ids, journal=journal,
         )
         pages = cap_pages(math.ceil(total / per_page) if total else 0, paging)
 
@@ -1308,6 +1309,7 @@ def atom_feed(
     jel_code: str | None = Query(None),
     since: str | None = Query(None),
     until: str | None = Query(None),
+    journal: str | None = Query(None, max_length=300),
 ):
     """Atom feed of recent publications, supports same filters as /api/publications."""
     status_list, institution_list, since_dt, until_dt = _parse_feed_filters(
@@ -1321,7 +1323,7 @@ def atom_feed(
             since=since_dt, until=until_dt,
             institution_list=institution_list or None,
             preset=preset, search=search, event_type=event_type,
-            jel_code=jel_code, offset=0, limit=50,
+            jel_code=jel_code, offset=0, limit=50, journal=journal,
         )
         pub_ids = [row['paper_id'] for row in rows]
         authors_by_pub = get_authors_for_papers(pub_ids)

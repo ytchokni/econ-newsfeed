@@ -169,7 +169,7 @@ class TestDefaultView:
         result = monitor.default_view_check()
         assert result["name"] == "homepage_default_view" and not result["ok"]
         assert seen == [monitor.FRONTEND_URL + monitor.DEFAULT_VIEW_QUERY]
-        assert "preset=top5_and_field" in seen[0] and "event_type=status_change" in seen[0]
+        assert "preset=repec_top50" in seen[0] and "event_type=status_change" in seen[0]
 
     def test_http_failure_fails(self, monkeypatch):
         monkeypatch.setattr(monitor, "http_get", lambda url, **kw: (None, b""))

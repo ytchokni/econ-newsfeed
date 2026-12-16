@@ -151,6 +151,49 @@ def is_top5_publication(venue: str | None, status: str | None) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# One journal, as named on a feed card
+# ---------------------------------------------------------------------------
+
+# Whole month names only: ``_MONTH`` would also take "marketing" or "decision".
+_MONTH_WORD = (
+    "(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july"
+    "|aug|august|sep|sept|september|oct|october|nov|november|dec|december)"
+)
+_KEY_TAIL = (
+    "( ((vol|volume|no|nr|number|issue|pages|page|pp|p|pg) ?)?[0-9]+[a-z]?"
+    f"| {_MONTH_WORD}"
+    "| forthcoming| accepted| in press| lead article| lead paper)"
+)
+# Stripped from the normalized venue: a "Forthcoming in"-style lead and "The"
+# at the start, citation detail (volume, issue, year, month) at the end.
+JOURNAL_KEY_HEAD = f"^ *{_PREFIX}*(the )?"
+JOURNAL_KEY_TAIL = f"{_KEY_TAIL}* *$"
+_KEY_HEAD_RE = re.compile(JOURNAL_KEY_HEAD)
+_KEY_TAIL_RE = re.compile(JOURNAL_KEY_TAIL)
+
+
+def journal_key(venue: str | None) -> str:
+    """A venue's journal identity, as :func:`journal_key_sql` computes it.
+
+    "The Journal of Finance", "Journal of Finance, vol. 79(2), April 2024" and
+    "Forthcoming in the Journal of Finance" share a key; "Journal of Finance:
+    Insights and Perspectives" does not.
+    """
+    return _KEY_TAIL_RE.sub("", _KEY_HEAD_RE.sub("", normalize_text(venue)))
+
+
+def journal_key_sql(col: str) -> tuple[str, list[str]]:
+    """SQL expression (and its parameters) computing :func:`journal_key`.
+
+    ``col`` is an internal SQL expression, never a request parameter.
+    """
+    return (
+        f"REGEXP_REPLACE(REGEXP_REPLACE({normalized_sql(col)}, %s, ''), %s, '')",
+        [JOURNAL_KEY_HEAD, JOURNAL_KEY_TAIL],
+    )
+
+
+# ---------------------------------------------------------------------------
 # Top-20 economics departments
 # ---------------------------------------------------------------------------
 

@@ -6,13 +6,43 @@ import type { Publication } from "@/lib/types";
 import { statusPillConfig, chipForStatus, formatAuthor } from "@/lib/publication-utils";
 import Highlight from "./Highlight";
 
+/**
+ * A journal name. In the feed it is a button that filters the feed to that
+ * journal; elsewhere (no handler) it stays plain text.
+ */
+function JournalName({
+  venue,
+  onSelect,
+  className,
+}: {
+  venue: string;
+  onSelect?: (venue: string) => void;
+  className: string;
+}) {
+  if (!onSelect) return <span className={className}>{venue}</span>;
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(venue)}
+      title={`Show only updates in ${venue}`}
+      aria-label={`Show only updates in ${venue}`}
+      className={`${className} inline bg-transparent border-none p-0 m-0 text-left cursor-pointer underline decoration-dotted decoration-[var(--line2)] underline-offset-[3px] hover:text-[var(--accent)] hover:decoration-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] transition-colors`}
+    >
+      {venue}
+    </button>
+  );
+}
+
 export default function PublicationCard({
   publication,
   primaryAuthorId,
+  onJournalClick,
   highlight,
 }: {
   publication: Publication;
   primaryAuthorId?: number;
+  /** Makes the journal name a filter button (the newsfeed passes this). */
+  onJournalClick?: (venue: string) => void;
   /** Words of the current feed search, marked in the title and names. */
   highlight?: string[];
 }) {
@@ -20,7 +50,8 @@ export default function PublicationCard({
   const authors = publication.authors.map(formatAuthor);
 
   const isStatusChange = publication.event_type === "status_change";
-  const venueYear = [publication.venue, publication.year].filter(Boolean).join(", ");
+  const paperVenue = publication.venue?.trim();
+  const venueYear = [paperVenue, publication.year].filter(Boolean).join(", ");
   const eventVenue = (publication.event_venue !== undefined
     ? publication.event_venue
     : publication.venue)?.trim();
@@ -99,7 +130,14 @@ export default function PublicationCard({
         {!isStatusChange && venueYear && (
           <>
             <span className="text-[var(--muted)]">{"  ·  "}</span>
-            <span className="italic text-[var(--ink2)]">{venueYear}</span>
+            {paperVenue && onJournalClick ? (
+              <>
+                <JournalName venue={paperVenue} onSelect={onJournalClick} className="italic text-[var(--ink2)]" />
+                {publication.year && <span className="italic text-[var(--ink2)]">{`, ${publication.year}`}</span>}
+              </>
+            ) : (
+              <span className="italic text-[var(--ink2)]">{venueYear}</span>
+            )}
           </>
         )}
       </p>
@@ -123,7 +161,7 @@ export default function PublicationCard({
           {eventVenue && (
             <>
               <span>at</span>
-              <span className="italic text-[var(--ink2)] font-medium">{eventVenue}</span>
+              <JournalName venue={eventVenue} onSelect={onJournalClick} className="italic text-[var(--ink2)] font-medium" />
             </>
           )}
           {publication.year && <span>({publication.year})</span>}
