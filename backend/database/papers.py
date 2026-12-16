@@ -167,6 +167,7 @@ from backend.database.search_helpers import (
     escape_fulltext as _escape_fulltext,
     TOP100_REPEC_KEYWORDS as _TOP100_REPEC_KEYWORDS,
     top5_and_field_venue_clause as _top5_and_field_venue_clause,
+    journal_equals_clause as _journal_equals_clause,
     name_relevance_sql as _name_relevance_sql,
     name_search_words as _name_search_words,
     name_words_clause as _name_words_clause,
@@ -178,6 +179,13 @@ from backend.database.top_presets import (
 )
 
 _FEED_VISIBLE_EVENT_TYPES = ("new_paper", "status_change")
+
+# The venue a feed card shows: the one recorded with a status change, else the
+# paper's current venue. Journal filters and journal presets match this.
+_FEED_EVENT_VENUE_SQL = (
+    "CASE WHEN fe.event_type = 'status_change' AND fe.event_metadata_captured "
+    "THEN fe.event_venue ELSE p.venue END"
+)
 
 
 def feed_visible_event_sql(alias: str = "fe") -> tuple[str, tuple]:
@@ -331,6 +339,7 @@ def search_feed_events(
     offset: int = 0,
     limit: int = 20,
     followed_ids: list[int] | None = None,
+    journal: str | None = None,
 ) -> tuple[list[dict], int]:
     """Search feed_events with dynamic filters.
 
@@ -347,6 +356,8 @@ def search_feed_events(
       name; papers by authors whose name matches the query rank first
     - event_type: fe.event_type = ...
     - jel_code: comma-split, EXISTS on researcher_jel_codes
+    - journal: the venue shown on the card, by normalized name (composes with
+      every preset)
     """
     conditions: list[str] = []
     params: list = []
@@ -429,10 +440,7 @@ def search_feed_events(
         params.extend(venue_params)
 
     if preset == "top5_and_field":
-        venue_clause, venue_params = _top5_and_field_venue_clause(
-            "CASE WHEN fe.event_type = 'status_change' AND fe.event_metadata_captured "
-            "THEN fe.event_venue ELSE p.venue END"
-        )
+        venue_clause, venue_params = _top5_and_field_venue_clause(_FEED_EVENT_VENUE_SQL)
         conditions.append(venue_clause)
         params.extend(venue_params)
 
@@ -440,6 +448,11 @@ def search_feed_events(
         venue_likes = " OR ".join(["p.venue LIKE %s"] * len(_TOP100_REPEC_KEYWORDS))
         conditions.append(f"({venue_likes})")
         params.extend(f"%{_escape_like(kw)}%" for kw in _TOP100_REPEC_KEYWORDS)
+
+    if journal and journal.strip():
+        journal_clause, journal_params = _journal_equals_clause(_FEED_EVENT_VENUE_SQL, journal)
+        conditions.append(journal_clause)
+        params.extend(journal_params)
 
     search_term = search.strip() if search else ""
     order_sql = "fe.created_at DESC"

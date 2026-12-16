@@ -1043,6 +1043,7 @@ def list_publications(
     search: str | None = Query(None, max_length=200),
     event_type: str | None = Query(None),
     jel_code: str | None = Query(None),
+    journal: str | None = Query(None, max_length=300),
 ):
     """List feed events (new papers and status changes).
 
@@ -1087,7 +1088,7 @@ def list_publications(
             institution_list=institution_list or None,
             preset=preset, search=search, event_type=event_type,
             jel_code=jel_code, offset=offset, limit=per_page,
-            followed_ids=followed_ids,
+            followed_ids=followed_ids, journal=journal,
         )
         pages = cap_pages(math.ceil(total / per_page) if total else 0, paging)
 
@@ -1266,6 +1267,7 @@ def atom_feed(
     jel_code: str | None = Query(None),
     since: str | None = Query(None),
     until: str | None = Query(None),
+    journal: str | None = Query(None, max_length=300),
 ):
     """Atom feed of recent publications, supports same filters as /api/publications."""
     status_list, institution_list, since_dt, until_dt = _parse_feed_filters(
@@ -1279,7 +1281,7 @@ def atom_feed(
             since=since_dt, until=until_dt,
             institution_list=institution_list or None,
             preset=preset, search=search, event_type=event_type,
-            jel_code=jel_code, offset=0, limit=50,
+            jel_code=jel_code, offset=0, limit=50, journal=journal,
         )
         pub_ids = [row['paper_id'] for row in rows]
         authors_by_pub = get_authors_for_papers(pub_ids)
