@@ -321,8 +321,10 @@ class TestSearchFeedEvents:
         (_, _), mock_fetch, _ = self._call(institution_list=["MIT"], preset="top20")
         sql, params = mock_fetch.call_args[0]
         # preset overrides institution_list — MIT is one of the top-20 departments
-        # but the institution_list branch is skipped; only one EXISTS block for top20
-        assert sql.count("EXISTS") == 1
+        # but the institution_list branch is skipped; only one EXISTS block for
+        # top20 (the other is the latest-event-per-paper NOT EXISTS)
+        assert sql.count("EXISTS") - sql.count("NOT EXISTS") == 1
+        assert "r.affiliation LIKE" not in sql
 
     @pytest.mark.parametrize("preset", [
         "top5_rr_accepted", "top5_journals", "top5_and_field", "top100_repec",

@@ -205,6 +205,23 @@ def feed_visible_event_sql(alias: str = "fe") -> tuple[str, tuple]:
     return sql, _FEED_VISIBLE_EVENT_TYPES
 
 
+def latest_visible_event_sql(alias: str = "fe") -> tuple[str, tuple]:
+    """SQL condition and params: ``alias`` is its paper's latest visible event.
+
+    Latest by (created_at, id), among the events feed_visible_event_sql()
+    shows, whatever the other filters. Uses idx_paper_id: a paper has a
+    handful of events.
+    """
+    later_sql, later_params = feed_visible_event_sql("fe_later")
+    sql = (
+        "NOT EXISTS (SELECT 1 FROM feed_events fe_later "
+        f"WHERE fe_later.paper_id = {alias}.paper_id AND ({later_sql}) "
+        f"AND (fe_later.created_at > {alias}.created_at "
+        f"OR (fe_later.created_at = {alias}.created_at AND fe_later.id > {alias}.id)))"
+    )
+    return sql, later_params
+
+
 # ---------------------------------------------------------------------------
 # Batch-fetch helpers
 # ---------------------------------------------------------------------------
@@ -363,6 +380,10 @@ def search_feed_events(
     - journal: the venue shown on the card, by normalized name (composes with
       every preset)
     - paper_ids: only events of these papers (the "tracked" preset)
+
+    Each paper appears at most once, with its latest visible event
+    (latest_visible_event_sql), so the feed never shows a status the paper
+    had before.
     """
     conditions: list[str] = []
     params: list = []
@@ -490,6 +511,13 @@ def search_feed_events(
     visible_sql, visible_params = feed_visible_event_sql("fe")
     conditions.append(f"({visible_sql})")
     params.extend(visible_params)
+
+    # One item per paper: its latest visible event. Earlier events would show
+    # the paper's earlier statuses (an R&R before the acceptance), and a
+    # paper's history is not published.
+    latest_sql, latest_params = latest_visible_event_sql("fe")
+    conditions.append(latest_sql)
+    params.extend(latest_params)
 
     jel_list = [j.strip().upper() for j in jel_code.split(",") if j.strip()] if jel_code else []
     if jel_list:

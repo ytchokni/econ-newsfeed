@@ -8,9 +8,9 @@ Only pages worth indexing are listed:
   (``isIndexableResearcher`` in ``app/src/lib/seo.ts``).
 * papers with at least one author.
 
-Researchers' last-modified is the newest of: when one of their papers was
-found, its latest feed event, and when their bio was last refreshed. Papers get
-no last-modified: it would publish when the paper was found or changed status.
+Researchers' last-modified is when their bio was last refreshed; papers get
+none. Paper dates (when a paper was found or changed status) are not published,
+and a lastmod built from them would give them away.
 
 Opted-out researchers: the opt-out flow deletes the researcher row (and papers
 nobody else lists) and keeps only hashed tombstones, so they drop out of these
@@ -27,7 +27,6 @@ from backend.database.connection import fetch_all, fetch_one
 # researchers alias.
 SITEMAP_RESEARCHER_EXCLUSION_SQL = "TRUE"
 
-_EPOCH = "'1970-01-01'"
 
 _RESEARCHER_WHERE = (
     "r.hidden = FALSE AND EXISTS (SELECT 1 FROM researcher_urls ru WHERE ru.researcher_id = r.id) "
@@ -52,19 +51,18 @@ def count_sitemap_papers() -> int:
 
 
 def get_sitemap_researchers(offset: int, limit: int) -> list[dict]:
-    """[{id, lastmod}] ordered by id; lastmod may be None."""
+    """[{id, lastmod}] ordered by id; lastmod may be None.
+
+    lastmod is when the bio was last refreshed, never a paper's date: for a
+    researcher with one paper, the newest paper or event time would publish
+    when that paper was found or changed status.
+    """
     return fetch_all(
-        "SELECT r.id, NULLIF(GREATEST("
-        f"  COALESCE(r.description_updated_at, {_EPOCH}),"
-        f"  COALESCE(MAX(p.discovered_at), {_EPOCH}),"
-        f"  COALESCE(MAX(fe.created_at), {_EPOCH})"
-        f"), {_EPOCH}) AS lastmod "
+        "SELECT r.id, r.description_updated_at AS lastmod "
         "FROM researchers r "
-        "JOIN authorship a ON a.researcher_id = r.id "
-        "JOIN papers p ON p.id = a.publication_id "
-        "LEFT JOIN feed_events fe ON fe.paper_id = p.id "
         f"WHERE {_RESEARCHER_WHERE} "
-        "GROUP BY r.id ORDER BY r.id LIMIT %s OFFSET %s",
+        "AND EXISTS (SELECT 1 FROM authorship a WHERE a.researcher_id = r.id) "
+        "ORDER BY r.id LIMIT %s OFFSET %s",
         (limit, offset),
     )
 
