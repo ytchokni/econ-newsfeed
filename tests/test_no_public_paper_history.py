@@ -168,14 +168,21 @@ def test_researcher_sitemap_lastmod_is_the_bio_date_only():
 
 
 class _Cursor:
-    def __init__(self, existing):
-        self.existing, self.sql = existing, []
+    """Records SQL; answers the index check and @@lock_wait_timeout."""
+
+    def __init__(self, existing, fail_alter=False):
+        self.existing, self.fail_alter, self.sql = existing, fail_alter, []
 
     def execute(self, sql, params=None):
-        self.sql.append(sql)
+        self.sql.append((sql, params))
+        if self.fail_alter and sql.startswith("ALTER"):
+            err = RuntimeError("Lock wait timeout exceeded")
+            err.errno = 1205
+            raise err
 
     def fetchone(self):
-        return (self.existing,)
+        last = self.sql[-1][0]
+        return (31536000,) if "lock_wait_timeout" in last else (self.existing,)
 
 
 @pytest.mark.parametrize("existing, altered", [(0, True), (1, False)])
@@ -183,22 +190,28 @@ def test_latest_event_index_is_added_once(existing, altered):
     from backend.database import schema
     cursor = _Cursor(existing)
     schema._ensure_feed_latest_event_index(cursor)
-    alters = [s for s in cursor.sql if s.startswith("ALTER TABLE feed_events")]
+    alters = [s for s, _ in cursor.sql if s.startswith("ALTER TABLE feed_events")]
     assert bool(alters) is altered
     if altered:
         assert "ADD INDEX idx_paper_latest (paper_id, created_at, id, event_type, old_status, new_status)" in alters[0]
         assert "LOCK=NONE" in alters[0]
+    else:
+        assert not any("lock_wait_timeout" in s for s, _ in cursor.sql)
 
 
-def test_latest_event_index_failure_does_not_stop_startup():
+@pytest.mark.parametrize("fail_alter", [False, True])
+def test_latest_event_index_waits_30s_at_most_and_restores_the_timeout(fail_alter):
+    """A long transaction on feed_events must not queue every feed query
+    behind the ALTER's metadata lock: 30 s, then a logged warning; the
+    session's own timeout is restored either way."""
     from backend.database import schema
-
-    class Failing(_Cursor):
-        def execute(self, sql, params=None):
-            if sql.startswith("ALTER"):
-                raise RuntimeError("lock wait timeout")
-
-    schema._ensure_feed_latest_event_index(Failing(0))  # logs, does not raise
+    cursor = _Cursor(0, fail_alter=fail_alter)
+    schema._ensure_feed_latest_event_index(cursor)  # never raises
+    statements = [s for s, _ in cursor.sql]
+    alter_at = next(i for i, s in enumerate(statements) if s.startswith("ALTER"))
+    assert statements[alter_at - 1] == "SET SESSION lock_wait_timeout = 30"
+    assert cursor.sql[alter_at + 1] == ("SET SESSION lock_wait_timeout = %s", (31536000,))
+    assert len(statements) == alter_at + 2
 
 
 def test_latest_event_index_is_optional_for_readiness():

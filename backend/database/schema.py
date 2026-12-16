@@ -223,10 +223,20 @@ def _ensure_feed_latest_event_index(cursor) -> None:
             "AND TABLE_NAME = 'feed_events' AND INDEX_NAME = %s", (FEED_LATEST_EVENT_INDEX,),
         )
         if cursor.fetchone()[0] == 0:
-            cursor.execute(
-                f"ALTER TABLE feed_events ADD INDEX {FEED_LATEST_EVENT_INDEX} "
-                f"({FEED_LATEST_EVENT_INDEX_COLUMNS}), ALGORITHM=INPLACE, LOCK=NONE"
-            )
+            cursor.execute("SELECT @@SESSION.lock_wait_timeout")
+            previous_wait = cursor.fetchone()[0]
+            # LOCK=NONE still takes a brief exclusive metadata lock at the start
+            # and end. Behind a long transaction on feed_events it would wait
+            # (default: a year) and queue every feed query behind it: give up
+            # after 30 s instead; the next boot retries.
+            cursor.execute("SET SESSION lock_wait_timeout = 30")
+            try:
+                cursor.execute(
+                    f"ALTER TABLE feed_events ADD INDEX {FEED_LATEST_EVENT_INDEX} "
+                    f"({FEED_LATEST_EVENT_INDEX_COLUMNS}), ALGORITHM=INPLACE, LOCK=NONE"
+                )
+            finally:
+                cursor.execute("SET SESSION lock_wait_timeout = %s", (previous_wait,))
     except Exception as e:
         if getattr(e, 'errno', None) != 1061:
             logging.warning("Migration warning for feed_events.%s: %s", FEED_LATEST_EVENT_INDEX, e)

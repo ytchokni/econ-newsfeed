@@ -348,8 +348,6 @@ def search_feed_events(
     year=None,
     researcher_ids: list[int] | None = None,
     status_list=None,
-    since: datetime | None = None,
-    until: datetime | None = None,
     institution_list=None,
     preset=None,
     search=None,
@@ -369,7 +367,6 @@ def search_feed_events(
     - year: match p.year
     - researcher_ids: EXISTS subquery on authorship (single or multi)
     - status_list: p.status IN (...)
-    - since: fe.created_at >= datetime value
     - institution_list: affiliation LIKE match (composes with journal presets)
     - preset: 'top20' matches top-20 economics departments
     - search: every word in the title/abstract (FULLTEXT) or an author's or
@@ -421,14 +418,6 @@ def search_feed_events(
             placeholders = ",".join(["%s"] * len(status_list))
             conditions.append(f"{col} IN ({placeholders})")
             params.extend(status_list)
-
-    if since:
-        conditions.append("fe.created_at >= %s")
-        params.append(since)
-
-    if until:
-        conditions.append("fe.created_at <= %s")
-        params.append(until)
 
     if institution_list and (not preset or preset in {
         "top5_rr_accepted", "top5_journals", "top5_and_field", "top100_repec", "repec_top50",
