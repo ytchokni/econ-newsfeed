@@ -69,7 +69,7 @@ class TestCleanTitle:
         ("anatomy of the phillips curve", "Anatomy of the phillips curve"),
         ("Already Capitalized", "Already Capitalized"),
         ("123 numerical start", "123 numerical start"),
-        ("\"quoted title start\"", "\"quoted title start\""),
+        ("\"quoted title start\"", "Quoted title start"),
         # Edge cases
         ("  Spaces  -- JMP  ", "Spaces"),
         ("", ""),

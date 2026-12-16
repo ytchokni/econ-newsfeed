@@ -167,14 +167,68 @@ def _as_utc(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
+# Paper identifiers that date a paper by themselves. SSRN abstract IDs and
+# NBER working-paper numbers grow over time: each pair is (an ID somewhat
+# below the first one of the next year, year), so an ID under the bound was
+# posted in that year or earlier. The bounds err low; an ID just above one is
+# simply dated a year later, which suppresses less.
+_SSRN_YEAR_BOUNDS = (
+    (1_450_000, 2009), (2_150_000, 2012), (2_450_000, 2014), (2_600_000, 2015),
+    (2_800_000, 2016), (3_000_000, 2017), (3_200_000, 2018), (3_400_000, 2019),
+    (3_650_000, 2020), (3_850_000, 2021), (4_150_000, 2022), (4_500_000, 2023),
+    (4_900_000, 2024),
+)
+_NBER_YEAR_BOUNDS = (
+    (19_500, 2013), (20_600, 2014), (21_600, 2015), (22_700, 2016), (24_000, 2017),
+    (25_200, 2018), (26_400, 2019), (28_000, 2020), (29_400, 2021), (30_600, 2022),
+    (31_800, 2023), (33_000, 2024),
+)
+_SSRN_ID = re.compile(r"ssrn\.com/.*?\babstract(?:_?id)?=(\d{5,8})|\bssrn\.(\d{5,8})\b|ssrn\.com/abstract=(\d{5,8})",
+                      re.IGNORECASE)
+_ARXIV_ID = re.compile(r"arxiv(?:\.org/(?:abs|pdf)/|[.:/])\s*(\d{2})(\d{2})\.\d{4,5}", re.IGNORECASE)
+_NBER_ID = re.compile(r"(?:nber\.org/(?:papers|system/files/working_papers)/|10\.3386/)w(\d{3,6})\b",
+                      re.IGNORECASE)
+
+
+def _bounded_year(number: int, bounds: tuple[tuple[int, int], ...]) -> int | None:
+    for bound, year in bounds:
+        if number < bound:
+            return year
+    return None
+
+
+def identifier_year(value: str | None) -> int | None:
+    """The latest year a paper with this SSRN, arXiv or NBER link or DOI can
+    date from, or None ("papers.cfm?abstract_id=2978127" -> 2017)."""
+    if not value:
+        return None
+    m = _SSRN_ID.search(value)
+    if m:
+        return _bounded_year(int(next(g for g in m.groups() if g)), _SSRN_YEAR_BOUNDS)
+    m = _ARXIV_ID.search(value)
+    if m and 1 <= int(m.group(2)) <= 12:
+        return 2000 + int(m.group(1))
+    m = _NBER_ID.search(value)
+    if m:
+        return _bounded_year(int(m.group(1)), _NBER_YEAR_BOUNDS)
+    return None
+
+
+def earliest_identifier_year(values) -> int | None:
+    years = [y for y in (identifier_year(v) for v in values or ()) if y is not None]
+    return min(years) if years else None
+
+
 def new_paper_suppression_reason(*, is_new: bool, is_seed: bool, discovered_at: datetime | None,
-                                 year, already_announced: bool, event_at: datetime) -> str | None:
+                                 year, already_announced: bool, event_at: datetime,
+                                 identifier_year: int | None = None) -> str | None:
     """Why a new_paper event would be spurious, or None if the paper is genuinely new.
 
     A paper is new when this save created it, or when it was discovered (not
     as a seed) only days before another URL listed it. Seed and backfilled
     papers, papers known for longer, and papers dated years before the event
-    are not news (issue #261).
+    are not news (issue #261). identifier_year is the earliest year the
+    paper's links or DOI date it to (see identifier_year()).
     """
     if is_seed:
         return "seed paper"
@@ -185,4 +239,8 @@ def new_paper_suppression_reason(*, is_new: bool, is_seed: bool, discovered_at: 
         return f"known since {discovered_at:%Y-%m-%d}"
     if is_stale_year(year, event_at.year, NEW_PAPER_MAX_AGE_YEARS):
         return f"year {parse_year(year)} older than {NEW_PAPER_MAX_AGE_YEARS}y"
+    # The page may give no year: a paper's SSRN/arXiv/NBER link dates it
+    # (SSRN 2978127, posted in 2017, shown as new in December 2026).
+    if is_stale_year(identifier_year, event_at.year, NEW_PAPER_MAX_AGE_YEARS):
+        return f"identifier from {identifier_year} older than {NEW_PAPER_MAX_AGE_YEARS}y"
     return None

@@ -5,7 +5,7 @@ Consolidates event logic previously scattered across publication.py
 """
 from backend.database import get_connection
 from backend.database.papers import normalize_title, has_title_identity
-from backend.publication_rules import new_paper_suppression_reason
+from backend.publication_rules import earliest_identifier_year, new_paper_suppression_reason
 from datetime import datetime, timezone
 import html as html_module
 import logging
@@ -107,8 +107,18 @@ def _load_paper_facts(cursor, paper_id: int) -> dict | None:
     if not row:
         return None
     is_seed, discovered_at, year, announced = row
+    # Links matched to the paper before events are emitted (persist_extraction)
+    # and its DOI/draft link: an SSRN, arXiv or NBER number dates the paper
+    # when the page gives no year.
+    cursor.execute(
+        """SELECT url, doi FROM paper_links WHERE paper_id = %s
+           UNION ALL SELECT draft_url, doi FROM papers WHERE id = %s""",
+        (paper_id, paper_id),
+    )
+    identifiers = [v for link in cursor.fetchall() or [] for v in link if v]
     return {"is_seed": bool(is_seed), "discovered_at": discovered_at, "year": year,
-            "already_announced": bool(announced)}
+            "already_announced": bool(announced),
+            "identifier_year": earliest_identifier_year(identifiers)}
 
 
 class FeedEventEmitter:
