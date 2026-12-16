@@ -17,6 +17,14 @@ export const REMEMBERED_SESSION_SECONDS = 30 * 24 * 60 * 60;
 export const BROWSER_SESSION_IDLE_SECONDS = 12 * 60 * 60;
 export const ABSOLUTE_SESSION_SECONDS = 365 * 24 * 60 * 60;
 
+/**
+ * The sign-in time given to sessions issued before sign-in times were
+ * recorded (16 Dec 2026 00:00 UTC, before this code was deployed). A fixed
+ * time, not the renewal time: it starts their one-year limit, and keeps them
+ * older than any later "Sign out of all devices", which therefore ends them.
+ */
+export const LEGACY_AUTH_TIME = 1797379200;
+
 /** Carries the Google sign-in's "Remember me" across the OAuth round trip. */
 export const REMEMBER_PREF_MAX_AGE_SECONDS = 10 * 60;
 

@@ -9,7 +9,8 @@
  *   `revoked_sessions`, so a copy of this session's API token stops working
  *   at once, not when it expires.
  * - `auth_time`: when the sign-in happened (seconds). "Sign out of all
- *   devices" rejects every token signed in before it.
+ *   devices" rejects every token signed in before it. Sessions issued
+ *   before this existed get LEGACY_AUTH_TIME on their next renewal.
  */
 import { randomUUID } from "crypto";
 import type { NextAuthOptions } from "next-auth";
@@ -21,6 +22,7 @@ import { authorizeEmailCode, EMAIL_CODE_PROVIDER_ID } from "@/lib/email-code-aut
 import { internalApiHeaders } from "@/lib/internal-api";
 import {
   ABSOLUTE_SESSION_SECONDS,
+  LEGACY_AUTH_TIME,
   REMEMBERED_SESSION_SECONDS,
   sessionMaxAgeFor,
   tokenIsRemembered,
@@ -103,9 +105,12 @@ export function buildAuthOptions(state: AuthRequestState, secret: string): NextA
           token.sid = randomUUID();
           token.auth_time = nowSeconds();
         } else {
-          // Sessions from before session ids get one, so signing out can end them.
+          // Sessions from before session ids get one, so signing out can end them,
+          // and a fixed sign-in time (never "now": see LEGACY_AUTH_TIME).
           if (typeof token.sid !== "string") token.sid = randomUUID();
-          if (typeof token.auth_time === "number" && nowSeconds() - token.auth_time > ABSOLUTE_SESSION_SECONDS) {
+          const authTime = typeof token.auth_time === "number" ? token.auth_time : LEGACY_AUTH_TIME;
+          token.auth_time = authTime;
+          if (nowSeconds() - authTime > ABSOLUTE_SESSION_SECONDS) {
             // NextAuth clears the cookie when this callback throws.
             throw new Error("session_too_old");
           }

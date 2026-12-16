@@ -67,6 +67,18 @@ class TestSessionIsLive:
         check.assert_not_called()
 
 
+    def test_legacy_session_renewed_after_sign_out_everywhere_is_refused(self, no_db):
+        # The frontend gives sessions from before auth_time existed this fixed
+        # time on renewal (LEGACY_AUTH_TIME in app/src/lib/session-policy.ts),
+        # never the renewal time, so a sign-out-all made later still ends them.
+        legacy_auth_time = 1797379200  # 2026-12-16 00:00 UTC
+        revoked = datetime(2026, 12, 20, 9, 0, 0)
+        with patch.object(session_store, "is_session_revoked", return_value=False):
+            renewed = {"sid": "renewed-later", "auth_time": legacy_auth_time}
+            assert session_is_live(renewed, _user(revoked)) is False
+            assert session_is_live(renewed, _user()) is True
+
+
 class TestAuthDependencies:
     def test_current_user_refuses_an_ended_session(self, no_db):
         with patch("backend.auth.Database") as db, \

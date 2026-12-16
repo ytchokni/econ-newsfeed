@@ -8,6 +8,7 @@ import { finalizeAuthResponse, planAuthRequest, type AuthRequestInfo } from "@/l
 import {
   ABSOLUTE_SESSION_SECONDS,
   BROWSER_SESSION_IDLE_SECONDS,
+  LEGACY_AUTH_TIME,
   REMEMBERED_SESSION_SECONDS,
   isSessionTokenCookie,
   withoutExpiry,
@@ -157,12 +158,31 @@ describe("buildAuthOptions", () => {
     expect(token.auth_time).toBeGreaterThanOrEqual(before);
   });
 
-  it("gives older sessions a session id and keeps them remembered", async () => {
+  it("gives older sessions a session id and a fixed sign-in time, and keeps them remembered", async () => {
     const token = await jwtCallback({ signInRemember: false })({
       token: { sub: "google-1" },
     } as unknown as JwtParams);
     expect(token.sid).toEqual(expect.any(String));
     expect(token.remember).toBeUndefined();
+    // Not the renewal time: a renewal after "Sign out of all devices" must stay older than it.
+    expect(token.auth_time).toBe(LEGACY_AUTH_TIME);
+    const again = await jwtCallback({ signInRemember: false })({ token } as unknown as JwtParams);
+    expect(again.auth_time).toBe(LEGACY_AUTH_TIME);
+  });
+
+  it("ends older sessions a year after the fixed sign-in time", async () => {
+    const yearLater = (LEGACY_AUTH_TIME + ABSOLUTE_SESSION_SECONDS + 60) * 1000;
+    const now = jest.spyOn(Date, "now").mockReturnValue(yearLater);
+    try {
+      await expect(jwtCallback({ signInRemember: true })({
+        token: { sub: "google-1" },
+      } as unknown as JwtParams)).rejects.toThrow("session_too_old");
+      await expect(jwtCallback({ signInRemember: true })({
+        token: { sub: "google-1", sid: "s", auth_time: LEGACY_AUTH_TIME },
+      } as unknown as JwtParams)).rejects.toThrow("session_too_old");
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it("refuses to renew a session older than the absolute limit", async () => {
