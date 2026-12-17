@@ -253,8 +253,10 @@ export default async function AboutPage() {
 
         <Section title="Corrections and removal" id="contact">
           <p>
-            A contact page for corrections and removal requests is coming soon. Website owners can
-            also block our crawler in <code className="text-[13px]">robots.txt</code>.
+            To correct an entry or ask for your profile to be removed, see the{" "}
+            <Link href="/contact#researchers" className={link}>contact page</Link>, or use the
+            &ldquo;Researchers: request removal&rdquo; link at the bottom of any page. Website
+            owners can also block our crawler in <code className="text-[13px]">robots.txt</code>.
           </p>
           <p>
             New papers are in the <Link href="/" className={link}>feed</Link>, also available as an{" "}

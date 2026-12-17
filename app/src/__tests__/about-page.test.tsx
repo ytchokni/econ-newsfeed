@@ -149,8 +149,18 @@ it("still renders the text when the backend fails", async () => {
   expect(screen.getByText(/live numbers are temporarily unavailable/)).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "How it works" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Corrections and removal" })).toBeInTheDocument();
-  // /contact and /privacy arrive with #256; until then the page links to neither.
-  expect(document.querySelector('a[href="/contact"], a[href="/privacy"]')).toBeNull();
+});
+
+it("points corrections and removal to the contact page and the footer link", async () => {
+  mockFetch({ ok: true, status: 200, json: async () => stats });
+  await renderAbout();
+  const section = screen.getByRole("heading", { name: "Corrections and removal" }).closest("section")!;
+  expect(within(section).getByRole("link", { name: "contact page" })).toHaveAttribute(
+    "href",
+    "/contact#researchers",
+  );
+  expect(section.textContent).toMatch(/request removal\u201d link at the bottom of any page/);
+  expect(section.textContent).not.toMatch(/coming soon/);
 });
 
 it("has its own canonical URL", () => {
