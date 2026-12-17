@@ -49,8 +49,8 @@ export default function ContactPage() {
         {email && (
           <p>
             <RemovalLink href={genericRemovalMailto(email)}>Request removal by email</RemovalLink>.
-            Every researcher page also has a &ldquo;Request removal&rdquo; link that fills in the
-            details for you.
+            The &ldquo;Researchers: request removal&rdquo; link at the bottom of every page opens
+            the same email.
           </p>
         )}
         <p>

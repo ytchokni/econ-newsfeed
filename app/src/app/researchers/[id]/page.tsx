@@ -5,8 +5,7 @@ import ResearcherDetailContent from "./ResearcherDetailContent";
 import JsonLd from "@/components/JsonLd";
 import type { ResearcherDetail } from "@/lib/types";
 import { fetchBackend } from "@/lib/server-api";
-import { getCanonicalOrigin, researcherJsonLd, researcherMetadata } from "@/lib/seo";
-import { getContactEmail } from "@/lib/site-info";
+import { researcherJsonLd, researcherMetadata } from "@/lib/seo";
 
 /**
  * Rendered on first request and then served from the frontend server's ISR
@@ -64,12 +63,7 @@ export default async function ResearcherDetailPage({
   return (
     <>
       <JsonLd data={researcherJsonLd(researcher)} />
-      <ResearcherDetailContent
-        id={numId}
-        initialData={researcher}
-        contactEmail={getContactEmail()}
-        siteUrl={getCanonicalOrigin()}
-      />
+      <ResearcherDetailContent id={numId} initialData={researcher} />
     </>
   );
 }

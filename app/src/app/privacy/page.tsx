@@ -61,7 +61,7 @@ export default function PrivacyPage() {
         <p>
           <strong>Your right to object (Art. 21 GDPR):</strong> you can object at any time.{" "}
           <RemovalLink href={removal}>Request removal by email</RemovalLink>, or use the
-          &ldquo;Request removal&rdquo; link on your researcher page. We then delete your profile,
+          &ldquo;Researchers: request removal&rdquo; link at the bottom of any page. We then delete your profile,
           the cached copies of your pages and the papers that only you are listed for, stop
           crawling your website, and keep a minimal record (one-way hashes of your name and page
           addresses) so that you are not added again. Papers you co-authored with another listed
