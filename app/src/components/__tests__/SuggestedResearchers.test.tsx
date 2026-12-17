@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import SuggestedResearchers from "../SuggestedResearchers";
 import { useAuth } from "@/lib/auth";
-import { followResearcher, useFollowing, useSuggestedResearchers } from "@/lib/api";
+import { followResearcher, useFollowing, useSuggestedResearchers, useTrackedPapers } from "@/lib/api";
 import type { SuggestedResearcher } from "@/lib/types";
 
 jest.mock("@/lib/auth", () => ({
@@ -15,6 +15,7 @@ jest.mock("@/lib/api", () => ({
   unfollowResearcher: jest.fn(),
   useFollowing: jest.fn(),
   useSuggestedResearchers: jest.fn(),
+  useTrackedPapers: jest.fn(),
 }));
 
 function suggestion(id: number, overrides: Partial<SuggestedResearcher> = {}): SuggestedResearcher {
@@ -38,6 +39,7 @@ beforeEach(() => {
   jest.resetAllMocks();
   (useAuth as jest.Mock).mockReturnValue(signedIn);
   (useFollowing as jest.Mock).mockReturnValue({ data: { researcher_ids: [1, 2] } });
+  (useTrackedPapers as jest.Mock).mockReturnValue({ data: { paper_ids: [], max: 500 } });
   (useSuggestedResearchers as jest.Mock).mockReturnValue({
     data: { items: [suggestion(10)] }, error: undefined, isLoading: false,
   });
@@ -46,17 +48,39 @@ beforeEach(() => {
 it("is hidden when signed out and fetches nothing", () => {
   (useAuth as jest.Mock).mockReturnValue({ isAuthenticated: false, isLoading: false, userId: null });
   (useFollowing as jest.Mock).mockReturnValue({ data: undefined });
+  (useTrackedPapers as jest.Mock).mockReturnValue({ data: undefined });
   const { container } = render(<SuggestedResearchers />);
   expect(container).toBeEmptyDOMElement();
   expect(useSuggestedResearchers).toHaveBeenCalledWith(null);
 });
 
-it("asks a user who follows no one to follow someone, without fetching suggestions", () => {
+it("asks a user who follows no one and tracks nothing to follow someone, without fetching", () => {
   (useFollowing as jest.Mock).mockReturnValue({ data: { researcher_ids: [] } });
   render(<SuggestedResearchers />);
-  expect(screen.getByText(/follow a researcher to see suggestions/i)).toBeInTheDocument();
+  expect(screen.getByText(/follow a researcher or track a paper to see suggestions/i)).toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "Suggested for you" })).not.toBeInTheDocument();
   expect(useSuggestedResearchers).toHaveBeenCalledWith(null);
+});
+
+it("waits for both lists before saying the user follows no one", () => {
+  (useFollowing as jest.Mock).mockReturnValue({ data: { researcher_ids: [] } });
+  (useTrackedPapers as jest.Mock).mockReturnValue({ data: undefined });
+  const { container } = render(<SuggestedResearchers />);
+  expect(container).toBeEmptyDOMElement();
+});
+
+it("suggests authors of tracked papers to a user who follows no one", () => {
+  (useFollowing as jest.Mock).mockReturnValue({ data: { researcher_ids: [] } });
+  (useTrackedPapers as jest.Mock).mockReturnValue({ data: { paper_ids: [7], max: 500 } });
+  (useSuggestedResearchers as jest.Mock).mockReturnValue({
+    data: { items: [suggestion(16, { reason: "Author of a paper you track", coauthors: [], coauthor_count: 0, joint_papers: 0, tracked_papers: 1 })] },
+    error: undefined, isLoading: false,
+  });
+  render(<SuggestedResearchers />);
+  expect(useSuggestedResearchers).toHaveBeenCalledWith("user:1");
+  expect(screen.getByRole("heading", { name: "Suggested for you" })).toBeInTheDocument();
+  expect(screen.getByText("Authors of the papers you track.")).toBeInTheDocument();
+  expect(screen.getByText("Author of a paper you track")).toBeInTheDocument();
 });
 
 it("lists suggestions with the reason line and a Follow button", async () => {

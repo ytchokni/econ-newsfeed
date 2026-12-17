@@ -52,6 +52,8 @@ def db(monkeypatch):
     cur.execute(f"USE {name}")
     for ddl in _TABLE_DEFINITIONS.values():
         cur.execute(ddl)
+    # Added by a create_tables migration, not the base DDL.
+    cur.execute("ALTER TABLE researchers ADD COLUMN openalex_author_id VARCHAR(64) DEFAULT NULL")
     for rid, first, last, hidden, oa in RESEARCHERS:
         cur.execute("INSERT INTO researchers (id, first_name, last_name, hidden, openalex_author_id) "
                     "VALUES (%s, %s, %s, %s, %s)", (rid, first, last, hidden, oa))

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useAuth } from "@/lib/auth";
-import { useFollowing, useSuggestedResearchers } from "@/lib/api";
+import { useFollowing, useSuggestedResearchers, useTrackedPapers } from "@/lib/api";
 import FollowButton from "@/components/FollowButton";
 
 /** Suggestions shown before "Show more". */
@@ -11,22 +11,29 @@ const INITIAL_COUNT = 6;
 
 /**
  * "Suggested for you" on /researchers: frequent co-authors of the researchers
- * the signed-in user follows (GET /api/me/suggested-researchers). Hidden when
- * signed out; a one-line prompt when the user follows no one yet.
+ * the signed-in user follows, and authors of the papers they track
+ * (GET /api/me/suggested-researchers). Hidden when signed out; a one-line
+ * prompt when the user follows no one and tracks no paper yet.
  */
 export default function SuggestedResearchers() {
   const { isAuthenticated, userId } = useAuth();
-  const { data: following } = useFollowing(userId);
+  const { data: following, error: followingError } = useFollowing(userId);
+  const { data: tracked, error: trackedError } = useTrackedPapers(userId);
   const followCount = following?.researcher_ids?.length ?? 0;
-  const { data, error, isLoading } = useSuggestedResearchers(followCount > 0 ? userId : null);
+  const trackedCount = tracked?.paper_ids?.length ?? 0;
+  const hasSeeds = followCount > 0 || trackedCount > 0;
+  const { data, error, isLoading } = useSuggestedResearchers(hasSeeds ? userId : null);
   const [expanded, setExpanded] = useState(false);
 
-  if (!isAuthenticated || !userId || !following) return null;
+  if (!isAuthenticated || !userId) return null;
+  // Until both lists are known, "follows no one" may not be true yet.
+  const settled = (following || followingError) && (tracked || trackedError);
+  if (!hasSeeds && !settled) return null;
 
-  if (followCount === 0) {
+  if (!hasSeeds) {
     return (
       <p className="mt-8 mb-0 text-[13px] text-[var(--muted)]">
-        Follow a researcher to see suggestions of the people they often write with.
+        Follow a researcher or track a paper to see suggestions of the people they often write with.
       </p>
     );
   }
@@ -45,7 +52,9 @@ export default function SuggestedResearchers() {
         Suggested for you
       </h2>
       <p className="mt-1 mb-0 text-[13px] text-[var(--ink2)]">
-        Researchers who often write with the people you follow.
+        {followCount > 0
+          ? "Researchers who often write with the people you follow."
+          : "Authors of the papers you track."}
       </p>
 
       {isLoading && !data && (
@@ -56,7 +65,8 @@ export default function SuggestedResearchers() {
 
       {data && items.length === 0 && (
         <p className="mt-3 mb-0 text-[13px] text-[var(--muted)]">
-          No suggestions yet: the researchers you follow have no co-authors listed here.
+          No suggestions yet: no co-authors of the researchers you follow, or authors of the papers you
+          track, are listed here.
         </p>
       )}
 
