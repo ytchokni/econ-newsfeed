@@ -32,6 +32,8 @@ ENV CONTACT_EMAIL=$CONTACT_EMAIL \
 ENV NODE_OPTIONS=--max-old-space-size=1536
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
+# public/ may be absent from git (no static files; the share image is a route).
+RUN mkdir -p public
 RUN npm run build
 
 FROM node:24-slim
