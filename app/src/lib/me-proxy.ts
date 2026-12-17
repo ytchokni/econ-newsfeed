@@ -73,6 +73,11 @@ export const ME_ROUTES: readonly MeRoute[] = [
     methods: ["POST", "DELETE"],
     backend: "/api/users/tracked-papers/{1}",
   },
+  {
+    pattern: /^suggested-researchers$/,
+    methods: ["GET"],
+    backend: "/api/users/suggested-researchers",
+  },
   { pattern: /^notifications$/, methods: ["GET", "PATCH"], backend: "/api/users/notifications" },
   { pattern: /^sessions\/revoke-all$/, methods: ["POST"], backend: "/api/users/sessions/revoke-all" },
   // The Following and Tracked feeds: the publications queries that need the visitor.

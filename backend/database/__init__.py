@@ -124,6 +124,7 @@ from backend.database.tracked_papers import (
     get_tracked_papers,
     get_tracked_paper_updates,
 )
+from backend.database.suggestions import get_suggested_researchers
 
 
 # ---------------------------------------------------------------------------
@@ -247,3 +248,4 @@ class Database:
     get_tracked_paper_ids = staticmethod(get_tracked_paper_ids)
     get_tracked_papers = staticmethod(get_tracked_papers)
     get_tracked_paper_updates = staticmethod(get_tracked_paper_updates)
+    get_suggested_researchers = staticmethod(get_suggested_researchers)

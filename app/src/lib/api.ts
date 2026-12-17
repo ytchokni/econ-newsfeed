@@ -12,6 +12,7 @@ import type {
   ResearcherDetail,
   ResearcherFilters,
   UserFollowing,
+  SuggestedResearchers,
   TrackedPaperIds,
   TrackedPapers,
   BibImportPreview,
@@ -472,6 +473,22 @@ export async function followResearcher(researcherId: number): Promise<void> {
 
 export async function unfollowResearcher(researcherId: number): Promise<void> {
   await fetchJsonAuth(`/api/me/follow/${researcherId}`, { method: "DELETE" });
+}
+
+export const suggestedResearchersSwrKey = (userId: string | null | undefined) =>
+  userId ? ["/api/me/suggested-researchers", userId] as const : null;
+
+/**
+ * Researchers who often co-author with the ones this user follows. Not
+ * revalidated on focus: a suggestion just followed stays in the list (its
+ * button turns to "Following") instead of jumping away.
+ */
+export function useSuggestedResearchers(userId: string | null | undefined) {
+  return useSWR<SuggestedResearchers>(
+    suggestedResearchersSwrKey(userId),
+    ([url]: readonly [string, string]) => fetchJsonAuth(url),
+    { revalidateOnFocus: false },
+  );
 }
 
 export const trackedPapersSwrKey = (userId: string | null | undefined) =>

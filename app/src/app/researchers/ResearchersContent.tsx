@@ -6,6 +6,7 @@ import { useFilterOptions, useResearchersPage } from "@/lib/api";
 import type { ResearcherFilters } from "@/lib/types";
 import { joinInstitutions, splitInstitutions } from "@/lib/institution-list";
 import ResearcherCard from "@/components/ResearcherCard";
+import SuggestedResearchers from "@/components/SuggestedResearchers";
 import ResearcherCardSkeleton from "@/components/ResearcherCardSkeleton";
 import ErrorMessage from "@/components/ErrorMessage";
 import EmptyState from "@/components/EmptyState";
@@ -286,9 +287,12 @@ export default function ResearchersContent() {
       {/* Content */}
       <div className="pb-[90px]">
         {!hasAnyFilter && (
-          <p className="mt-10 text-center text-sm text-[var(--muted)]">
-            Search by name or apply a filter to find researchers.
-          </p>
+          <>
+            <SuggestedResearchers />
+            <p className="mt-10 text-center text-sm text-[var(--muted)]">
+              Search by name or apply a filter to find researchers.
+            </p>
+          </>
         )}
 
         {hasAnyFilter && isLoading && !data && (
