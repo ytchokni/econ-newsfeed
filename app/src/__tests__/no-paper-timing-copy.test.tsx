@@ -1,6 +1,6 @@
 /**
  * The site shows each paper only as it is now (#393): no copy may promise
- * or reveal when an item appeared, on the homepage header or in metadata.
+ * or reveal when an item appeared: homepage header, metadata or share image.
  */
 import { readFileSync } from "fs";
 import { join } from "path";
@@ -32,8 +32,17 @@ describe("no copy about when an item appeared", () => {
     expect(SITE_DESCRIPTION).not.toMatch(TIMING);
   });
 
+  it("the share image draws its text from the site description", async () => {
+    const { shareImageText } = await import("@/lib/share-image");
+    const { OG_IMAGE_PATH } = await import("@/lib/seo");
+    const text = shareImageText();
+    expect(text.description).toBe(SITE_DESCRIPTION);
+    expect(Object.values(text).join(" ")).not.toMatch(TIMING);
+    expect(OG_IMAGE_PATH).toBe("/share-image");
+  });
+
   it("no page or component source carries the old phrase", () => {
-    for (const file of ["components/Header.tsx", "lib/seo.ts", "app/layout.tsx", "app/page.tsx"]) {
+    for (const file of ["components/Header.tsx", "lib/seo.ts", "app/layout.tsx", "app/page.tsx", "app/share-image/route.tsx", "lib/share-image.ts"]) {
       const src = readFileSync(join(__dirname, "..", file), "utf8");
       expect([file, TIMING.test(src)]).toEqual([file, false]);
     }

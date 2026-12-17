@@ -9,7 +9,8 @@ export const SITE_NAME = "Econ Newsfeed";
 export const DEFAULT_SITE_URL = "https://www.econnewsfeed.org";
 export const SITE_DESCRIPTION =
   "New working papers, publications and status changes from economists' personal websites.";
-export const OG_IMAGE_PATH = "/og-image.png";
+// Drawn from SITE_NAME/SITE_DESCRIPTION by app/share-image/route.tsx.
+export const OG_IMAGE_PATH = "/share-image";
 export const DESCRIPTION_MAX = 160;
 
 /** Canonical origin (no trailing slash). Override with SITE_URL. */
