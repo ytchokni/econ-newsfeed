@@ -8,7 +8,7 @@ import type { Author, PublicationDetail, ResearcherDetail } from "./types";
 export const SITE_NAME = "Econ Newsfeed";
 export const DEFAULT_SITE_URL = "https://www.econnewsfeed.org";
 export const SITE_DESCRIPTION =
-  "New working papers, publications and status changes from economists' personal websites, the day they appear.";
+  "New working papers, publications and status changes from economists' personal websites.";
 export const OG_IMAGE_PATH = "/og-image.png";
 export const DESCRIPTION_MAX = 160;
 

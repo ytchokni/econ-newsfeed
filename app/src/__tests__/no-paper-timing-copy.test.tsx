@@ -1,0 +1,41 @@
+/**
+ * The site shows each paper only as it is now (#393): no copy may promise
+ * or reveal when an item appeared, on the homepage header or in metadata.
+ */
+import { readFileSync } from "fs";
+import { join } from "path";
+import { render, screen } from "@testing-library/react";
+import { SITE_DESCRIPTION } from "@/lib/seo";
+
+jest.mock("next-auth/react", () => ({
+  useSession: () => ({ data: null, status: "unauthenticated" }),
+  signIn: jest.fn(),
+  signOut: jest.fn(),
+}));
+jest.mock("next/navigation", () => ({
+  usePathname: () => "/",
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+const TIMING = /the day (it|they) appears?|\bappeared\b|\bdiscovered\b/i;
+
+describe("no copy about when an item appeared", () => {
+  it("the header tagline does not say when work appears", async () => {
+    const { default: Header } = await import("@/components/Header");
+    render(<Header />);
+    const tagline = screen.getByText(/Stay up to date with new work from economists/);
+    expect(tagline.textContent).toBe("Stay up to date with new work from economists.");
+  });
+
+  it("the site description does not say when work appears", () => {
+    expect(SITE_DESCRIPTION).not.toMatch(TIMING);
+  });
+
+  it("no page or component source carries the old phrase", () => {
+    for (const file of ["components/Header.tsx", "lib/seo.ts", "app/layout.tsx", "app/page.tsx"]) {
+      const src = readFileSync(join(__dirname, "..", file), "utf8");
+      expect([file, TIMING.test(src)]).toEqual([file, false]);
+    }
+  });
+});
