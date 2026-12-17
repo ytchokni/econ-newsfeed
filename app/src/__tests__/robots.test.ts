@@ -8,7 +8,7 @@ describe("robots.txt", () => {
     const robots = buildRobots(env({ VERCEL_ENV: "production" }));
     expect(robots.sitemap).toBe("https://www.econnewsfeed.org/sitemap.xml");
     const rules = (Array.isArray(robots.rules) ? robots.rules : [robots.rules]).find((r) => r.userAgent === "*")!;
-    expect(rules.allow).toEqual(expect.arrayContaining(["/", "/_next/", "/og-image.png"]));
+    expect(rules.allow).toEqual(expect.arrayContaining(["/", "/_next/", "/share-image"]));
     expect(rules.disallow).toEqual(
       expect.arrayContaining(["/admin", "/api/", "/settings", "/*?"]),
     );

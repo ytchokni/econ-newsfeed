@@ -8,8 +8,9 @@ import type { Author, PublicationDetail, ResearcherDetail } from "./types";
 export const SITE_NAME = "Econ Newsfeed";
 export const DEFAULT_SITE_URL = "https://www.econnewsfeed.org";
 export const SITE_DESCRIPTION =
-  "New working papers, publications and status changes from economists' personal websites, the day they appear.";
-export const OG_IMAGE_PATH = "/og-image.png";
+  "New working papers, publications and status changes from economists' personal websites.";
+// Drawn from SITE_NAME/SITE_DESCRIPTION by app/share-image/route.tsx.
+export const OG_IMAGE_PATH = "/share-image";
 export const DESCRIPTION_MAX = 160;
 
 /** Canonical origin (no trailing slash). Override with SITE_URL. */

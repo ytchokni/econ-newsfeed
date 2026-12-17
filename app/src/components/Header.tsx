@@ -116,7 +116,7 @@ export default function Header() {
             </h1>
           </Link>
           <p className="m-0 mb-[3px] font-serif italic text-sm leading-snug text-[var(--muted)] max-w-[250px] text-right">
-            Stay up to date with new work from economists, the day it appears.
+            Stay up to date with new work from economists.
           </p>
         </div>
       </div>

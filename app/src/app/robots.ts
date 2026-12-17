@@ -84,7 +84,7 @@ export function buildRobots(env: NodeJS.ProcessEnv = process.env): MetadataRoute
         userAgent: "*",
         crawlDelay: CRAWL_DELAY_SECONDS,
         // Longest match wins, so these stay crawlable despite "/*?" below.
-        allow: ["/", "/_next/", "/og-image.png"],
+        allow: ["/", "/_next/", "/share-image"],
         disallow: [
           "/admin",
           "/api/",
