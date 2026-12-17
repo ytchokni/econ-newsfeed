@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import ContactPage from "../contact/page";
 import PrivacyPage from "../privacy/page";
 import SiteFooter from "@/components/SiteFooter";
-import { genericRemovalMailto, researcherRemovalMailto } from "@/lib/removal";
+import { genericRemovalMailto } from "@/lib/removal";
 import { getContactEmail } from "@/lib/site-info";
 
 const ORIGINAL_ENV = process.env;
@@ -27,22 +27,18 @@ describe("site info", () => {
   });
 });
 
-describe("removal mailto links", () => {
-  it("are null without a contact address", () => {
+describe("removal mailto link", () => {
+  it("is null without a contact address", () => {
     expect(genericRemovalMailto(null)).toBeNull();
-    expect(researcherRemovalMailto(null, "https://s", { id: 1, firstName: "A", lastName: "B" })).toBeNull();
   });
 
-  it("encode spaces as %20 and omit the website line when unknown", () => {
-    const href = researcherRemovalMailto("o@example.test", "https://s.example", {
-      id: 7,
-      firstName: "Ana",
-      lastName: "Ruiz & Co",
-    })!;
+  it("encodes spaces as %20 and asks for the profile link", () => {
+    const href = genericRemovalMailto("o@example.test")!;
+    expect(href.startsWith("mailto:o@example.test?subject=")).toBe(true);
     expect(href).not.toContain("+");
     const params = new URLSearchParams(href.split("?")[1]);
-    expect(params.get("subject")).toBe("Removal request: Ana Ruiz & Co (researcher #7)");
-    expect(params.get("body")).not.toContain("Website:");
+    expect(params.get("subject")).toBe("Removal request: Econ Newsfeed");
+    expect(params.get("body")).toContain("Profile link on Econ Newsfeed");
   });
 });
 
@@ -63,6 +59,9 @@ describe("contact page (Impressum)", () => {
       /^mailto:owner@example\.test\?subject=Removal%20request/,
     );
     expect(screen.getAllByText(/EconNewsfeedBot/).length).toBeGreaterThan(0);
+    const researchers = document.getElementById("researchers")!;
+    expect(researchers.textContent).toMatch(/link at the bottom of every page/);
+    expect(researchers.textContent).not.toMatch(/researcher page/);
   });
 
   it("leaves the email lines out when CONTACT_EMAIL is not set, with no placeholder", () => {
@@ -111,6 +110,9 @@ describe("privacy page", () => {
     expect(statistics.textContent).toMatch(/restarted in the meantime/);
     expect(statistics.textContent).toMatch(/bots[\s\S]*user agent[\s\S]*30\s+days/);
     const researchers = document.getElementById("researchers")!;
+    // Removal is offered in the footer, not on each researcher page.
+    expect(researchers.textContent).toMatch(/link at the bottom of any page/);
+    expect(researchers.textContent).not.toMatch(/researcher page/);
     expect(within(researchers).getByRole("link", { name: "Request removal by email" })).toHaveAttribute(
       "href",
       expect.stringMatching(/^mailto:owner@example\.test/),
@@ -138,7 +140,13 @@ describe("site footer", () => {
     expect(within(nav).getByRole("link", { name: "About" })).toHaveAttribute("href", "/about");
     expect(within(nav).getByRole("link", { name: /Contact & Impressum/ })).toHaveAttribute("href", "/contact");
     expect(within(nav).getByRole("link", { name: "Privacy" })).toHaveAttribute("href", "/privacy");
-    expect(within(nav).getByRole("link", { name: /request removal/ }).getAttribute("href")).toMatch(/^mailto:/);
+    const removal = within(nav).getByRole("link", { name: "Researchers: request removal" });
+    expect(removal.getAttribute("href")).toMatch(/^mailto:owner@example\.test\?subject=Removal%20request/);
+    // A real link, last in the footer, reachable by keyboard.
+    expect(removal.tagName).toBe("A");
+    expect(removal).not.toHaveAttribute("tabindex");
+    const links = within(nav).getAllByRole("link");
+    expect(links[links.length - 1]).toBe(removal);
   });
 
   it("falls back to the privacy section without an address", () => {

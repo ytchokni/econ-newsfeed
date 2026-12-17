@@ -8,19 +8,14 @@ import AffiliationLine from "@/components/AffiliationLine";
 import ResearcherBio from "@/components/ResearcherBio";
 import type { ResearcherDetail } from "@/lib/types";
 import FollowButton from "@/components/FollowButton";
-import { researcherRemovalMailto } from "@/lib/removal";
 import PublicationTabs, { groupPublications } from "./PublicationTabs";
 
 export default function ResearcherDetailContent({
   id,
   initialData,
-  contactEmail = null,
-  siteUrl = "",
 }: {
   id: number;
   initialData?: ResearcherDetail;
-  contactEmail?: string | null;
-  siteUrl?: string;
 }) {
   const { data: researcher, error, isLoading } = useResearcher(id, initialData);
 
@@ -42,13 +37,6 @@ export default function ResearcherDetailContent({
   }
 
   const groups = groupPublications(researcher.publications);
-  const removalHref =
-    researcherRemovalMailto(contactEmail, siteUrl, {
-      id,
-      firstName: researcher.first_name,
-      lastName: researcher.last_name,
-      websiteUrl: researcher.website_url,
-    }) ?? "/contact#researchers";
 
   return (
     <div className="max-w-[800px] mx-auto px-6 py-8">
@@ -116,12 +104,6 @@ export default function ResearcherDetailContent({
             ))}
           </div>
         )}
-        <p className="mt-5 pt-4 border-t border-[var(--border-light)] font-sans text-xs text-[var(--text-muted)]">
-          Are you this researcher?{" "}
-          <a href={removalHref} className="text-[var(--link)] hover:underline">
-            Request removal
-          </a>
-        </p>
       </div>
 
       <PublicationTabs researcherId={id} groups={groups} />
