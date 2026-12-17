@@ -876,6 +876,20 @@ def unfollow_researcher(researcher_id: int, user: dict = Depends(get_current_use
         Database.remove_follow(user["id"], researcher_id)
 
 
+# "Suggested for you" on /researchers: frequent co-authors of the researchers
+# the user follows (backend/database/suggestions.py). Names and counts only.
+SUGGESTED_RESEARCHERS_LIMIT = "30/minute;300/hour"
+
+
+@app.get("/api/users/suggested-researchers")
+@limiter.limit(SUGGESTED_RESEARCHERS_LIMIT)
+def get_suggested_researchers(request: Request, user: dict = Depends(get_current_user)):
+    """Researchers who often co-author with the ones the user follows."""
+    with connection_scope():
+        items = Database.get_suggested_researchers(user["id"])
+    return {"items": items}
+
+
 # Tracked papers: a user follows one paper ("Track"). Only the paper's current
 # state is returned; never when it was found or when its status changed.
 TRACKED_PAPERS_READ_LIMIT = "60/minute;1000/hour"

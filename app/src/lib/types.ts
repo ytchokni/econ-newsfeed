@@ -151,6 +151,27 @@ export interface UserFollowing {
   researcher_ids: number[];
 }
 
+/**
+ * "Suggested for you" on /researchers: a frequent co-author of researchers the
+ * user follows (or an author of papers they track). Names and counts only.
+ */
+export interface SuggestedResearcher {
+  id: number;
+  first_name: string;
+  last_name: string;
+  affiliation: string | null;
+  /** E.g. "Co-author of Ana Lee and Bo Kim · 5 joint papers". */
+  reason: string;
+  coauthors: { id: number; name: string }[];
+  coauthor_count: number;
+  joint_papers: number;
+  tracked_papers: number;
+}
+
+export interface SuggestedResearchers {
+  items: SuggestedResearcher[];
+}
+
 export interface TrackedPaperIds {
   paper_ids: number[];
   /** Most papers one account can track. */
