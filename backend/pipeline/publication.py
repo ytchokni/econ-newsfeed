@@ -13,6 +13,7 @@ import re
 import logging
 import os
 import time
+import unicodedata
 from urllib.parse import urlparse
 
 # Per-call content budget. Longer pages are split into chunks of at most this
@@ -476,8 +477,61 @@ def strip_title_wrapping(title: str) -> str:
     return title
 
 
+# Typographic ligatures (PDF copy-paste: "Justiﬁed") and invisible characters
+# (soft hyphen, zero-width space/joiners, BOM) that pages leave in titles.
+_LIGATURES = str.maketrans({'ﬀ': 'ff', 'ﬁ': 'fi', 'ﬂ': 'fl', 'ﬃ': 'ffi', 'ﬄ': 'ffl', 'ﬅ': 'st', 'ﬆ': 'st'})
+_INVISIBLE = re.compile('[\u200b\u2060\ufeff]')
+# A soft hyphen marks a possible line break; dropped between letters, or a
+# written hyphen before a capital or a space ("No\u00adConfidence", "Ost\u00ad und"). After Â-ß or a C1/Latin-1
+# symbol it is a byte of UTF-8 read as Latin-1 ("Ã\u00ad" is "í"): left for the
+# mojibake repair.
+_SOFT_HYPHEN = re.compile('(?<![\u0080-\u00df])\u00ad')
+# Zero-width (non-)joiners spell words in Persian, Arabic and Indic scripts;
+# between Latin letters, spaces or punctuation they are noise.
+_ZW_JOINER = re.compile('(?<![^\x00-\u024f])[\u200c\u200d](?![^\x00-\u024f])')
+# A co-author note the page appends to the title: "(joint with G. Bergantiños)".
+_JOINT_WITH_SUFFIX = re.compile(r'\s*[\(\[]\s*joint\s+(?:work\s+)?with\s[^()\[\]]*[\)\]]\s*$', re.IGNORECASE)
+_WITH_SUFFIX = re.compile(r'\s*\(\s*with\s+([^()]*)\)\s*$', re.IGNORECASE)
+
+
+def normalize_title_characters(title: str) -> str:
+    """Spell out ligatures and drop invisible characters."""
+    title = _INVISIBLE.sub('', (title or '').translate(_LIGATURES))
+    title = _ZW_JOINER.sub('', title)
+    def soft(m):
+        before = title[m.start() - 1] if m.start() > 0 else ''
+        after = title[m.end()] if m.end() < len(title) else ''
+        # "No\u00adConfidence", "Ost\u00ad und West": a written hyphen
+        return '-' if before.isalpha() and (after.isupper() or after == ' ') else ''
+    return _SOFT_HYPHEN.sub(soft, title)
+
+
+def strip_coauthor_note(title: str, authors) -> str:
+    """Drop a co-author note the page appends to a title: "(joint with
+    G. Bergantiños)", or "(with Ryan Mather)" when every name word in it is
+    an author's. "(with Stata package)" or "(with Chinese Characteristics)"
+    stay: they are part of the title. Changes the title hash, so the saver
+    renames a row stored with the note (PaperSaver).
+    """
+    stripped = _JOINT_WITH_SUFFIX.sub('', title or '')
+    if stripped and stripped != title:
+        return strip_title_wrapping(stripped)
+    m = _WITH_SUFFIX.search(title or '')
+    if not m or not authors:
+        return title
+    author_words = set()
+    for author in authors:
+        for part in author or ():
+            author_words.update(re.findall(r'[^\W\d_]{2,}', unicodedata.normalize('NFC', part or '').casefold()))
+    words = [w for w in re.findall(r'[^\W\d_]{2,}', m.group(1).casefold()) if w not in ('and', 'et', 'al')]
+    if words and all(w in author_words for w in words) and m.start() > 0:
+        return strip_title_wrapping(title[:m.start()])
+    return title
+
+
 def clean_title(title: str) -> str:
     """Strip metadata annotations and ensure title starts with uppercase."""
+    title = normalize_title_characters(title)
     title = _TITLE_METADATA_SUFFIXES.sub('', title)
     title = _TITLE_BRACKET_SUFFIXES.sub('', title)
     title = strip_title_wrapping(title)
@@ -724,7 +778,7 @@ _CHANGE_OUTPUT_FIELDS = """\
 For each change, provide:
 - change_type: one of "new_paper", "status_change", "title_change", "removed"
 - title: the publication title (current/new version), copied verbatim from the page
-- authors: a list of [first_name, last_name] pairs
+- authors: a list of [first_name, last_name] pairs, one per person, family name in last_name even when the page writes it first; only names from the paper's byline (never from the site's title or address), and no "Unknown" or "null" placeholders
 - year, venue, draft_url, abstract: from the NEW version (or OLD version for "removed")
 - status: one of "published", "accepted", "revise_and_resubmit", "reject_and_resubmit", "working_paper", "work_in_progress", or null. Use "work_in_progress" ONLY for early-stage research under explicit "Work in Progress" / "Research in Progress" sections without a working paper series. If a paper has a working paper series (e.g. "NBER WP", "CEPR Discussion Paper"), use "working_paper" unless a separate explicit journal decision is stated. Default to "working_paper" for unpublished papers when neither signal is present.
 - old_status: previous status (for status_change only)
@@ -768,7 +822,7 @@ class Publication:
 {part_note}
 For each publication, extract:
 - title: the full publication title, copied EXACTLY as it appears on the page. Do not add subtitles, correct spelling, or reword. Do not use your prior knowledge of the paper — only extract what is written in the content below.
-- authors: a list of [first_name, last_name] pairs. Use full first names when available (e.g., "John" not "J."). If only an initial appears, use it as given.
+- authors: a list of [first_name, last_name] pairs, one pair per person, in the order the page lists them. Use full first names when available (e.g., "John" not "J."). If only an initial appears, use it as given. When the page writes the family name first ("Tingley, D.", "Barbier E.B."), still put the family name in last_name. Take names only from the paper's byline: never build an author from the site's title, the page address or a handle, and leave out an author the page does not name (never write "Unknown" or "null").
 - year: the year associated with this paper as a 4-digit string. Use the publication year, working paper release year, revision date, or most recent year shown near the paper entry. Only return null if no year appears anywhere near the paper entry.
 - venue: journal or conference name, or null if unknown
 - status: one of "published", "accepted", "revise_and_resubmit", "reject_and_resubmit", "working_paper", "work_in_progress", or null if unknown. Determine status using these rules in priority order:
@@ -781,7 +835,7 @@ For each publication, extract:
 {_EVIDENCE_INSTRUCTIONS}
 
 IMPORTANT: Extract titles VERBATIM from the page content. Do not use your knowledge of papers to add subtitles, correct titles, or fill in information not present on the page. If no publications are found, return an empty list.
-Items listed under a Media, Press, Interviews, Blog or Op-eds heading (in any language, e.g. "Presse", "I media") are press coverage, not publications: skip them.
+Items listed under a Media, Press, Interviews, Blog or Op-eds heading (in any language, e.g. "Presse", "I media") are press coverage, not publications: skip them. Talks, lectures, presentations, chairing or moderating a session, newspaper articles and news posts or announcements about a paper ("Our paper on ... is now published") are not publication entries either: skip them.
 
 Content:
 {text_content[:CONTENT_MAX_CHARS]}"""

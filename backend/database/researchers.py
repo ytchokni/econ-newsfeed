@@ -306,8 +306,10 @@ def matches_author_name(first_name: str, last_name: str, display_name: str) -> b
 # Placeholder words a model writes for a missing name part. The extraction
 # schema asks for strings, so a missing surname comes back as the string
 # "null": 1,298 researchers were stored as "<full name> Null" (Dec 2026).
-# "Nan" is a real given name and surname, so it is not listed.
-_NULL_NAMES = frozenset({"null", "none", "undefined", "n/a"})
+# "Nan" is a real given name and surname, so it is not listed. A byline the
+# page does not give is sometimes written as "Unknown" ("Zhiwei Unknown",
+# "Author Unknown", Dec 2026) or "Anonymous"; neither is anyone's surname.
+_NULL_NAMES = frozenset({"null", "none", "undefined", "n/a", "unknown", "anonymous"})
 
 
 def is_null_name(value) -> bool:

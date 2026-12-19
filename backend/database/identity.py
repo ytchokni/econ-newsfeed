@@ -217,6 +217,9 @@ def _surname_match(sa: list[str], sb: list[str], *, strong: bool) -> bool:
         return False
     if ja == jb or _undigraph(ja) == _undigraph(jb):
         return True
+    # A particle written together with the name: "Lebarbanchon" / "Le Barbanchon".
+    if len(ja + jb) >= 10 and ''.join(sa) == ''.join(sb):
+        return True
     if not strong:
         return False
     if min(len(ja), len(jb)) >= 5 and _dl1(ja, jb):

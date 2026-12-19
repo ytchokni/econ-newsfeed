@@ -81,7 +81,7 @@ from backend.database.identity import (  # noqa: E402
     same_person, split_name,
 )
 from backend.database.researchers import (  # noqa: E402
-    is_bad_researcher_name, is_null_name, refresh_has_top5_for, split_full_name,
+    _NULL_NAMES, is_bad_researcher_name, is_null_name, refresh_has_top5_for, split_full_name,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -1388,9 +1388,9 @@ def repair_null_surnames() -> dict:
                   (SELECT COUNT(*) FROM authorship a WHERE a.researcher_id = r.id) AS n_pubs
            FROM researchers r
            WHERE r.hidden = FALSE
-             AND (LOWER(TRIM(r.last_name)) IN ('null', 'none', 'undefined', 'n/a')
-                  OR LOWER(TRIM(r.first_name)) IN ('null', 'none', 'undefined', 'n/a'))
-           ORDER BY r.id""")
+             AND (LOWER(TRIM(r.last_name)) IN ({_PLACEHOLDERS})
+                  OR LOWER(TRIM(r.first_name)) IN ({_PLACEHOLDERS}))
+           ORDER BY r.id""".format(_PLACEHOLDERS=", ".join(f"'{w}'" for w in sorted(_NULL_NAMES))))
     fixes = {r["id"]: _null_name_fix(r["first_name"], r["last_name"]) for r in rows}
     surnames = sorted({f[1] for f in fixes.values() if f})
     by_surname: dict[str, list[dict]] = collections.defaultdict(list)

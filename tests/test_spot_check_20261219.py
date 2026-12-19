@@ -1,0 +1,235 @@
+"""Causes of the data bugs the daily spot-check logged 14-19 Dec 2026.
+
+Phantom co-authors built from the page owner's name or URL handle ("Shengjin
+Fei" on Jinfei Sheng's site), several people run into one name, placeholder
+names ("Zhiwei Unknown"), surname-first bylines ("Barbier E.B.", "Tingley
+Dustin"), a particle read as the given name ("De" Frahan), glued initials
+("On" Skans), particle spacing ("Lebarbanchon"), title characters (ﬁ, soft
+hyphen), co-author notes in titles, arXiv numbers read as years, and talks on
+Cristin profile pages.
+"""
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from backend.database.identity import same_person
+from backend.database.researchers import is_bad_researcher_name, is_null_name
+from backend.pipeline.paper_saver import (
+    PaperSaver, _author_id_cache, _merged_into, _split_author, phantom_byline_positions,
+    plausible_year, same_paper_author,
+)
+from backend.pipeline.publication import clean_title, strip_coauthor_note
+from backend.pipeline.section_filter import drop_media_items
+
+
+@pytest.fixture(autouse=True)
+def _clear_caches():
+    _author_id_cache.clear()
+    _merged_into.clear()
+    yield
+    _author_id_cache.clear()
+    _merged_into.clear()
+
+
+def _byline(*names):
+    return [(f, l, False) for f, l in names]
+
+
+# ── Phantom bylines ─────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("owner, url, phantom", [
+    # researcher 196248 on paper 549438
+    (("Jinfei", "Sheng"), "https://sites.google.com/site/shengjinfei/", ("Shengjin", "Fei")),
+    # 198288 on paper 550809: the site title "Emrehan Aktug" split wrongly
+    (("Emrehan", "Aktuğ"), "https://sites.google.com/view/emrehanaktug/research", ("Emre", "Hanaktug")),
+    # 145347 on paper 365858
+    (("Zhaoguo", "Zhan"), "https://sites.google.com/site/zhaoguozhan", ("Guozhan", "Zhao")),
+    # 181040 on paper 497483: "E. Vakulenko" read as a name
+    (("Elena", "Vakulenko"), "https://www.hse.ru/en/staff/vakulenko", ("Eva", "Kulenko")),
+    # 228628 on paper 675425: the URL handle
+    (("Óscar", "Ávila"), "https://sites.google.com/view/oavilamo/home/work-in-progress", ("Oavi", "Lamo")),
+])
+def test_owner_name_or_url_handle_split_into_a_coauthor_is_dropped(owner, url, phantom):
+    owners = [{"id": 1, "first_name": owner[0], "last_name": owner[1]}]
+    byline = _byline(owner, phantom, ("Frank", "Kleibergen"))
+    assert phantom_byline_positions(byline, owners, url) == {1: "handle"}
+
+
+def test_real_coauthors_and_the_owner_are_kept():
+    owners = [{"id": 1, "first_name": "Can", "last_name": "Sever"}]
+    byline = _byline(("Can", "Sever"), ("Ata", "Cansever"), ("Ruud", "de Mooij"))
+    assert phantom_byline_positions(byline, owners, "https://sites.google.com/view/cansever/research") == {}
+    # No owner: the URL is not evidence of anything.
+    assert phantom_byline_positions(_byline(("Oavi", "Lamo")), [], "https://x.org/oavilamo") == {}
+
+
+def test_several_people_in_one_name_are_dropped():
+    # researcher 199745 on paper 554285, 200745 on paper 506510
+    owners = [{"id": 27322, "first_name": "Verónica", "last_name": "Amarante"}]
+    byline = _byline(("Verónica", "Amarante"), ("Verónica Amarante Andrés Rius", "Andrea Vigorito"))
+    assert phantom_byline_positions(byline, owners, "https://example.org") == {1: "fused"}
+    byline = _byline(("Ramón", "Adalid"), ("Ramón Adalid Álvaro", "Álvarez-Blázquez"),
+                     ("Álvaro", "Álvarez-Blázquez"))
+    assert phantom_byline_positions(byline, [], "https://example.org") == {1: "fused"}
+    # A longer name of one person is not two people.
+    byline = _byline(("Ana", "Lopez"), ("Ana Lopez", "Garcia"))
+    assert phantom_byline_positions(byline, [], "https://example.org") == {}
+
+
+def _existing_paper_conn():
+    cursor = MagicMock()
+    cursor.lastrowid = 0
+    cursor.rowcount = 0
+    cursor.fetchall.return_value = []
+    cursor.fetchone.side_effect = [(7, "A Paper"), (None, None, None, "working_paper")]
+    conn = MagicMock()
+    conn.cursor.return_value = cursor
+    conn.__enter__ = MagicMock(return_value=conn)
+    conn.__exit__ = MagicMock(return_value=False)
+    return conn, cursor
+
+
+def _save(authors, owners=(), existing=(), resolve=(500, 501, 502), title="A Paper",
+          url="https://sites.google.com/site/shengjinfei/"):
+    conn, cursor = _existing_paper_conn()
+    with patch("backend.pipeline.paper_saver.get_connection", return_value=conn), \
+         patch("backend.pipeline.paper_saver._page_owners", return_value=(list(owners), None)), \
+         patch("backend.pipeline.paper_saver._paper_authors", return_value=list(existing)), \
+         patch("backend.pipeline.paper_saver._merge_compatible_authors"), \
+         patch("backend.pipeline.paper_saver.prefetch_disambiguation"), \
+         patch("backend.pipeline.paper_saver.get_researcher_id", side_effect=list(resolve)) as rid:
+        PaperSaver.save_publications(url, [{"title": title, "authors": authors, "status": "working_paper"}])
+    inserted = [c.args[1] for c in cursor.execute.call_args_list if "INSERT IGNORE INTO authorship" in c.args[0]]
+    return inserted, rid, cursor
+
+
+def test_saver_skips_the_phantom_and_keeps_the_rest():
+    owner = {"id": 43762, "first_name": "Jinfei", "last_name": "Sheng"}
+    inserted, rid, _ = _save([["Jinfei", "Sheng"], ["Shengjin", "Fei"], ["Longjiang", "He"]],
+                             owners=[owner], resolve=[178237])
+    assert inserted == [(43762, 7, 1), (178237, 7, 3)]
+    rid.assert_called_once()
+
+
+# ── Name parts ──────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("author, expected", [
+    (["Barbier", "E.B."], ("E.B.", "Barbier")),        # researcher 224652
+    (["Umanskaya", "V.I."], ("V.I.", "Umanskaya")),    # 224667
+    (["E. B.", "Barbier"], ("E. B.", "Barbier")),
+    (["De", "Frahan"], ("", "De Frahan")),             # 787: surname only
+    (["Ben", "Jones"], ("Ben", "Jones")),              # particles that are given names
+    (["Di", "Wang"], ("Di", "Wang")),
+    (["Van", "Nguyen"], ("Van", "Nguyen")),
+    (["Zhiwei", "Unknown"], ("", "Zhiwei")),           # 224963: surname-less, refused
+    (["Author", "Unknown"], ("", "Author")),           # 230445
+])
+def test_split_author(author, expected):
+    assert _split_author(author) == expected
+
+
+def test_unknown_is_a_placeholder():
+    assert is_null_name("Unknown") and is_null_name(" anonymous ")
+    assert is_bad_researcher_name("Zhiwei", "Unknown")
+    assert is_bad_researcher_name("Unknown", "Farber")
+    assert not is_bad_researcher_name("Nan", "Li")
+
+
+# ── One person twice on a paper ─────────────────────────────────────────────
+
+@pytest.mark.parametrize("a, b", [
+    (("On", "Skans"), ("Oskar Nordström", "Skans")),        # 84618 / 12186
+    (("Tingley", "Dustin"), ("Dustin H.", "Tingley")),      # 225172 / 4812
+    (("T.", "Lebarbanchon"), ("Thomas", "Le Barbanchon")),  # 225069 / 20236
+])
+def test_same_paper_author_accepts_the_reported_twins(a, b):
+    assert same_paper_author(*a, *b) and same_paper_author(*b, *a)
+
+
+@pytest.mark.parametrize("a, b", [
+    (("Wang", "Wei"), ("Wei", "Wang")),          # two co-authors are possible
+    (("Li", "Wang"), ("Lei", "Wang")),
+    (("Jo", "Ara"), ("Jonathan", "Ara")),        # a given name, not two initials
+    (("Ma", "Golding"), ("Mary", "Golding")),
+    (("Danilo", "Olivei"), ("Giovanni P.", "Olivei")),
+])
+def test_same_paper_author_keeps_different_people_apart(a, b):
+    assert not same_paper_author(*a, *b)
+
+
+def test_particle_written_together_is_the_same_surname():
+    assert same_person("T.", "Lebarbanchon", "Thomas", "Le Barbanchon")
+    assert same_person("Anna", "Vandenberg", "Anna", "van den Berg")
+    assert not same_person("Anna", "Vandenberg", "Anna", "Berg")
+
+
+# ── Titles and years ────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("raw, expected", [
+    ("Matching Mechanisms and Justiﬁed Envy", "Matching Mechanisms and Justified Envy"),   # paper 672874
+    ("Personal- und Drittmittelausstattung im Ver\u00adgleich", "Personal- und Drittmittelausstattung im Vergleich"),
+    ("A\u200bB Testing", "AB Testing"),
+    ("Cabinet Reshuffles and Parliamentary No\u00adConfidence Motions",
+     "Cabinet Reshuffles and Parliamentary No-Confidence Motions"),
+    ("Lohnlücke zwischen Ost\u00ad und Westdeutschland", "Lohnlücke zwischen Ost- und Westdeutschland"),
+    ("Survey Response and Observed Behavior\u200d: Values", "Survey Response and Observed Behavior: Values"),
+    # mojibake ("Ã\u00ad" is "í") and Persian joiners are left alone
+    ("K prostorovÃ©mu zabezpeÄ\x8denÃ\u00ad VÅ\xa0E", "K prostorovÃ©mu zabezpeÄ\x8denÃ\u00ad VÅ\xa0E"),
+    ("CÃ³ cáº§n khÃ\u00ad háº\u00adu", "CÃ³ cáº§n khÃ\u00ad háº\u00adu"),
+    ("بی\u200cثباتی سیاستهای پولی", "بی\u200cثباتی سیاستهای پولی"),
+])
+def test_clean_title_spells_out_ligatures_and_drops_invisible_characters(raw, expected):
+    assert clean_title(raw) == expected
+
+
+@pytest.mark.parametrize("title, authors, expected", [
+    ("Monotonicity in streaming problems (joint with G. Bergantiños)", [],     # paper 672905
+     "Monotonicity in streaming problems"),
+    ("Home Town Labor Markets and Degree Choice (with Ryan Mather)", [["Ryan", "Mather"]],
+     "Home Town Labor Markets and Degree Choice"),
+    ("Numerical Methods for Macroeconomists (with Julia and Matlab codes)", [["Ana", "Julia"]],
+     "Numerical Methods for Macroeconomists (with Julia and Matlab codes)"),
+    ("Relocation from China (with Chinese Characteristics)", [["Wei", "Chen"]],
+     "Relocation from China (with Chinese Characteristics)"),
+    ("A Paper (with Ryan Mather)", [], "A Paper (with Ryan Mather)"),
+    ("Policies in a Heterogeneous World: (with Robert John McCann)", [["Robert John", "McCann"]],
+     "Policies in a Heterogeneous World"),
+    ("Many-to-Many Matchings, (with Zhenhua Jiao)", [["Zhenhua", "Jiao"]], "Many-to-Many Matchings"),
+])
+def test_strip_coauthor_note(title, authors, expected):
+    assert strip_coauthor_note(title, authors) == expected
+
+
+def test_title_stored_with_its_note_is_renamed_not_duplicated():
+    _, _, cursor = _save([["Juan D.", "Moreno-Ternero"]], resolve=[14863],
+                         title="Monotonicity in streaming problems (joint with G. Bergantiños)")
+    renames = [c.args for c in cursor.execute.call_args_list
+               if c.args[0].startswith("UPDATE papers SET title = %s, title_hash = %s WHERE title_hash")]
+    assert len(renames) == 1 and renames[0][1][0] == "Monotonicity in streaming problems"
+
+
+@pytest.mark.parametrize("year, expected", [
+    ("2082", None), ("2305", None), ("2411", None), (2050, None),   # paper 67547; arXiv YYMM
+    ("2024", "2024"), (None, None), ("n.d.", "n.d."),
+])
+def test_plausible_year(year, expected):
+    assert plausible_year(year) == expected
+
+
+# ── Cristin profile categories ──────────────────────────────────────────────
+
+UIB = """<html><body><h2>Publications</h2>
+<h3>Academic article</h3><ul><li>Smith (2020). Competition law through an Ordoliberal Lens.</li></ul>
+<h3>Media interview</h3><ul><li>(2023). Knuser håp om egen strømpris for utenlandskabler.</li></ul>
+<h3>Other presentation</h3><ul><li>(2026). Introduction to the 10th Athens Conference on EU Energy Law.</li></ul>
+<h3>Lecture</h3><ul><li>(2020). Moderation and Chairing of the Role and Scope of Energy Regulation.</li></ul>
+</body></html>"""
+
+
+def test_cristin_talks_and_interviews_are_dropped():
+    pubs = [{"title": "Competition law through an Ordoliberal Lens"},
+            {"title": "Knuser håp om egen strømpris for utenlandskabler"},
+            {"title": "Introduction to the 10th Athens Conference on EU Energy Law"},
+            {"title": "Moderation and Chairing of the Role and Scope of Energy Regulation"}]
+    kept = [p["title"] for p in drop_media_items(pubs, UIB, "https://www4.uib.no/x")]
+    assert kept == ["Competition law through an Ordoliberal Lens"]

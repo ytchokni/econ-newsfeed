@@ -92,10 +92,11 @@ class TestYearQuality:
             WHERE year IS NOT NULL
               AND year REGEXP '^(19|20)[0-9]{2}$'
               AND (CAST(year AS UNSIGNED) < 1900
-                   OR CAST(year AS UNSIGNED) > YEAR(NOW()) + 2)
+                   OR CAST(year AS UNSIGNED) > YEAR(NOW()) + 1)
             LIMIT 50
             """
         )
+        # Spot-check 19 Dec 2026: "2082", arXiv numbers "2411" (paper_saver.plausible_year).
         assert not rows, "papers with implausible years:\n" + fmt_violations(rows)
 
 
@@ -371,3 +372,26 @@ class TestTextHygiene:
             "WHERE title != TRIM(title) LIMIT 50"
         )
         assert not rows, "titles with leading/trailing whitespace:\n" + fmt_violations(rows)
+
+
+class TestTitleCharacters:
+    """Spot-check 19 Dec 2026: "Justiﬁed" (ligature), "Ver\u00adgleich" (soft
+    hyphen), "(joint with G. Bergantiños)" kept in titles. The saver cleans
+    them now (publication.normalize_title_characters, strip_coauthor_note)."""
+
+    def test_no_ligatures_or_invisible_characters_in_titles(self, db):
+        from backend.pipeline.publication import normalize_title_characters
+        rows = db.fetch_all(
+            "SELECT id, title FROM papers "
+            "WHERE title REGEXP '[\u00ad\u200b\u200c\u200d\u2060\ufeff\ufb00-\ufb06]'"
+        )
+        bad = [r for r in rows if normalize_title_characters(r["title"]) != r["title"]][:50]
+        assert not bad, "titles with ligatures or invisible characters:\n" + fmt_violations(bad)
+
+    def test_no_joint_with_notes_in_titles(self, db):
+        rows = db.fetch_all(
+            "SELECT id, title FROM papers "
+            "WHERE title REGEXP '[(\\[][[:space:]]*joint[[:space:]]+(work[[:space:]]+)?with[[:space:]][^()]*[)\\]][[:space:]]*$' "
+            "LIMIT 50"
+        )
+        assert not rows, "titles ending in a co-author note:\n" + fmt_violations(rows)
