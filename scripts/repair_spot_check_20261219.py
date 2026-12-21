@@ -816,7 +816,19 @@ def _accents(name: str) -> int:
     letters = [c for c in name if c.isalpha() and not c.isascii()]
     if any(not _accented_letter(c) for c in letters):
         return -1
+    # A dotless ı counts only beside other Turkish letters ("Hacıoğlu"), not
+    # as a stray i in "Garcıa".
+    if "\u0131" in letters and not any(c in "şğçöüŞĞÇÖÜİ" for c in letters):
+        return -1
     return len(letters)
+
+
+def _keeps_accents(old: str, new: str) -> bool:
+    """The new spelling keeps every accented letter of the old one
+    ("Ayşe Hümeyra" is not respelled "Ayşé Hûmeyra")."""
+    have = collections.Counter(c for c in new if c.isalpha() and not c.isascii())
+    need = collections.Counter(c for c in old if c.isalpha() and not c.isascii())
+    return not need - have
 
 
 def split_name_twins() -> dict:
@@ -876,7 +888,8 @@ def split_name_twins() -> dict:
         merged = [keep] + [r for r in recs if any(m["dup"] == r["id"] and m["keep"] == keep["id"] for m in merges)]
         accented = max((r for r in merged if _norm_text(_name(r)) == _norm_text(_name(keep))),
                        key=lambda r: (_accents(_name(r)), r["id"] == keep["id"]))
-        if accented["id"] != keep["id"] and _accents(_name(accented)) > max(_accents(_name(keep)), 0):
+        if (accented["id"] != keep["id"] and _accents(_name(accented)) > max(_accents(_name(keep)), 0)
+                and _keeps_accents(_name(keep), _name(accented))):
             renames.append({"id": keep["id"], "old": (keep["first_name"], keep["last_name"]),
                             "new": (accented["first_name"], accented["last_name"])})
     _sample("split_name_twins", merges, lambda m: f"{m['dup']} {m['dup_name']!r} (pubs={m['dup_pubs']}) -> "

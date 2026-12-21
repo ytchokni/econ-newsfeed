@@ -100,3 +100,7 @@ def test_merged_twins_keep_the_accented_spelling():
     # Mojibake and other scripts are never taken as the better spelling.
     for garbled in ("Martina Janఋoková", "Fatih ౚetin", "Ramón Adalid YƱldƱz Akkaya", "Марина Завертяева"):
         assert mod._accents(garbled) == -1
+    assert mod._accents("Gaston Garcıa Zavaleta") == -1 and mod._accents("Birol Kanık") == -1
+    assert mod._accents("Sinem Hacıoğlu Hoke") == 2
+    assert not mod._keeps_accents("Ayşe Hümeyra Bilge", "Ayşé Hûmeyra Bilge")
+    assert mod._keeps_accents("Juan-Andrés Rodriguez", "Juan Andrés Rodríguez")
