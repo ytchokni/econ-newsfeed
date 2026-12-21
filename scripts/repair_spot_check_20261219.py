@@ -73,7 +73,8 @@ import repair_spot_check_20261216 as rsc16  # noqa: E402
 from backend.database import fetch_all, get_connection  # noqa: E402
 from backend.database.papers import compute_title_hash, normalize_title  # noqa: E402
 from backend.enrichment.paper_merge import _CHILD_TABLES  # noqa: E402
-from backend.pipeline.paper_saver import fused_remainder, phantom_byline_positions, plausible_year  # noqa: E402
+from backend.database.identity import same_person  # noqa: E402
+from backend.pipeline.paper_saver import _norm_text, fused_remainder, phantom_byline_positions, plausible_year  # noqa: E402
 from backend.pipeline.publication import (  # noqa: E402
     is_editorial_title, normalize_title_characters, strip_coauthor_note,
 )
@@ -270,6 +271,35 @@ def _authors_by_paper(lo: int, hi: int) -> dict[int, list[dict]]:
     return out
 
 
+def _openalex_authors(papers: set[int]) -> dict[int, list[str]]:
+    out: dict[int, list[str]] = collections.defaultdict(list)
+    ids = sorted(papers)
+    for i in range(0, len(ids), 1000):
+        chunk = ids[i:i + 1000]
+        for r in fetch_all(f"SELECT paper_id, display_name FROM openalex_coauthors WHERE paper_id IN "
+                           f"({','.join(['%s'] * len(chunk))})", tuple(chunk)):
+            out[r["paper_id"]].append(r["display_name"])
+    return out
+
+
+def _split_display(name: str) -> tuple[str, str]:
+    words = name.split()
+    return (" ".join(words[:-1]), words[-1]) if len(words) > 1 else ("", name)
+
+
+def _same_display_name(a: str, b: str) -> bool:
+    if _norm_text(a).replace(" ", "") == _norm_text(b).replace(" ", ""):
+        return True
+    (fa, la), (fb, lb) = _split_display(a), _split_display(b)
+    return bool(fa and fb) and same_person(fa, la, fb, lb)
+
+
+def _doubled(name: str) -> bool:
+    words = _norm_text(name).split()
+    half = len(words) // 2
+    return len(words) % 2 == 0 and half > 0 and words[:half] == words[half:]
+
+
 def phantom_bylines() -> dict:
     """paper_saver.phantom_byline_positions over stored papers. The owners are
     the paper's authors who track a page (their tracked URLs give the
@@ -298,14 +328,24 @@ def phantom_bylines() -> dict:
                 rest = fused_remainder(byline, i, owners) if why == "fused" else None
                 todo.append({"paper": pid, "drop": a["id"], "name": _name(a), "why": why,
                              "owner": [_name(o) for o in owners][:2], "rest": list(rest) if rest else None})
+    # OpenAlex's author list of the paper is the independent check: a fused
+    # name it lists as one author ("Bernhard Clemm von Hohenberg") is a
+    # person, unless it is one name written twice ("Anton Tsoy Anton Tsoy").
+    openalex = _openalex_authors({t["paper"] for t in todo if t["why"] == "fused"})
+    held = [t for t in todo if t["why"] == "fused" and not _doubled(t["name"])
+            and any(_same_display_name(t["name"], n) for n in openalex.get(t["paper"], []))]
+    todo = [t for t in todo if t not in held]
     # A fused record whose every paper leaves the same one other person
-    # ("Fabio Trojani C. Ortelli" -> C. Ortelli) is renamed, not unlinked.
+    # ("Fabio Trojani C. Ortelli" -> C. Ortelli) is renamed, not unlinked,
+    # but only if OpenAlex lists that person on one of its papers: "Anibal
+    # Emiliano Da Silva" leaves "Da Silva", which is nobody. Unconfirmed
+    # ones are left as they are, for review.
     rows_of: dict[int, list[dict]] = collections.defaultdict(list)
     for t in todo:
         rows_of[t["drop"]].append(t)
     # Only to a name no visible record has: a namesake would be a new twin.
     people = _people(list(rows_of))
-    renames = []
+    renames, held_renames = [], []
     for rid, rows in rows_of.items():
         rests = {tuple(t["rest"]) if t["rest"] else None for t in rows}
         if len(rests) == 1 and None not in rests and people[rid]["n_pubs"] == len(rows):
@@ -315,10 +355,19 @@ def phantom_bylines() -> dict:
             if fetch_all("""SELECT 1 FROM researchers WHERE first_name = %s AND last_name = %s
                             AND hidden = FALSE LIMIT 1""", (first, last)):
                 continue
-            renames.append({"id": rid, "old": (people[rid]["first_name"], people[rid]["last_name"]),
-                            "new": (first, last)})
+            old = (people[rid]["first_name"], people[rid]["last_name"])
+            authors = [n for t in rows for n in openalex.get(t["paper"], [])]
+            if not any(_same_display_name(f"{first} {last}", n) for n in authors):
+                held_renames.append({"id": rid, "old": old, "new": (first, last)})
+                continue
+            renames.append({"id": rid, "old": old, "new": (first, last)})
     renamed = {r["id"] for r in renames}
-    todo = [t for t in todo if t["drop"] not in renamed]
+    kept = {r["id"] for r in held_renames}
+    todo = [t for t in todo if t["drop"] not in renamed and t["drop"] not in kept]
+    _sample("phantom_bylines_held", held, lambda t: f"paper {t['paper']}: keep {t['drop']} {t['name']!r} "
+                                                   "(OpenAlex lists it as one author)")
+    _sample("phantom_bylines_held_renames", held_renames,
+            lambda r: f"keep {r['id']} {' '.join(r['old'])!r} (not {' '.join(r['new'])!r}: unconfirmed)")
     _sample("phantom_bylines_renamed", renames,
             lambda r: f"rename {r['id']} {' '.join(r['old'])!r} -> {' '.join(r['new'])!r}")
     by_why = collections.Counter(t["why"] for t in todo)
@@ -336,6 +385,7 @@ def phantom_bylines() -> dict:
         rri._write(f"authorship {t['paper']}/{t['drop']}",
                    lambda cur, t=t: _delete_authorship(cur, t["paper"], t["drop"]))
     return {"rows": len(todo), "records": len(records), "renamed": len(renames),
+            "held_one_author": len(held), "held_renames": len(held_renames),
             **{f"rows_{k}": v for k, v in by_why.items()}}
 
 
