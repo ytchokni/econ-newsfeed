@@ -269,6 +269,14 @@ def test_owner_handle_contracted_from_the_surname_is_a_phantom():
     assert phantom_byline_positions(byline, owners, "https://svemanfre.github.io/research/") == {1: "handle"}
 
 
+def test_given_names_before_another_record_are_not_a_second_person():
+    # paper 11859: "Mohammad R Jahan-Parvar" next to a "Jahan Parvar" record
+    byline = _byline(("Mohammad R", "Jahan-Parvar"), ("Jahan", "Parvar"), ("Anna", "Smith"))
+    assert phantom_byline_positions(byline, [], "https://x.org") == {}
+    byline = _byline(("Michael Jeffrey Andrews", "Lauren Russell"), ("Lauren", "Russell"))
+    assert phantom_byline_positions(byline, [], "https://x.org") == {0: "fused"}
+
+
 def test_fused_name_keeps_the_one_other_person():
     from backend.pipeline.paper_saver import fused_remainder
     # 233696 "Fabio Trojani C. Ortelli" on paper 695591

@@ -582,10 +582,22 @@ def phantom_byline_positions(byline: list, owners: list[dict], url: str) -> dict
             continue
         for j, other in full_names:
             n = len(other)
-            if j != i and len(tokens) >= n + 2 and any(tokens[k:k + n] == other for k in range(len(tokens) - n + 1)):
+            if j != i and len(tokens) >= n + 2 and any(
+                    tokens[k:k + n] == other and _another_person_left(tokens, k, n)
+                    for k in range(len(tokens) - n + 1)):
                 out[i] = 'fused'
                 break
     return out
+
+
+def _another_person_left(tokens: list[str], k: int, n: int) -> bool:
+    """Whether the words around another name at tokens[k:k+n] can be a second
+    person. Before a name at the end they must hold two full words: "Mohammad
+    R" + "Jahan Parvar" is one person's given names, "Michael Jeffrey Andrews"
+    + "Lauren Russell" is two people."""
+    if k + n < len(tokens):
+        return True
+    return sum(1 for t in tokens[:k] if len(t) > 1) >= 2
 
 
 def fused_remainder(byline: list, idx: int, owners: list[dict]) -> tuple[str, str] | None:
