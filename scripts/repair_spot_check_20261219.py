@@ -301,12 +301,16 @@ def phantom_bylines() -> dict:
     rows_of: dict[int, list[dict]] = collections.defaultdict(list)
     for t in todo:
         rows_of[t["drop"]].append(t)
+    # Only to a name no visible record has: a namesake would be a new twin.
     people = _people(list(rows_of))
     renames = []
     for rid, rows in rows_of.items():
         rests = {tuple(t["rest"]) if t["rest"] else None for t in rows}
         if len(rests) == 1 and None not in rests and people[rid]["n_pubs"] == len(rows):
             first, last = next(iter(rests))
+            if fetch_all("""SELECT 1 FROM researchers WHERE first_name = %s AND last_name = %s
+                            AND hidden = FALSE LIMIT 1""", (first, last)):
+                continue
             renames.append({"id": rid, "old": (people[rid]["first_name"], people[rid]["last_name"]),
                             "new": (first, last)})
     renamed = {r["id"] for r in renames}

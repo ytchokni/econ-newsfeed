@@ -591,7 +591,9 @@ def phantom_byline_positions(byline: list, owners: list[dict], url: str) -> dict
 def fused_remainder(byline: list, idx: int, owners: list[dict]) -> tuple[str, str] | None:
     """The one other person in a fused byline name: "Fabio Trojani C. Ortelli"
     next to Fabio Trojani -> ("C.", "Ortelli"). None unless what is left after
-    removing another author's (or the owner's) full name is exactly two words."""
+    removing another author's (or the owner's) full name is exactly two words
+    naming nobody else on the byline ("Corinne Low Low Corinne" is one person
+    twice)."""
     first, last = byline[idx][0], byline[idx][1]
     words = f"{first} {last}".split()
     norm = [_norm_text(w) for w in words]
@@ -605,9 +607,12 @@ def fused_remainder(byline: list, idx: int, owners: list[dict]) -> tuple[str, st
         for k in range(len(norm) - n + 1):
             if norm[k:k + n] == target:
                 rest = words[:k] + words[k + n:]
-                if len(rest) == 2 and all(_norm_text(w) for w in rest):
-                    return rest[0], rest[1]
-                return None
+                if len(rest) != 2 or not all(_norm_text(w) for w in rest):
+                    return None
+                rest_key = sorted(_norm_text(w) for w in rest)
+                if any(sorted(_norm_text(w) for w in o.split()) == rest_key for o in others):
+                    return None
+                return rest[0], rest[1]
     return None
 
 

@@ -275,6 +275,12 @@ def test_fused_name_keeps_the_one_other_person():
     byline = _byline(("Fabio", "Trojani"), ("Fabio Trojani", "C. Ortelli"))
     assert phantom_byline_positions(byline, [], "https://x.org") == {1: "fused"}
     assert fused_remainder(byline, 1, []) == ("C.", "Ortelli")
+    # The leftover is the same person reversed, or another author: nothing to keep.
+    byline = _byline(("Corinne", "Low"), ("Corinne Low Low", "Corinne"))
+    assert fused_remainder(byline, 1, []) is None
+    byline = _byline(("Dimitris", "Papanikolaou"), ("Dimitris Papanikolaou Andrea", "Eisfeldt"),
+                     ("Andrea", "Eisfeldt"))
+    assert fused_remainder(byline, 1, []) is None
     # Two people left over: nothing to keep.
     byline = _byline(("Verónica", "Amarante"), ("Verónica Amarante Andrés Rius", "Andrea Vigorito"))
     assert fused_remainder(byline, 1, []) is None
