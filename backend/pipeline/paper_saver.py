@@ -541,6 +541,28 @@ def _url_handles(url: str) -> set[str]:
     return out
 
 
+def _handle_fits_owner(handle: str, owners: list[dict]) -> bool:
+    """Whether what a URL handle holds besides the owner's surname can be the
+    owner's given name or initials: "svemanfre" for Sveva Manfredi,
+    "oavilamo" for Óscar Ávila. "yamingcao" tracked for Yongquan Cao, or
+    "lombardimichele" for Maria Lombardi, is another person's page filed
+    under the wrong record: the "Yaming Cao" on its byline is real."""
+    for owner in owners:
+        rest = handle
+        for w in _norm_text(owner.get('last_name') or '').split():
+            if len(w) >= 3 and w not in _HANDLE_PARTICLES:
+                for piece in (w, w[:5]):
+                    if piece in rest:
+                        rest = rest.replace(piece, '', 1)
+                        break
+        if len(rest) <= 3:
+            return True
+        given = [w for w in _norm_text(owner.get('first_name') or '').split() if w]
+        if any(rest.startswith(g[:3]) or g.startswith(rest[:3]) for g in given if len(g) >= 3):
+            return True
+    return False
+
+
 def phantom_byline_positions(byline: list, owners: list[dict], url: str) -> dict[int, str]:
     """Byline positions that are not a person: {index: reason}.
 
@@ -561,7 +583,8 @@ def phantom_byline_positions(byline: list, owners: list[dict], url: str) -> dict
     # (its first five letters: "svemanfre" for Sveva Manfredi).
     surname_words = {w[:5] for o in owners for w in _norm_text(o.get('last_name') or '').split()
                      if len(w) >= 3 and w not in _HANDLE_PARTICLES}
-    handles = {h for h in (_url_handles(url) if owners else set()) if any(w in h for w in surname_words)}
+    handles = {h for h in (_url_handles(url) if owners else set())
+               if any(w in h for w in surname_words) and _handle_fits_owner(h, owners)}
     owner_spellings = set()
     for owner in owners:
         owner_spellings |= _name_spellings(owner.get('first_name') or '', owner.get('last_name') or '')
