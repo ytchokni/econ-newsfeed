@@ -20,7 +20,7 @@ from backend.pipeline.paper_saver import same_paper_author
      "The digitalization of China's agriculture: Status quo and economic implications"),
 ])
 def test_spellings_of_one_title(a, b):
-    assert spelling_variant_title(a, b)
+    assert spelling_variant_title(a, b, {})
 
 
 @pytest.mark.parametrize("a, b", [
@@ -37,7 +37,7 @@ def test_spellings_of_one_title(a, b):
     ("Firm Wages", "Farm Wages"),
 ])
 def test_different_titles(a, b):
-    assert not spelling_variant_title(a, b)
+    assert not spelling_variant_title(a, b, {})
 
 
 def test_spelling_variants_merge_only_with_the_same_authors():
@@ -45,8 +45,8 @@ def test_spelling_variants_merge_only_with_the_same_authors():
          "doi": None, "openalex_id": None}
     b = {"title": "Does Information about Legal Migration Pathways Reduce Irregular Migration Aspirations?",
          "doi": "10.2139/ssrn.5353691", "openalex_id": "W4412942091"}
-    assert _compatible_identity({**a, "author_ids": [2, 136, 137]}, {**b, "author_ids": [2, 136, 137]})
-    assert not _compatible_identity({**a, "author_ids": [2, 136]}, {**b, "author_ids": [2, 137]})
+    assert _compatible_identity({**a, "author_ids": [2, 136, 137]}, {**b, "author_ids": [2, 136, 137]}, {})
+    assert not _compatible_identity({**a, "author_ids": [2, 136]}, {**b, "author_ids": [2, 137]}, {})
 
 
 def test_one_full_name_split_in_two_places_is_one_author():
@@ -56,3 +56,27 @@ def test_one_full_name_split_in_two_places_is_one_author():
     assert same_paper_author("Steven L.", "Fullerton", "Steven", "L. Fullerton")
     # Short names are left to the usual rules.
     assert not same_paper_author("Li", "Na", "Lin", "A")
+
+
+@pytest.mark.parametrize("a, b", [
+    ("Rural Counties and the Growth of Manufacturing Employment", "Rural Countries and the Growth of Manufacturing Employment"),
+    ("Patent Leave and the Labor Supply of Young Mothers in Europe", "Parent Leave and the Labor Supply of Young Mothers in Europe"),
+    ("Prices and Incentives in Research Tournaments for Innovation", "Prizes and Incentives in Research Tournaments for Innovation"),
+    ("Lending Standards and the Business Cycle in Advanced Economies", "Landing Standards and the Business Cycle in Advanced Economies"),
+])
+def test_one_edit_between_two_real_words_is_not_a_typo(a, b):
+    from backend.enrichment.paper_merge import spelling_variant_kind, title_vocabulary
+    others = ["Counties", "Countries", "Patent", "Parent", "Prices", "Prizes", "Lending", "Landing"] * 3
+    vocabulary = title_vocabulary(others)
+    assert spelling_variant_kind(a, b, vocabulary) == "real_words"
+    assert not spelling_variant_title(a, b, vocabulary)
+    # Without a vocabulary the typo path is off altogether.
+    assert not spelling_variant_title(a, b)
+
+
+def test_a_rare_misspelling_is_still_a_typo():
+    from backend.enrichment.paper_merge import title_vocabulary
+    vocabulary = title_vocabulary(["Migration and Pathways"] * 5 + ["Legal Migratio Pathways"])
+    assert spelling_variant_title(
+        "Does Information about Legal Migratio Pathways Reduce Irregular Migration Aspirations?",
+        "Does Information about Legal Migration Pathways Reduce Irregular Migration Aspirations?", vocabulary)

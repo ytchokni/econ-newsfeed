@@ -73,7 +73,7 @@ import repair_spot_check_20261216 as rsc16  # noqa: E402
 from backend.database import fetch_all, get_connection  # noqa: E402
 from backend.database.papers import compute_title_hash, normalize_title  # noqa: E402
 from backend.enrichment.paper_merge import (  # noqa: E402
-    _CHILD_TABLES, _STATUS_RANK, _compatible_identity, _connected_groups,
+    _CHILD_TABLES, _STATUS_RANK, _compatible_identity, _connected_groups, spelling_variant_kind, title_vocabulary,
 )
 from backend.database.identity import same_person  # noqa: E402
 from backend.pipeline.paper_saver import _letters, _norm_text, fused_remainder, phantom_byline_positions, plausible_year  # noqa: E402
@@ -863,8 +863,13 @@ def title_variants() -> dict:
     top = fetch_all("SELECT MAX(id) AS m FROM papers")[0]["m"] or 0
     by_authors: dict[tuple, list[int]] = collections.defaultdict(list)
     papers: dict[int, dict] = {}
+    vocabulary: dict[str, int] = {}
     for lo in range(0, top + 1, 20000):
         log.info("  papers %d-%d of %d", lo, lo + 19999, top)
+        batch = title_vocabulary(r["title"] for r in fetch_all(
+            "SELECT title FROM papers WHERE id BETWEEN %s AND %s", (lo, lo + 19999)))
+        for word, n in batch.items():
+            vocabulary[word] = vocabulary.get(word, 0) + n
         for pid, authors in _authors_by_paper(lo, lo + 19999).items():
             if len(authors) >= 2:
                 by_authors[tuple(sorted({a["id"] for a in authors}))].append(pid)
@@ -873,14 +878,19 @@ def title_variants() -> dict:
         for r in fetch_all(f"SELECT id, title, status, doi, openalex_id FROM papers WHERE id IN ({_ph(chunk)})",
                            tuple(chunk)):
             papers[r["id"]] = r
-    pairs = []
+    pairs, flagged = [], []
     for authors, ps in by_authors.items():
         ps = [p for p in ps if p in papers]
         for i, a in enumerate(ps):
             for b in ps[i + 1:]:
                 pa, pb = papers[a], papers[b]
-                if _compatible_identity({**pa, "author_ids": list(authors)}, {**pb, "author_ids": list(authors)}):
+                if spelling_variant_kind(pa["title"], pb["title"], vocabulary) == "real_words":
+                    flagged.append({"a": a, "b": b, "a_title": pa["title"], "b_title": pb["title"]})
+                elif _compatible_identity({**pa, "author_ids": list(authors)}, {**pb, "author_ids": list(authors)},
+                                          vocabulary):
                     pairs.append([a, b])
+    _sample("title_variants_real_words", flagged,
+            lambda f: f"keep apart {f['a']} {f['a_title'][:70]!r} / {f['b']} {f['b_title'][:70]!r}")
     todo = []
     for group in _connected_groups(pairs):
         keep = max(group, key=lambda p: (bool(papers[p]["doi"]), bool(papers[p]["openalex_id"]),
@@ -891,7 +901,7 @@ def title_variants() -> dict:
     for t in todo:
         rri._write(f"papers {t['dup']} -> {t['keep']}",
                    lambda cur, t=t: _merge_papers(cur, t["keep"], t["dup"], None, None))
-    return {"merges": len(todo)}
+    return {"merges": len(todo), "kept_apart_real_words": len(flagged)}
 
 
 def merge_papers() -> dict:
