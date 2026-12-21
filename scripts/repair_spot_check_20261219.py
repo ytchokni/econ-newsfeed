@@ -9,7 +9,9 @@ Generic (same rules as the pipeline):
                         repair_null_surnames with the new placeholders): merged, renamed or hidden
   phantom_bylines       co-author records that are the page owner's name or URL handle split
                         into another name ("Shengjin Fei" on Jinfei Sheng's papers), or several
-                        people run into one name: their authorship rows on those papers go
+                        people run into one name: their authorship rows on those papers go; a
+                        fused record that always leaves the same one other person is renamed
+                        to that person ("Fabio Trojani C. Ortelli" -> "C. Ortelli")
   initials_surnames     surname-first bylines stored with initials as the surname ("Heal G.R."
                         -> "G. R. Heal"); untracked records only
   paper_author_twins    one person twice on a paper (the 16 Dec step, now with glued initials
@@ -26,11 +28,13 @@ Explicit (reviewed findings):
   merge_researchers     one person under several records (Chad/Charles I. Jones, Ruodo/Ruodu Wang, ...)
   rename_researchers    folded, garbled or swapped names (Bańbura, Artūras Juodis, "Kim Kunhyui")
   unlink_authors        namesakes and misread bylines on single papers (Valente on a neurology paper)
+  add_owners            the page owner on a paper left with no authors (411135)
   non_personal_pages    the ECB homepage, an IGIDR listing, ULPGC group lists and a tax blog
                         tracked as personal pages: deactivated; the owner's order-0 credit on
                         papers only those pages list is removed, and papers left with no
                         tracked author are deleted
-  non_papers            news lines and bio sentences stored as papers ("Our paper on ...")
+  non_papers            news lines, bio sentences, an editorial, a dissertation, courses and a
+                        magazine piece stored as papers
   merge_papers          working paper and article, or two titles of one paper
   paper_fields          venue, year and status corrections
   wrong_openalex_ids    OpenAlex author IDs of namesakes (1937 Jie Bai, 215 Yuyang Jiang)
@@ -67,7 +71,7 @@ import repair_spot_check_20261216 as rsc16  # noqa: E402
 from backend.database import fetch_all, get_connection  # noqa: E402
 from backend.database.papers import compute_title_hash, normalize_title  # noqa: E402
 from backend.enrichment.paper_merge import _CHILD_TABLES  # noqa: E402
-from backend.pipeline.paper_saver import phantom_byline_positions, plausible_year  # noqa: E402
+from backend.pipeline.paper_saver import fused_remainder, phantom_byline_positions, plausible_year  # noqa: E402
 from backend.pipeline.publication import normalize_title_characters, strip_coauthor_note  # noqa: E402
 from backend.pipeline.section_filter import drop_media_items  # noqa: E402
 
@@ -140,6 +144,14 @@ RESEARCHER_MERGES = [
     (9, 787, "de Frahan", "Frahan"),                        # "De Frahan", paper 202
     (17769, 148819, "Vejlin", "Majlund Vejlin"),    # 367949
     (79964, 143724, "Suleman", "Suleman"),                  # "M. T. Suleman", 696674
+    # 20-21 Dec
+    (788, 774, "Vestad", "Vested"),                         # paper 144; OpenAlex has one Vestad
+    (788, 780, "Vestad", "L. Vestad"),
+    (9, 771, "de Frahan", "Henry de Frahan"),               # paper 144
+    (9, 779, "de Frahan", "Henry De-Frahan"),
+    (104817, 234193, "Miller", "Miller"),                   # "Luker" Miller, 699339
+    (37815, 234206, "Manfredi", "Fre"),                     # "Sveman Fre": svemanfre.github.io, 699983, 542226
+    (104449, 158684, "Kim", "Kim"),                         # Madeline H. Kim, 244549
 ]
 
 # id -> (stored first, stored last, new first, new last)
@@ -156,6 +168,8 @@ RESEARCHER_RENAMES = {
     214418: ("Vibuthi", "Mendiratta", "Vibhuti", "Mendiratta"),
     179842: ("Laura-Dona", "Capotä", "Laura-Dona", "Capotă"),
     20517: ("Vorada  대해서", "Limjaroenrat", "Vorada", "Limjaroenrat"),
+    233696: ("Fabio Trojani", "C. Ortelli", "Claudio", "Ortelli"),   # 695591; OpenAlex: Claudio Ortelli
+    67852: ("A (Anne)", "Opschoor", "Anne", "Opschoor"),     # 275330
 }
 
 # (paper, researcher): the record is someone else, or the byline was misread
@@ -171,6 +185,14 @@ UNLINKS = [
 ]
 # (paper, wrong researcher, right researcher): the authorship row moves
 RELINKS = [(245798, 85511, 19472)]   # "Kim, S." on Soobin Kim's own page, not Se-Jik Kim
+# (record, owner): unlink the record from every paper the owner is also on.
+# "Julia Peter" is J. Peter Nilsson's byline misread (16 of its 17 papers);
+# an untracked "Peter Nilsson" twin sits on paper 187275 (its other paper is
+# a namesake's medical article).
+UNLINK_NEXT_TO = [(168468, 225070), (229663, 225070)]
+# (paper, researcher): a paper with no authors left, listed only on this
+# owner's page (411135, "Signaling ideology through consumption").
+ADD_OWNERS = [(411135, 49962)]
 
 # researcher_urls ids that are not the owner's page
 NON_PERSONAL_URLS = {
@@ -180,7 +202,11 @@ NON_PERSONAL_URLS = {
     6626: 11239,                                                    # updatestax.com
 }
 
-NON_PAPERS = [559981, 697009, 81705, 697003, 697004, 240631, 240632, 68751, 71360, 80199, 94694]
+NON_PAPERS = [559981, 697009, 81705, 697003, 697004, 240631, 240632, 68751, 71360, 80199, 94694,
+              702626,           # an editorial introduction
+              701747,           # the owner's PhD dissertation
+              703065, 703066,   # courses (events 19329, 19330)
+              678540]           # an MIT Sloan Management Review magazine piece among op-eds
 
 # (keep, duplicate, title for the kept row or None, venue or None)
 PAPER_MERGES = [
@@ -202,13 +228,21 @@ PAPER_FIELDS = {
     # Klein's page lists it as a working paper; Pappa's under work in progress.
     410932: {"status": ("accepted", "work_in_progress"),
              "venue": ("American Economic Journal: Macroeconomics", None)},
+    # 20-21 Dec
+    696232: {"venue": ("J ournal of Financial Economics", "Journal of Financial Economics"),
+             "year": ("2026", "2025")},                    # vol. 163
+    427806: {"venue": ("KRTK-KTI Working Papers", None)},  # R&R; the series is not the journal
+    90021: {"status": ("published", "working_paper"),       # Crossref: OECD Economics Department WP
+            "venue": ("OECD Economic Journal", "OECD Economics Department Working Papers")},
 }
 
 WRONG_OPENALEX_IDS = {1937: "A5024191864", 215: "A5058689861"}
 AFFILIATIONS = {1937: ("Liaoning University", "Harvard Kennedy School")}
 
 # feed event -> paper; the source shows these are not new / not accepted
-FALSE_EVENTS = {17715: 551616, 18926: 674154, 17710: 410932}
+FALSE_EVENTS = {17715: 551616, 18926: 674154, 17710: 410932,
+                19343: 703473,   # new_paper for a study the page dates 2024
+                19084: 340578}   # "accepted" into an edited volume, not a journal
 
 
 # ------------------------------------------------------------------ generic
@@ -256,18 +290,42 @@ def phantom_bylines() -> dict:
                 a = authors[i]
                 if a["id"] in urls_of:
                     continue
+                rest = fused_remainder(byline, i, owners) if why == "fused" else None
                 todo.append({"paper": pid, "drop": a["id"], "name": _name(a), "why": why,
-                             "owner": [_name(o) for o in owners][:2]})
+                             "owner": [_name(o) for o in owners][:2], "rest": list(rest) if rest else None})
+    # A fused record whose every paper leaves the same one other person
+    # ("Fabio Trojani C. Ortelli" -> C. Ortelli) is renamed, not unlinked.
+    rows_of: dict[int, list[dict]] = collections.defaultdict(list)
+    for t in todo:
+        rows_of[t["drop"]].append(t)
+    people = _people(list(rows_of))
+    renames = []
+    for rid, rows in rows_of.items():
+        rests = {tuple(t["rest"]) if t["rest"] else None for t in rows}
+        if len(rests) == 1 and None not in rests and people[rid]["n_pubs"] == len(rows):
+            first, last = next(iter(rests))
+            renames.append({"id": rid, "old": (people[rid]["first_name"], people[rid]["last_name"]),
+                            "new": (first, last)})
+    renamed = {r["id"] for r in renames}
+    todo = [t for t in todo if t["drop"] not in renamed]
+    _sample("phantom_bylines_renamed", renames,
+            lambda r: f"rename {r['id']} {' '.join(r['old'])!r} -> {' '.join(r['new'])!r}")
     by_why = collections.Counter(t["why"] for t in todo)
     records = collections.Counter(t["drop"] for t in todo)
     log.info("  %d authorship rows (%s) on %d papers; %d records", len(todo), dict(by_why),
              len({t['paper'] for t in todo}), len(records))
     _sample("phantom_bylines", todo, lambda t: f"paper {t['paper']}: drop {t['drop']} {t['name']!r} "
                                                f"({t['why']}; owner {t['owner']})")
+    def rename(cur, r):
+        _set(cur, "researchers", "first_name", r["id"], r["old"][0], r["new"][0])
+        _set(cur, "researchers", "last_name", r["id"], r["old"][1], r["new"][1])
+    for r in renames:
+        rri._write(f"rename {r['id']}", lambda cur, r=r: rename(cur, r))
     for t in todo:
         rri._write(f"authorship {t['paper']}/{t['drop']}",
                    lambda cur, t=t: _delete_authorship(cur, t["paper"], t["drop"]))
-    return {"rows": len(todo), "records": len(records), **{f"rows_{k}": v for k, v in by_why.items()}}
+    return {"rows": len(todo), "records": len(records), "renamed": len(renames),
+            **{f"rows_{k}": v for k, v in by_why.items()}}
 
 
 def paper_author_twins() -> dict:
@@ -313,8 +371,8 @@ def cristin_items() -> dict:
 _TITLE_SUSPECTS = ("[\u00ad\u200b\u200c\u200d\u2060\ufeff\ufb00-\ufb06]|\\([[:space:]]*(joint[[:space:]]+(work[[:space:]]+)?)?with[[:space:]]")
 
 
-# A character read in the wrong encoding as "²" (a soft hyphen, ü, a hyphen);
-# the intended word is clear from the rest of the title.
+# A character read in the wrong encoding as "²" (a soft hyphen, ü, a hyphen)
+# or a stray space; the intended word is clear from the rest of the title.
 TITLE_FIXES = {
     556767: ("Personal- und Drittmittelausstattung sächsischer Forschungseinrichtungen im Ver²gleich",
              "Personal- und Drittmittelausstattung sächsischer Forschungseinrichtungen im Vergleich"),
@@ -324,6 +382,7 @@ TITLE_FIXES = {
              "GDP Deflator vis-à-vis other Price Indices in India: An Exploratory Study"),
     556903: ("Risk-to bu²ffer: setting cyclical and structural banks capital requirements through stress test",
              "Risk-to buffer: setting cyclical and structural banks capital requirements through stress test"),
+    695591: ("Robust Efficient Method of Moment s", "Robust Efficient Method of Moments"),
 }
 
 
@@ -459,6 +518,11 @@ def initials_surnames() -> dict:
 
 def unlink_authors() -> dict:
     pairs = UNLINKS + [(p, wrong) for p, wrong, _ in RELINKS]
+    for record, owner in UNLINK_NEXT_TO:
+        pairs += [(r["p"], record) for r in fetch_all(
+            """SELECT a.publication_id AS p FROM authorship a
+               JOIN authorship b ON b.publication_id = a.publication_id AND b.researcher_id = %s
+               WHERE a.researcher_id = %s""", (owner, record))]
     rows = fetch_all(
         f"""SELECT a.id, a.publication_id AS p, a.researcher_id AS r, r.first_name, r.last_name
             FROM authorship a JOIN researchers r ON r.id = a.researcher_id
@@ -482,6 +546,26 @@ def unlink_authors() -> dict:
     for t in todo:
         rri._write(f"authorship {t['p']}/{t['r']}", lambda cur, t=t: write(cur, t))
     return {"rows": len(todo), "already_gone": len(already)}
+
+
+def add_owners() -> dict:
+    """Attach the page owner to a paper left with no authors at all."""
+    todo, skipped = [], []
+    for pid, rid in ADD_OWNERS:
+        n = fetch_all("SELECT COUNT(*) AS n FROM authorship WHERE publication_id = %s", (pid,))[0]["n"]
+        listed = fetch_all("""SELECT 1 FROM paper_urls pu JOIN researcher_urls ru ON ru.url = pu.url
+                              WHERE pu.paper_id = %s AND ru.researcher_id = %s LIMIT 1""", (pid, rid))
+        (todo if n == 0 and listed else skipped).append({"paper": pid, "researcher": rid, "authors_now": n})
+    _sample("add_owners", todo, lambda t: f"paper {t['paper']}: add owner {t['researcher']} at order 0")
+    _sample("add_owners_skipped", skipped, lambda t: f"skip paper {t['paper']}: {t['authors_now']} authors now")
+
+    def write(cur, t):
+        cur.execute("INSERT INTO authorship (researcher_id, publication_id, author_order) VALUES (%s, %s, 0)",
+                    (t["researcher"], t["paper"]))
+        rri._group().append(["added", "authorship", [cur.lastrowid]])
+    for t in todo:
+        rri._write(f"owner of {t['paper']}", lambda cur, t=t: write(cur, t))
+    return {"added": len(todo), "skipped": len(skipped)}
 
 
 def non_personal_pages() -> dict:
@@ -656,7 +740,7 @@ def false_events() -> dict:
 
 
 STEP_ORDER = [placeholder_names, merge_researchers, rename_researchers, unlink_authors, phantom_bylines,
-              initials_surnames, paper_author_twins, non_personal_pages, non_papers, cristin_items, merge_papers,
+              initials_surnames, paper_author_twins, add_owners, non_personal_pages, non_papers, cristin_items, merge_papers,
               title_characters, future_years, paper_fields, wrong_openalex_ids, false_events]
 STEPS = [fn.__name__ for fn in STEP_ORDER]
 

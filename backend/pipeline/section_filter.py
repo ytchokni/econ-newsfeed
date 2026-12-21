@@ -35,7 +35,9 @@ MEDIA_HEADING_RE = re.compile(
     # and outreach under these category headings next to "Academic article".
     r"|media\s+feature\s+articles?|(?:conference\s+)?lectures?|conference\s+posters?|other\s+presentations?"
     r"|popular\s+scien(?:ce|tific)\s+articles?|editorial\s*/\s*leader\s+articles?"
-    r"|letters?\s+to\s+the\s+editor|journal\s+reviews?|master[\'’]?s\s+thes[ie]s)",
+    r"|letters?\s+to\s+the\s+editor|journal\s+reviews?|master[\'’]?s\s+thes[ie]s"
+    # Course lists ("Teaching: Dynamic Optimization workshops (PhD)").
+    r"|teaching(?:\s+(?:experience|activities))?|courses(?:\s+taught)?|(?:undergraduate|graduate)\s+courses)",
     re.IGNORECASE,
 )
 

@@ -337,6 +337,11 @@ def _undo_op(cur, op: list) -> None:
             cur.execute(f"DELETE FROM `{table}` WHERE researcher_id = %s AND `{key}` = %s", (canonical, k))
         for r in rows:
             _insert(cur, table, r, ignore=True)
+    elif kind == "added":
+        # Rows the repair inserted: undo deletes them.
+        _, table, ids = op
+        for row_id in ids:
+            cur.execute(f"DELETE FROM `{table}` WHERE id = %s", (row_id,))
     elif kind == "insert":
         _, table, rows = op
         for r in rows:

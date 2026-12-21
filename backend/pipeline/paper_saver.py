@@ -492,6 +492,11 @@ def _split_author(author) -> tuple[str, str]:
     # surname is never only dotted initials.
     if _DOTTED_INITIALS.fullmatch(last.strip()) and not _DOTTED_INITIALS.fullmatch(first.strip()):
         first, last = last.strip(), first.strip()
+    # An initial with the full name in brackets, as Tinbergen Institute
+    # bylines write it: "A (Anne) Opschoor" -> Anne.
+    bracketed = _BRACKETED_GIVEN.fullmatch(first.strip())
+    if bracketed:
+        first = bracketed.group(1).strip()
     # A particle read as the given name ("De" + "Frahan"): a surname-only
     # byline, which get_researcher_id refuses. Particles that are also given
     # names (Ben, Di, Le, Van, Da) are not listed.
@@ -500,6 +505,7 @@ def _split_author(author) -> tuple[str, str]:
     return strip_repeated_surname(first, last), last
 
 
+_BRACKETED_GIVEN = re.compile(r'(?:[^\W\d_]\.?\s*){1,3}\(\s*([^\W\d_][^()]*?)\s*\)')
 _PARTICLE_ONLY_GIVEN = frozenset({"de", "del", "della", "der", "des", "von", "dos", "das", "den", "ten", "ter"})
 _DOTTED_INITIALS = re.compile(r'(?:[^\W\d_]\.\s*-?\s*){1,3}')
 
@@ -552,7 +558,8 @@ def phantom_byline_positions(byline: list, owners: list[dict], url: str) -> dict
     names = [(i, b[0], b[1]) for i, b in enumerate(byline) if b and b[0] and b[1]]
     # A handle counts only if it holds one of the owner's surname words: a
     # page tracked for the wrong person must not drop a real co-author.
-    surname_words = {w for o in owners for w in _norm_text(o.get('last_name') or '').split()
+    # (its first five letters: "svemanfre" for Sveva Manfredi).
+    surname_words = {w[:5] for o in owners for w in _norm_text(o.get('last_name') or '').split()
                      if len(w) >= 3 and w not in _HANDLE_PARTICLES}
     handles = {h for h in (_url_handles(url) if owners else set()) if any(w in h for w in surname_words)}
     owner_spellings = set()
@@ -579,6 +586,29 @@ def phantom_byline_positions(byline: list, owners: list[dict], url: str) -> dict
                 out[i] = 'fused'
                 break
     return out
+
+
+def fused_remainder(byline: list, idx: int, owners: list[dict]) -> tuple[str, str] | None:
+    """The one other person in a fused byline name: "Fabio Trojani C. Ortelli"
+    next to Fabio Trojani -> ("C.", "Ortelli"). None unless what is left after
+    removing another author's (or the owner's) full name is exactly two words."""
+    first, last = byline[idx][0], byline[idx][1]
+    words = f"{first} {last}".split()
+    norm = [_norm_text(w) for w in words]
+    others = [f"{b[0]} {b[1]}" for j, b in enumerate(byline) if j != idx and b and b[0] and b[1]]
+    others += [f"{o.get('first_name') or ''} {o.get('last_name') or ''}" for o in owners]
+    for other in others:
+        target = [_norm_text(w) for w in other.split()]
+        n = len(target)
+        if n < 2:
+            continue
+        for k in range(len(norm) - n + 1):
+            if norm[k:k + n] == target:
+                rest = words[:k] + words[k + n:]
+                if len(rest) == 2 and all(_norm_text(w) for w in rest):
+                    return rest[0], rest[1]
+                return None
+    return None
 
 
 class PaperSaver:
@@ -767,9 +797,11 @@ class PaperSaver:
 
                     byline = _pub_byline(pub['authors'])
                     for idx, why in phantom_byline_positions(byline, owners, url).items():
-                        logging.info("Skipped byline %r on %r from %s: %s", byline[idx][:2], title, url,
-                                     "owner's name or URL handle" if why == 'handle' else 'several people in one name')
-                        byline[idx] = None
+                        rest = fused_remainder(byline, idx, owners) if why == 'fused' else None
+                        logging.info("Skipped byline %r on %r from %s: %s%s", byline[idx][:2], title, url,
+                                     "owner's name or URL handle" if why == 'handle' else 'several people in one name',
+                                     f"; kept {rest[0]} {rest[1]}" if rest else "")
+                        byline[idx] = (rest[0], rest[1], byline[idx][2]) if rest else None
                     # A byline name that is the page owner's resolves to the
                     # owner, never to a same-name stub record.
                     owner_at = _owner_byline_index(

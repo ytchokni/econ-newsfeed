@@ -258,3 +258,77 @@ def test_repair_script_spaces_initials():
     assert mod._spaced_initials("E.-M.") == "E.-M."
     assert "initials_surnames" in mod.STEPS
     assert mod.STEPS.index("initials_surnames") < mod.STEPS.index("paper_author_twins")
+
+
+# ── 20-21 Dec findings ──────────────────────────────────────────────────────
+
+def test_owner_handle_contracted_from_the_surname_is_a_phantom():
+    # 234206 "Sveman Fre" on paper 699983, svemanfre.github.io (Sveva Manfredi)
+    owners = [{"id": 37815, "first_name": "Sveva", "last_name": "Manfredi"}]
+    byline = _byline(("Sveva", "Manfredi"), ("Sveman", "Fre"), ("Julia", "Cagé"))
+    assert phantom_byline_positions(byline, owners, "https://svemanfre.github.io/research/") == {1: "handle"}
+
+
+def test_fused_name_keeps_the_one_other_person():
+    from backend.pipeline.paper_saver import fused_remainder
+    # 233696 "Fabio Trojani C. Ortelli" on paper 695591
+    byline = _byline(("Fabio", "Trojani"), ("Fabio Trojani", "C. Ortelli"))
+    assert phantom_byline_positions(byline, [], "https://x.org") == {1: "fused"}
+    assert fused_remainder(byline, 1, []) == ("C.", "Ortelli")
+    # Two people left over: nothing to keep.
+    byline = _byline(("Verónica", "Amarante"), ("Verónica Amarante Andrés Rius", "Andrea Vigorito"))
+    assert fused_remainder(byline, 1, []) is None
+
+
+def test_bracketed_given_name():
+    # 67852 "A (Anne) Opschoor" on paper 275330
+    assert _split_author(["A (Anne)", "Opschoor"]) == ("Anne", "Opschoor")
+    assert _split_author(["A. (Anne)", "Opschoor"]) == ("Anne", "Opschoor")
+    assert _split_author(["Anne (Annie)", "Opschoor"])[0] == "Anne (Annie)"
+
+
+@pytest.mark.parametrize("title, venue, ok", [
+    ("Green Finance: The Macro Perspective — Editorial", "Vierteljahreshefte zur Wirtschaftsforschung", False),
+    ("Editorial: Climate Risk and Central Banks", None, False),
+    ("Introduction to the Special Issue on Inequality", None, False),
+    ("Editorial Boards and Gender", None, True),
+    ("Electricity Networks and Generation Market Power", "PhD dissertation, Dept. of Economics, K.U.Leuven", False),
+    ("Essays on Labor Markets", "Doctoral thesis, LSE", False),
+    ("Job Market Paper", "Dissertation chapter", True),
+])
+def test_editorials_and_own_theses_are_not_papers(title, venue, ok):
+    from backend.pipeline.publication import validate_publication
+    assert validate_publication({"title": title, "venue": venue, "authors": [["Anna", "Smith"]]}) is ok
+
+
+def test_course_lists_are_not_papers():
+    html = """<h2>Working Papers</h2><p>The benefits and costs of agricultural R&D as climate mitigation</p>
+              <h2>Teaching</h2><p>Energy Economics and Policy (undergraduate and masters)</p>
+              <p>Dynamic Optimization workshops (PhD)</p>"""
+    pubs = [{"title": "Dynamic Optimization workshops (PhD)"},
+            {"title": "The benefits and costs of agricultural R&D as climate mitigation"}]
+    kept = drop_media_items(pubs, html, "https://www.diegoscardoso.com/")
+    assert [p["title"] for p in kept] == ["The benefits and costs of agricultural R&D as climate mitigation"]
+
+
+def test_edited_volume_chapter_is_not_a_journal_outcome():
+    from backend.publication_rules import is_journal_venue, status_change_suppression_reason
+    venue = ("In Natasha Loges and Joe Davies (eds.). In a New Key: Studies of Women Pianists . "
+             "Oxford: Oxford University Press")
+    assert not is_journal_venue(venue)
+    assert status_change_suppression_reason("accepted", venue, "2027", 2026) == "no journal venue"
+    assert is_journal_venue("Information Economics and Policy")
+    assert is_journal_venue("Inflation Report") is True
+
+
+@pytest.mark.parametrize("venue, series", [
+    ("KRTK-KTI Working Papers", True),
+    ("Kiel Working Paper No. 2201", True),
+    ("Bank of Italy Working Papers, 1234", True),
+    ("Review of Economic Studies; NBER Working Paper 123", False),
+    ("Journal of Finance", False),
+    ("Tinbergen Institute 24-049/III", False),
+])
+def test_any_institutions_working_paper_series(venue, series):
+    from backend.publication_rules import is_working_paper_series
+    assert is_working_paper_series(venue) is series
