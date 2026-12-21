@@ -148,6 +148,9 @@ class TestCandidates:
         assert candidate_boundaries("Juan Nicolas Herrera La Rotta".split()) == [1, 2, 3]
         assert candidate_boundaries("Mo Van de Sompel".split()) == [1]
 
+    def test_a_suffix_is_never_the_whole_surname(self):
+        assert candidate_boundaries("Edward S. Knotek II".split()) == [2]
+
 
 class TestCollectors:
     def test_crossref_pairs_for_this_name_only(self):

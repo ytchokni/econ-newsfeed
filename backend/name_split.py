@@ -48,6 +48,8 @@ from backend.database.researchers import is_name_particle, split_full_name
 # so a name may end its given part with it.
 _GIVEN_SYLLABLE_PARTICLES = frozenset({"Bin"})
 _CONNECTORS = frozenset({"y", "i", "e"})
+# Generational suffixes stay with the surname: "Knotek II", never "II" alone.
+_SUFFIXES = frozenset({"jr", "jr.", "sr", "sr.", "ii", "iii", "iv"})
 _INITIAL_RE = re.compile(r"^[^\W\d_](?:[.\-]?[^\W\d_]?\.)?$|^[^\W\d_]\.$", re.UNICODE)
 
 GIVEN_FAMILY_WEIGHT = 2
@@ -62,6 +64,9 @@ class NameSplit:
     held: bool
     reason: str
     votes: dict = field(default_factory=dict)  # "first | last" -> weight
+    # Votes from given/family records only (Crossref, schema.org): OpenAlex's
+    # alternatives include machine inversions ("Katharina Spiess, C.").
+    record_votes: dict = field(default_factory=dict)
     candidates: tuple = ()  # every possible (first, last)
 
 
@@ -105,6 +110,8 @@ def candidate_boundaries(tokens: list[str]) -> list[int]:
         if is_name_particle(before) and before not in _GIVEN_SYLLABLE_PARTICLES:
             continue
         if start in _CONNECTORS:
+            continue
+        if all(t.casefold() in _SUFFIXES for t in tokens[k:]):
             continue
         out.append(k)
     return out
@@ -217,10 +224,12 @@ def resolve_split(full_name: str, *, given_family=(), name_forms=(), handles=())
         return NameSplit(*default, held=False, reason="only one split", candidates=candidates)
 
     votes: Counter = Counter()
+    records: Counter = Counter()
     for given, family in given_family:
         k = _boundary_for_pair(tokens, given or "", family or "")
         if k in boundaries:
             votes[k] += GIVEN_FAMILY_WEIGHT
+            records[k] += 1
     for form in name_forms:
         form = (form or "").strip()
         k = _boundary_for_inverted(tokens, form) if "," in form else _boundary_for_short_form(tokens, form)
@@ -233,7 +242,10 @@ def resolve_split(full_name: str, *, given_family=(), name_forms=(), handles=())
             if len(tokens) - k >= 2:
                 votes[k] += HANDLE_WEIGHT
 
-    shown = {f"{' '.join(tokens[:k])} | {' '.join(tokens[k:])}": v for k, v in votes.most_common()}
+    def label(k):
+        return f"{' '.join(tokens[:k])} | {' '.join(tokens[k:])}"
+    shown = {label(k): v for k, v in votes.most_common()}
+    from_records = {label(k): v for k, v in records.most_common()}
     if not votes:
         return NameSplit(*default, held=True, reason="no evidence for the split",
                          votes=shown, candidates=candidates)
@@ -243,7 +255,7 @@ def resolve_split(full_name: str, *, given_family=(), name_forms=(), handles=())
         return NameSplit(*default, held=True, reason="evidence disagrees", votes=shown,
                          candidates=candidates)
     return NameSplit(" ".join(tokens[:best]), " ".join(tokens[best:]), held=False,
-                     reason="evidence", votes=shown, candidates=candidates)
+                     reason="evidence", votes=shown, candidates=candidates, record_votes=from_records)
 
 
 # --- evidence from records -------------------------------------------------
