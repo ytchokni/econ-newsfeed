@@ -77,6 +77,7 @@ from backend.pipeline.paper_saver import fused_remainder, phantom_byline_positio
 from backend.pipeline.publication import (  # noqa: E402
     _EDITORIAL_TITLE, normalize_title_characters, strip_coauthor_note,
 )
+from backend.database.researchers import is_bad_researcher_name, is_null_name  # noqa: E402
 from backend.publication_rules import is_working_paper_series  # noqa: E402
 from backend.pipeline.section_filter import drop_media_items  # noqa: E402
 
@@ -308,6 +309,8 @@ def phantom_bylines() -> dict:
         rests = {tuple(t["rest"]) if t["rest"] else None for t in rows}
         if len(rests) == 1 and None not in rests and people[rid]["n_pubs"] == len(rows):
             first, last = next(iter(rests))
+            if is_null_name(first) or is_null_name(last) or is_bad_researcher_name(first, last):
+                continue
             if fetch_all("""SELECT 1 FROM researchers WHERE first_name = %s AND last_name = %s
                             AND hidden = FALSE LIMIT 1""", (first, last)):
                 continue
