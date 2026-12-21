@@ -371,3 +371,58 @@ def test_edited_volume_chapter_is_not_a_journal_outcome():
 def test_any_institutions_working_paper_series(venue, series):
     from backend.publication_rules import is_working_paper_series
     assert is_working_paper_series(venue) is series
+
+
+# ── Review of #401: handles and the OpenAlex gate ───────────────────────────
+
+@pytest.mark.parametrize("owner, url, coauthor", [
+    (("Maria", "Lombardi"), "https://sites.google.com/view/marcolombardi", ("Marco", "Lombardi")),
+    (("Daniel", "Weber"), "https://sites.google.com/view/danielaweber", ("Daniela", "Weber")),
+    (("Yong", "Cao"), "https://sites.google.com/view/yongquancao", ("Yongquan", "Cao")),
+])
+def test_a_handle_must_be_the_owners_given_name_not_share_its_start(owner, url, coauthor):
+    owners = [{"id": 1, "first_name": owner[0], "last_name": owner[1]}]
+    byline = _byline(owner, coauthor)
+    assert phantom_byline_positions(byline, owners, url) == {}
+
+
+@pytest.mark.parametrize("owner, url", [
+    (("Sveva", "Manfredi"), "https://svemanfre.github.io/research/"),
+    (("Óscar", "Ávila"), "https://sites.google.com/view/oavilamo/home"),
+    (("Sarra", "Ben Yahmed"), "https://sites.google.com/site/sarrabenyahmed/"),
+    (("Chun Pong", "Laurent"), "https://cplaurent.github.io/"),
+])
+def test_owner_handles_still_fit(owner, url):
+    from backend.pipeline.paper_saver import _handle_fits_owner, _url_handles
+    owners = [{"id": 1, "first_name": owner[0], "last_name": owner[1]}]
+    assert any(_handle_fits_owner(h, owners) for h in _url_handles(url))
+
+
+def _repair_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "repair_spot_check_20261219",
+        Path(__file__).resolve().parent.parent / "scripts" / "repair_spot_check_20261219.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_openalex_names_in_last_first_order_match():
+    mod = _repair_module()
+    assert mod._same_display_name("C. Ortelli", "Ortelli, Claudio")
+    assert mod._same_display_name("Claudio Ortelli", "Ortelli, Claudio")
+    assert mod._same_display_name("James A. Schmitz", "James A. Schmitz, Jr.")
+    assert not mod._same_display_name("Da Silva", "Anibal Emiliano da Silva")
+
+
+def test_fused_rows_are_unlinked_only_with_openalex_evidence():
+    mod = _repair_module()
+    ev = mod._fused_evidence
+    assert ev("Basit Zafar Theresa Kuchler", ["Basit Zafar", "Kuchler, Theresa"]) == "unlink"
+    assert ev("Basit Zafar Theresa Kuchler", []) == "no_openalex"
+    assert ev("Bernhard Clemm von Hohenberg", ["Bernhard Clemm von Hohenberg", "A. Smith"]) == "one_author"
+    # A partial OpenAlex name is not two people
+    assert ev("Bernhard Clemm von Hohenberg", ["Bernhard Clemm", "A. Smith"]) == "unconfirmed"
+    assert ev("Natalie Bau Bau Natalie", []) == "unlink"
+    assert ev("Anton Tsoy Anton Tsoy", ["Anton Tsoy"]) == "unlink"

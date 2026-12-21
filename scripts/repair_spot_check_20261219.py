@@ -282,22 +282,54 @@ def _openalex_authors(papers: set[int]) -> dict[int, list[str]]:
     return out
 
 
+_NAME_SUFFIX = re.compile(r",?\s*\b(?:jr|sr|ii|iii|iv)\.?\s*$", re.IGNORECASE)
+
+
+def _display_order(name: str) -> str:
+    """OpenAlex and bylines also write "Ortelli, Claudio": first name first."""
+    name = _NAME_SUFFIX.sub("", name.strip())
+    if name.count(",") == 1:
+        last, first = (p.strip() for p in name.split(","))
+        if first and last:
+            return f"{first} {last}"
+    return name
+
+
 def _split_display(name: str) -> tuple[str, str]:
-    words = name.split()
+    words = _display_order(name).split()
     return (" ".join(words[:-1]), words[-1]) if len(words) > 1 else ("", name)
 
 
 def _same_display_name(a: str, b: str) -> bool:
-    if _norm_text(a).replace(" ", "") == _norm_text(b).replace(" ", ""):
+    if _norm_text(_display_order(a)).replace(" ", "") == _norm_text(_display_order(b)).replace(" ", ""):
         return True
     (fa, la), (fb, lb) = _split_display(a), _split_display(b)
     return bool(fa and fb) and same_person(fa, la, fb, lb)
 
 
 def _doubled(name: str) -> bool:
+    """One name written twice, in either order ("Natalie Bau Bau Natalie")."""
     words = _norm_text(name).split()
     half = len(words) // 2
-    return len(words) % 2 == 0 and half > 0 and words[:half] == words[half:]
+    return len(words) % 2 == 0 and half > 0 and sorted(words[:half]) == sorted(words[half:])
+
+
+def _fused_evidence(name: str, authors: list[str]) -> str:
+    """What OpenAlex's author list of the paper says about a fused byline
+    name: "unlink" only when it lists at least two different authors whose
+    surnames are in the name and none of them is the whole name. Otherwise
+    the row is held: "no_openalex" (no list, e.g. an unenriched paper),
+    "one_author" (the whole name is one author: "Bernhard Clemm von
+    Hohenberg") or "unconfirmed" (fewer than two parts found)."""
+    if _doubled(name):
+        return "unlink"
+    if not authors:
+        return "no_openalex"
+    if any(_same_display_name(name, a) for a in authors):
+        return "one_author"
+    tokens = set(_norm_text(_display_order(name)).split())
+    parts = {a for a in authors if (w := _norm_text(_split_display(a)[1]).split()) and w[-1] in tokens}
+    return "unlink" if len(parts) >= 2 else "unconfirmed"
 
 
 def phantom_bylines() -> dict:
@@ -332,9 +364,14 @@ def phantom_bylines() -> dict:
     # name it lists as one author ("Bernhard Clemm von Hohenberg") is a
     # person, unless it is one name written twice ("Anton Tsoy Anton Tsoy").
     openalex = _openalex_authors({t["paper"] for t in todo if t["why"] == "fused"})
-    held = [t for t in todo if t["why"] == "fused" and not _doubled(t["name"])
-            and any(_same_display_name(t["name"], n) for n in openalex.get(t["paper"], []))]
-    todo = [t for t in todo if t not in held]
+    held = []
+    for t in todo:
+        if t["why"] == "fused":
+            t["evidence"] = _fused_evidence(t["name"], openalex.get(t["paper"], []))
+            if t["evidence"] != "unlink":
+                held.append(t)
+    held_ids = {id(t) for t in held}
+    todo = [t for t in todo if id(t) not in held_ids]
     # A fused record whose every paper leaves the same one other person
     # ("Fabio Trojani C. Ortelli" -> C. Ortelli) is renamed, not unlinked,
     # but only if OpenAlex lists that person on one of its papers: "Anibal
@@ -365,7 +402,7 @@ def phantom_bylines() -> dict:
     kept = {r["id"] for r in held_renames}
     todo = [t for t in todo if t["drop"] not in renamed and t["drop"] not in kept]
     _sample("phantom_bylines_held", held, lambda t: f"paper {t['paper']}: keep {t['drop']} {t['name']!r} "
-                                                   "(OpenAlex lists it as one author)")
+                                                   f"({t['evidence']})")
     _sample("phantom_bylines_held_renames", held_renames,
             lambda r: f"keep {r['id']} {' '.join(r['old'])!r} (not {' '.join(r['new'])!r}: unconfirmed)")
     _sample("phantom_bylines_renamed", renames,
@@ -385,7 +422,8 @@ def phantom_bylines() -> dict:
         rri._write(f"authorship {t['paper']}/{t['drop']}",
                    lambda cur, t=t: _delete_authorship(cur, t["paper"], t["drop"]))
     return {"rows": len(todo), "records": len(records), "renamed": len(renames),
-            "held_one_author": len(held), "held_renames": len(held_renames),
+            **{f"held_{k}": v for k, v in collections.Counter(t["evidence"] for t in held).items()},
+            "held_renames": len(held_renames),
             **{f"rows_{k}": v for k, v in by_why.items()}}
 
 
