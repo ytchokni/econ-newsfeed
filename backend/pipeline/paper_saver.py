@@ -383,6 +383,10 @@ def same_paper_author(first: str, last: str, other_first: str, other_last: str) 
             return False
     if same_person(first, last, other_first, other_last):
         return True
+    # One full name split in two places: "Mame Mor Anta" Syll / "Mame Mor"
+    # "Anta Syll" on one paper is one person.
+    if len(_letters(f"{first} {last}")) >= 8 and _letters(f"{first} {last}") == _letters(f"{other_first} {other_last}"):
+        return True
     for args in ((first, last, other_first, other_last), (other_first, other_last, first, last)):
         kinds = garbled_match(*args)
         if kinds and 'unknown_token' not in kinds:

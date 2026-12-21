@@ -82,7 +82,7 @@ def _compatible_identity(a, b):
     # A single changed place, intervention, or negation can identify a different
     # paper despite near-perfect fuzzy similarity. Renames need source review;
     # only spelling variants and a revised sample period count as the same title.
-    return same_paper_title(a['title'], b['title'])
+    return same_paper_title(a['title'], b['title']) or spelling_variant_title(a['title'], b['title'])
 
 
 # A four-digit sample-period range such as "1957-2020" or "1850–2020". Two-digit
@@ -144,6 +144,53 @@ def same_paper_title(t1: str | None, t2: str | None) -> bool:
         return False
     changed = [(r1, r2) for r1, r2 in zip(ranges1, ranges2) if r1 != r2]
     return len(changed) <= 1 and all(_sample_period_revision(r1, r2) for r1, r2 in changed)
+
+
+_DIGITS = re.compile(r'\d+')
+_TYPO_MIN_KEY = 30
+
+
+def _variant_words(title: str) -> list[str]:
+    """Title words with plural "s" and British/American "s"/"z" folded."""
+    text = _fold_latin_marks(unicodedata.normalize('NFKC', title or ''))
+    return [w.replace('z', 's').rstrip('s') or w for w in normalize_title(text).split()]
+
+
+def _one_transposition_or_edit(a: str, b: str) -> bool:
+    """Optimal string alignment distance of exactly one."""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        diff = [i for i in range(len(a)) if a[i] != b[i]]
+        return len(diff) == 1 or (len(diff) == 2 and diff[1] == diff[0] + 1
+                                   and a[diff[0]] == b[diff[1]] and a[diff[1]] == b[diff[0]])
+    short, long_ = sorted((a, b), key=len)
+    i = next((k for k in range(len(short)) if short[k] != long_[k]), len(short))
+    return short[i:] == long_[i + 1:]
+
+
+def spelling_variant_title(t1: str | None, t2: str | None) -> bool:
+    """Two spellings of one title, for papers whose identity is otherwise
+    verified (the same authors): plural "s" ("Credit Choice(s)"), British and
+    American spelling ("digitalisation"), words written joined or apart
+    ("rearview"), or one typo inside a word of a long title ("Migratio
+    Pathways", "Entreprenuers"). Numbers must be equal, and a typo may not
+    touch a word's first letter: "possible"/"impossible" and "typical"/
+    "atypical" are different words."""
+    if not has_title_identity(t1) or not has_title_identity(t2):
+        return False
+    if _DIGITS.findall(t1) != _DIGITS.findall(t2):
+        return False
+    w1, w2 = _variant_words(t1), _variant_words(t2)
+    if ''.join(w1) == ''.join(w2):
+        return True
+    if len(w1) != len(w2) or len(''.join(w1)) < _TYPO_MIN_KEY:
+        return False
+    diff = [(x, y) for x, y in zip(w1, w2) if x != y]
+    if len(diff) != 1:
+        return False
+    x, y = diff[0]
+    return min(len(x), len(y)) >= 5 and x[0] == y[0] and _one_transposition_or_edit(x, y)
 
 
 def highest_known_status(statuses) -> str | None:

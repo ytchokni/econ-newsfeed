@@ -72,9 +72,11 @@ import repair_spot_check_20261216 as rsc16  # noqa: E402
 
 from backend.database import fetch_all, get_connection  # noqa: E402
 from backend.database.papers import compute_title_hash, normalize_title  # noqa: E402
-from backend.enrichment.paper_merge import _CHILD_TABLES  # noqa: E402
+from backend.enrichment.paper_merge import (  # noqa: E402
+    _CHILD_TABLES, _STATUS_RANK, _compatible_identity, _connected_groups,
+)
 from backend.database.identity import same_person  # noqa: E402
-from backend.pipeline.paper_saver import _norm_text, fused_remainder, phantom_byline_positions, plausible_year  # noqa: E402
+from backend.pipeline.paper_saver import _letters, _norm_text, fused_remainder, phantom_byline_positions, plausible_year  # noqa: E402
 from backend.pipeline.publication import (  # noqa: E402
     is_editorial_title, normalize_title_characters, strip_coauthor_note,
 )
@@ -224,6 +226,12 @@ PAPER_MERGES = [
     (544698, 78427, None, None),
     (243736, 506510, None, None),
     (597670, 600474, None, None),
+    # Researcher 2 (21 Dec report): the same work under an older title on the
+    # owner's page, which went private in November and kept its March text,
+    # or under its English journal name on a co-author's page.
+    (135, 11548, None, None),      # "Dealing with income censoring ..." = JBNST 2026 paper (DOI)
+    (11418, 120, None, None),      # "Migration Aspirations and Knowledge ..." = SSRN 5353691
+    (21943, 121, None, None),      # "Levels and Drivers ..." = "Distributions and Drivers ..." (SSRN)
 ]
 
 # paper -> {column: (old, new)}
@@ -795,6 +803,97 @@ def _merge_papers(cur, keep: int, dup: int, title: str | None, venue: str | None
                     (title, compute_title_hash(title), keep))
 
 
+def split_name_twins() -> dict:
+    """One full name split in two places on one paper ("Mame Mor Anta" Syll
+    and "Mame Mor" "Anta Syll" on 11418): paper_saver.same_paper_author now
+    treats them as one author. The records are merged when nothing speaks
+    against it (not both with tracked pages, no two different OpenAlex
+    author IDs); otherwise only the twin's row on that paper is removed."""
+    top = fetch_all("SELECT MAX(id) AS m FROM papers")[0]["m"] or 0
+    pairs, rows = set(), []
+    for lo in range(0, top + 1, 20000):
+        log.info("  papers %d-%d of %d", lo, lo + 19999, top)
+        for pid, authors in _authors_by_paper(lo, lo + 19999).items():
+            by_key = collections.defaultdict(list)
+            for a in authors:
+                key = _letters(f"{a['first_name']} {a['last_name']}")
+                if len(key) >= 8:
+                    by_key[key].append(a)
+            for same in by_key.values():
+                ids = sorted({a["id"] for a in same})
+                if len(ids) > 1 and len({(a["first_name"], a["last_name"]) for a in same}) > 1:
+                    pairs.update((ids[0], x) for x in ids[1:])
+                    rows.append({"paper": pid, "ids": ids})
+    groups = _connected_groups([list(p) for p in pairs])
+    people = _people([x for g in groups for x in g])
+    merges, unlinks = [], []
+    for group in groups:
+        recs = [people[x] for x in group if x in people]
+        oa = {r["openalex_author_id"] for r in recs if r["openalex_author_id"]}
+        keep = max(recs, key=lambda r: (r["n_urls"] > 0, bool(r["openalex_author_id"]), r["n_pubs"], -r["id"]))
+        if sum(r["n_urls"] > 0 for r in recs) > 1 or len(oa) > 1:
+            group_set = set(group)
+            for row in rows:
+                if set(row["ids"]) <= group_set:
+                    unlinks.extend({"paper": row["paper"], "drop": x, "keep": keep["id"]}
+                                   for x in row["ids"] if x != keep["id"])
+            continue
+        merges.extend({"keep": keep["id"], "keep_name": _name(keep), "dup": r["id"], "dup_name": _name(r),
+                       "dup_pubs": r["n_pubs"]} for r in recs if r["id"] != keep["id"])
+    _sample("split_name_twins", merges, lambda m: f"{m['dup']} {m['dup_name']!r} (pubs={m['dup_pubs']}) -> "
+                                                  f"{m['keep']} {m['keep_name']!r}")
+    _sample("split_name_twins_unlinked", unlinks, lambda u: f"paper {u['paper']}: drop {u['drop']} (keep {u['keep']})")
+    for m in merges:
+        rri._write(f"merge {m['dup']} -> {m['keep']}",
+                   lambda cur, m=m: rri._merge_with_backup(cur, m["keep"], m["dup"]))
+    for u in unlinks:
+        rri._write(f"authorship {u['paper']}/{u['drop']}",
+                   lambda cur, u=u: _delete_authorship(cur, u["paper"], u["drop"]))
+    return {"papers": len(rows), "merges": len(merges), "authorships_moved": sum(m["dup_pubs"] for m in merges),
+            "unlinked": len(unlinks)}
+
+
+def title_variants() -> dict:
+    """The same paper saved twice under two spellings of its title, by the
+    same authors (11418 / 260159 "Migratio Pathways"): merge_duplicate_papers
+    now merges spelling variants (paper_merge.spelling_variant_title); this
+    applies it to stored rows. Same author set (2+ authors), no conflicting
+    DOI or OpenAlex ID. The row with a DOI/OpenAlex ID (then the furthest
+    status, then the oldest) is kept, with its own title."""
+    top = fetch_all("SELECT MAX(id) AS m FROM papers")[0]["m"] or 0
+    by_authors: dict[tuple, list[int]] = collections.defaultdict(list)
+    papers: dict[int, dict] = {}
+    for lo in range(0, top + 1, 20000):
+        log.info("  papers %d-%d of %d", lo, lo + 19999, top)
+        for pid, authors in _authors_by_paper(lo, lo + 19999).items():
+            if len(authors) >= 2:
+                by_authors[tuple(sorted({a["id"] for a in authors}))].append(pid)
+    candidates = sorted({p for ps in by_authors.values() if len(ps) > 1 for p in ps})
+    for chunk in rri._chunks(candidates):
+        for r in fetch_all(f"SELECT id, title, status, doi, openalex_id FROM papers WHERE id IN ({_ph(chunk)})",
+                           tuple(chunk)):
+            papers[r["id"]] = r
+    pairs = []
+    for authors, ps in by_authors.items():
+        ps = [p for p in ps if p in papers]
+        for i, a in enumerate(ps):
+            for b in ps[i + 1:]:
+                pa, pb = papers[a], papers[b]
+                if _compatible_identity({**pa, "author_ids": list(authors)}, {**pb, "author_ids": list(authors)}):
+                    pairs.append([a, b])
+    todo = []
+    for group in _connected_groups(pairs):
+        keep = max(group, key=lambda p: (bool(papers[p]["doi"]), bool(papers[p]["openalex_id"]),
+                                         _STATUS_RANK.get(papers[p]["status"], -1), -p))
+        todo.extend({"keep": keep, "dup": d, "keep_title": papers[keep]["title"], "dup_title": papers[d]["title"]}
+                    for d in group if d != keep)
+    _sample("title_variants", todo, lambda t: f"{t['dup']} {t['dup_title'][:70]!r} -> {t['keep']} {t['keep_title'][:70]!r}")
+    for t in todo:
+        rri._write(f"papers {t['dup']} -> {t['keep']}",
+                   lambda cur, t=t: _merge_papers(cur, t["keep"], t["dup"], None, None))
+    return {"merges": len(todo)}
+
+
 def merge_papers() -> dict:
     ids = [x for k, d, *_ in PAPER_MERGES for x in (k, d)]
     rows = {r["id"]: r for r in fetch_all(f"SELECT id, LEFT(title, 80) AS title, status, venue, year FROM papers "
@@ -865,8 +964,8 @@ def false_events() -> dict:
 
 
 STEP_ORDER = [placeholder_names, merge_researchers, rename_researchers, unlink_authors, phantom_bylines,
-              initials_surnames, paper_author_twins, add_owners, non_personal_pages, non_papers, editorials,
-              cristin_items, merge_papers, series_venues,
+              initials_surnames, paper_author_twins, split_name_twins, add_owners, non_personal_pages, non_papers, editorials,
+              cristin_items, merge_papers, title_variants, series_venues,
               title_characters, future_years, paper_fields, wrong_openalex_ids, false_events]
 STEPS = [fn.__name__ for fn in STEP_ORDER]
 
