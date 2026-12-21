@@ -826,7 +826,7 @@ def split_name_twins() -> dict:
                     rows.append({"paper": pid, "ids": ids})
     groups = _connected_groups([list(p) for p in pairs])
     people = _people([x for g in groups for x in g])
-    merges, unlinks = [], []
+    merges, unlinks, review = [], [], []
     for group in groups:
         recs = [people[x] for x in group if x in people]
         oa = {r["openalex_author_id"] for r in recs if r["openalex_author_id"]}
@@ -838,10 +838,26 @@ def split_name_twins() -> dict:
                     unlinks.extend({"paper": row["paper"], "drop": x, "keep": keep["id"]}
                                    for x in row["ids"] if x != keep["id"])
             continue
-        merges.extend({"keep": keep["id"], "keep_name": _name(keep), "dup": r["id"], "dup_name": _name(r),
-                       "dup_pubs": r["n_pubs"]} for r in recs if r["id"] != keep["id"])
+        for r in recs:
+            if r["id"] == keep["id"]:
+                continue
+            # The same name split differently is what an exact-name lookup
+            # would have matched. A different spelling of the same letters
+            # ("Yi-Fan Chen" / "Yifan Chen") is merged everywhere only for a
+            # small record; a larger one may hold a namesake's papers, so it
+            # only loses its row on the shared paper and is listed.
+            if _norm_text(_name(r)) == _norm_text(_name(keep)) or r["n_pubs"] <= 3:
+                merges.append({"keep": keep["id"], "keep_name": _name(keep), "dup": r["id"], "dup_name": _name(r),
+                               "dup_pubs": r["n_pubs"]})
+            else:
+                review.append({"keep": keep["id"], "keep_name": _name(keep), "dup": r["id"], "dup_name": _name(r),
+                               "dup_pubs": r["n_pubs"]})
+                unlinks.extend({"paper": row["paper"], "drop": r["id"], "keep": keep["id"]}
+                               for row in rows if r["id"] in row["ids"] and keep["id"] in row["ids"])
     _sample("split_name_twins", merges, lambda m: f"{m['dup']} {m['dup_name']!r} (pubs={m['dup_pubs']}) -> "
                                                   f"{m['keep']} {m['keep_name']!r}")
+    _sample("split_name_twins_review", review, lambda m: f"{m['dup']} {m['dup_name']!r} (pubs={m['dup_pubs']}) "
+                                                         f"vs {m['keep']} {m['keep_name']!r}: not merged")
     _sample("split_name_twins_unlinked", unlinks, lambda u: f"paper {u['paper']}: drop {u['drop']} (keep {u['keep']})")
     for m in merges:
         rri._write(f"merge {m['dup']} -> {m['keep']}",
@@ -850,7 +866,7 @@ def split_name_twins() -> dict:
         rri._write(f"authorship {u['paper']}/{u['drop']}",
                    lambda cur, u=u: _delete_authorship(cur, u["paper"], u["drop"]))
     return {"papers": len(rows), "merges": len(merges), "authorships_moved": sum(m["dup_pubs"] for m in merges),
-            "unlinked": len(unlinks)}
+            "unlinked": len(unlinks), "review": len(review)}
 
 
 def title_variants() -> dict:
