@@ -402,10 +402,10 @@ class TestNonPaperEntries:
     published paper (publication.validate_publication drops them now)."""
 
     def test_no_editorials_stored_as_papers(self, db):
-        from backend.pipeline.publication import _EDITORIAL_TITLE
+        from backend.pipeline.publication import is_editorial_title
         rows = db.fetch_all(
             """SELECT id, title, venue FROM papers
                WHERE title LIKE '%%editorial%%' OR title LIKE 'introduction to%%'"""
         )
-        bad = [r for r in rows if _EDITORIAL_TITLE.search((r["title"] or "").strip())]
+        bad = [r for r in rows if is_editorial_title(r["title"])]
         assert not bad, "editorials stored as papers:\n" + fmt_violations(bad[:50])

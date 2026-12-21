@@ -75,7 +75,7 @@ from backend.database.papers import compute_title_hash, normalize_title  # noqa:
 from backend.enrichment.paper_merge import _CHILD_TABLES  # noqa: E402
 from backend.pipeline.paper_saver import fused_remainder, phantom_byline_positions, plausible_year  # noqa: E402
 from backend.pipeline.publication import (  # noqa: E402
-    _EDITORIAL_TITLE, normalize_title_characters, strip_coauthor_note,
+    is_editorial_title, normalize_title_characters, strip_coauthor_note,
 )
 from backend.database.researchers import is_bad_researcher_name, is_null_name  # noqa: E402
 from backend.publication_rules import is_working_paper_series  # noqa: E402
@@ -563,7 +563,7 @@ def editorials() -> dict:
     Issue on ...", "Editorial: ..."), which validate_publication now drops."""
     rows = fetch_all("""SELECT id, title, venue FROM papers
                         WHERE title LIKE '%%editorial%%' OR title LIKE 'introduction to%%'""")
-    todo = [r for r in rows if _EDITORIAL_TITLE.search((r["title"] or "").strip())]
+    todo = [r for r in rows if is_editorial_title(r["title"])]
     _sample("editorials", todo, lambda r: f"delete paper {r['id']}: {r['title'][:90]!r} ({(r['venue'] or '')[:40]})")
     for r in todo:
         rri._write(f"paper {r['id']}", lambda cur, r=r: _delete_tree(cur, "papers", [r["id"]]))

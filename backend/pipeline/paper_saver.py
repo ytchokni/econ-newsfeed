@@ -506,7 +506,7 @@ def _split_author(author) -> tuple[str, str]:
 
 
 _BRACKETED_GIVEN = re.compile(r'(?:[^\W\d_]\.?\s*){1,3}\(\s*([^\W\d_][^()]*?)\s*\)')
-_PARTICLE_ONLY_GIVEN = frozenset({"de", "del", "della", "der", "des", "von", "dos", "das", "den", "ten", "ter"})
+_PARTICLE_ONLY_GIVEN = frozenset({"de", "del", "della", "der", "von", "dos", "das", "ten", "ter"})
 _DOTTED_INITIALS = re.compile(r'(?:[^\W\d_]\.\s*-?\s*){1,3}')
 
 
@@ -583,21 +583,26 @@ def phantom_byline_positions(byline: list, owners: list[dict], url: str) -> dict
         for j, other in full_names:
             n = len(other)
             if j != i and len(tokens) >= n + 2 and any(
-                    tokens[k:k + n] == other and _another_person_left(tokens, k, n)
+                    tokens[k:k + n] == other and _split_leaves_people(tokens, k, n)
                     for k in range(len(tokens) - n + 1)):
                 out[i] = 'fused'
                 break
     return out
 
 
-def _another_person_left(tokens: list[str], k: int, n: int) -> bool:
-    """Whether the words around another name at tokens[k:k+n] can be a second
-    person. Before a name at the end they must hold two full words: "Mohammad
-    R" + "Jahan Parvar" is one person's given names, "Michael Jeffrey Andrews"
-    + "Lauren Russell" is two people."""
-    if k + n < len(tokens):
-        return True
-    return sum(1 for t in tokens[:k] if len(t) > 1) >= 2
+def _split_leaves_people(tokens: list[str], k: int, n: int) -> bool:
+    """Whether the words around another name at tokens[k:k+n] can be other
+    people. Each side must be empty or hold at least two words: "Juan Carlos
+    Perez Garcia" holds "Carlos Perez" but is one person, not "Juan" plus
+    "Garcia". Before a name at the end the words must be two full words:
+    "Mohammad R" + "Jahan Parvar" is one person's given names, "Michael
+    Jeffrey Andrews" + "Lauren Russell" is two people."""
+    before, after = tokens[:k], tokens[k + n:]
+    if len(before) == 1 or len(after) == 1:
+        return False
+    if not after:
+        return sum(1 for t in before if len(t) > 1) >= 2
+    return True
 
 
 def fused_remainder(byline: list, idx: int, owners: list[dict]) -> tuple[str, str] | None:
@@ -617,7 +622,7 @@ def fused_remainder(byline: list, idx: int, owners: list[dict]) -> tuple[str, st
         if n < 2:
             continue
         for k in range(len(norm) - n + 1):
-            if norm[k:k + n] == target:
+            if norm[k:k + n] == target and _split_leaves_people(norm, k, n):
                 rest = words[:k] + words[k + n:]
                 if len(rest) != 2 or not all(_norm_text(w) for w in rest):
                     return None

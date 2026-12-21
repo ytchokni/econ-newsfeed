@@ -548,6 +548,13 @@ _EDITORIAL_TITLE = re.compile(
     r"|^introduction\s+to\s+(?:the\s+)?special\s+(?:issue|section)\b",
     re.IGNORECASE,
 )
+# "The Economics of the Editorial" is a paper about editorials.
+_EDITORIAL_AS_NOUN = re.compile(r"\b(?:the|an?|of|on|in|and|for|to|with)\s+editorial\s*$", re.IGNORECASE)
+
+
+def is_editorial_title(title: str) -> bool:
+    title = (title or '').strip()
+    return bool(_EDITORIAL_TITLE.search(title)) and not _EDITORIAL_AS_NOUN.search(title)
 
 
 def validate_publication(pub: dict) -> bool:
@@ -560,7 +567,7 @@ def validate_publication(pub: dict) -> bool:
     if not has_title_identity(title):
         return False
 
-    if _EDITORIAL_TITLE.search(title.strip()):
+    if is_editorial_title(title):
         return False
 
     # Reject empty or very short titles (< 5 chars) unless they have venue/status

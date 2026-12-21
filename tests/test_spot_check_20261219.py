@@ -129,6 +129,7 @@ def test_saver_skips_the_phantom_and_keeps_the_rest():
     (["Umanskaya", "V.I."], ("V.I.", "Umanskaya")),    # 224667
     (["E. B.", "Barbier"], ("E. B.", "Barbier")),
     (["De", "Frahan"], ("", "De Frahan")),             # 787: surname only
+    (["Des", "Lee"], ("Des", "Lee")),                  # "Des" is also a given name
     (["Ben", "Jones"], ("Ben", "Jones")),              # particles that are given names
     (["Di", "Wang"], ("Di", "Wang")),
     (["Van", "Nguyen"], ("Van", "Nguyen")),
@@ -277,6 +278,20 @@ def test_given_names_before_another_record_are_not_a_second_person():
     assert phantom_byline_positions(byline, [], "https://x.org") == {0: "fused"}
 
 
+@pytest.mark.parametrize("byline,owners", [
+    ([("Juan Carlos", "Perez Garcia"), ("Carlos", "Perez")], []),
+    ([("Ana Paula", "Silva Santos"), ("Paula", "Silva")], []),
+    ([("Maria Jose", "Garcia Lopez"), ("Jose", "Garcia")], [{"first_name": "Jose", "last_name": "Garcia"}]),
+    ([("Jean Pierre", "Dupont Martin"), ("Pierre", "Dupont")], []),
+    ([("Juan Carlos", "Perez Garcia"), ("Ana", "Smith")], [{"first_name": "Carlos", "last_name": "Perez"}]),
+])
+def test_a_name_in_the_middle_does_not_split_a_real_name(byline, owners):
+    from backend.pipeline.paper_saver import fused_remainder
+    byline = _byline(*byline)
+    assert 0 not in phantom_byline_positions(byline, owners, "https://x.org")
+    assert fused_remainder(byline, 0, owners) is None
+
+
 def test_fused_name_keeps_the_one_other_person():
     from backend.pipeline.paper_saver import fused_remainder
     # 233696 "Fabio Trojani C. Ortelli" on paper 695591
@@ -306,6 +321,8 @@ def test_bracketed_given_name():
     ("Editorial: Climate Risk and Central Banks", None, False),
     ("Introduction to the Special Issue on Inequality", None, False),
     ("Editorial Boards and Gender", None, True),
+    ("Der österreichische Sozialstaat in der Covid-19-Krise Editorial", None, False),
+    ("The Economics of the Editorial", None, True),
     # Theses stay (a thesis venue never makes a "published" event).
     ("Electricity Networks and Generation Market Power", "PhD dissertation, Dept. of Economics, K.U.Leuven", True),
 ])
