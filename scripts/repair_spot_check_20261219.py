@@ -945,6 +945,11 @@ def split_name_twins() -> dict:
     _sample("split_name_twins_review", review, lambda m: f"{m['dup']} {m['dup_name']!r} (pubs={m['dup_pubs']}) "
                                                          f"vs {m['keep']} {m['keep_name']!r}: not merged")
     _sample("split_name_twins_unlinked", unlinks, lambda u: f"paper {u['paper']}: drop {u['drop']} (keep {u['keep']})")
+    skipped = [m for m in merges if m["keep"] in SKIP_RESEARCHERS or m["dup"] in SKIP_RESEARCHERS]
+    skipped += [r for r in renames if r["id"] in SKIP_RESEARCHERS]
+    merges = [m for m in merges if m["keep"] not in SKIP_RESEARCHERS and m["dup"] not in SKIP_RESEARCHERS]
+    renames = [r for r in renames if r["id"] not in SKIP_RESEARCHERS]
+    _sample("split_name_twins_skipped", skipped, lambda x: f"left out by --skip-researchers: {x}")
     _sample("split_name_twins_accents", renames,
             lambda r: f"rename {r['id']} {' '.join(r['old'])!r} -> {' '.join(r['new'])!r}")
     for m in merges:
@@ -960,7 +965,8 @@ def split_name_twins() -> dict:
         rri._write(f"authorship {u['paper']}/{u['drop']}",
                    lambda cur, u=u: _delete_authorship(cur, u["paper"], u["drop"]))
     return {"papers": len(rows), "merges": len(merges), "authorships_moved": sum(m["dup_pubs"] for m in merges),
-            "unlinked": len(unlinks), "review": len(review), "accents_restored": len(renames)}
+            "unlinked": len(unlinks), "review": len(review), "accents_restored": len(renames),
+            "skipped": len(skipped)}
 
 
 def title_variants() -> dict:
@@ -1098,6 +1104,10 @@ STEP_ORDER = [placeholder_names, merge_researchers, rename_researchers, unlink_a
               title_characters, future_years, paper_fields, wrong_openalex_ids, false_events]
 STEPS = [fn.__name__ for fn in STEP_ORDER]
 
+# Researcher ids left out of split_name_twins by the operator (--skip-researchers):
+# no merge involving them and no rename of them.
+SKIP_RESEARCHERS: set[int] = set()
+
 
 def main(argv=None) -> dict:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1106,8 +1116,12 @@ def main(argv=None) -> dict:
     parser.add_argument("--report", help="write every planned action to this JSON file")
     parser.add_argument("--backup", help="with --apply: a new JSON-lines file for the replaced rows (required)")
     parser.add_argument("--undo", metavar="BACKUP", help="restore a --backup file (dry run unless --apply)")
+    parser.add_argument("--skip-researchers", default="",
+                        help="split_name_twins: comma-separated researcher ids to leave untouched")
     args = parser.parse_args(argv)
     rri.APPLY = args.apply
+    SKIP_RESEARCHERS.clear()
+    SKIP_RESEARCHERS.update(int(x) for x in args.skip_researchers.split(",") if x.strip())
     if args.undo:
         counts = rri.undo(args.undo)
         log.info("  %s", counts)
