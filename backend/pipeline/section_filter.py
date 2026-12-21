@@ -1,4 +1,4 @@
-"""Drop extracted items that a page lists under a media or press heading.
+"""Drop extracted items that a page lists under a media, press or talks heading.
 
 Institute pages put their publications next to "Media" or "News" columns
 (entreprenorskapsforum.se: "Publikationer" | "Media"), and the model reads the
@@ -30,7 +30,14 @@ MEDIA_HEADING_RE = re.compile(
     r"|news\s*(?:&|and)\s*media|media\s*(?:&|and)\s*(?:news|press)"
     # Swedish, Norwegian, Danish, Finnish, German, French, Spanish, Italian, Dutch
     r"|i\s+media(?:n|et)?|medier|mediassa|presse(?:mitteilungen)?|medien|in\s+den\s+medien"
-    r"|dans\s+les\s+m[ée]dias|en\s+los\s+medios|prensa|stampa|in\s+de\s+media|pers)",
+    r"|dans\s+les\s+m[ée]dias|en\s+los\s+medios|prensa|stampa|in\s+de\s+media|pers"
+    # Cristin profiles (uib.no and other Norwegian universities) list talks
+    # and outreach under these category headings next to "Academic article".
+    r"|media\s+feature\s+articles?|(?:conference\s+)?lectures?|conference\s+posters?|other\s+presentations?"
+    r"|popular\s+scien(?:ce|tific)\s+articles?|editorial\s*/\s*leader\s+articles?"
+    r"|letters?\s+to\s+the\s+editor|journal\s+reviews?|master[\'’]?s\s+thes[ie]s"
+    # Course lists ("Teaching: Dynamic Optimization workshops (PhD)").
+    r"|teaching(?:\s+(?:experience|activities))?|courses(?:\s+taught)?|(?:undergraduate|graduate)\s+courses)",
     re.IGNORECASE,
 )
 

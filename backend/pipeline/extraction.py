@@ -38,7 +38,7 @@ from backend.pipeline.html_fetcher import CONTENT_MAX_CHARS, HTMLFetcher, page_c
 from backend.enrichment.link_extractor import match_and_save_paper_links
 from backend.pipeline.page_history import (PageHistory, first_extraction_history, history_since_extraction,
                                            prune_page_history)
-from backend.pipeline.paper_saver import PaperSaver, validate_title_change
+from backend.pipeline.paper_saver import PaperSaver, plausible_year, validate_title_change
 from backend.pipeline.section_filter import drop_media_items
 from backend.pipeline.publication import (Publication, extraction_chunk_size, note_earlier_failure,
                                           page_deadline, page_timed_out)
@@ -251,6 +251,8 @@ def persist_extraction(url: str, url_id: int, pubs: list[dict],
         logging.warning("Could not read stored HTML of %s for the media filter: %s", url, e)
         raw_html = None
     pubs = drop_media_items(pubs, raw_html, url)
+    for pub in pubs:
+        pub['year'] = plausible_year(pub.get('year'))
     late = history.late_titles([p.get('title') for p in pubs], url=url) if (is_seed and history) else None
     if late:
         seed_pubs = [p for p in pubs if p.get('title') not in late]

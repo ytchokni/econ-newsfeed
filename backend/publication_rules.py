@@ -15,11 +15,24 @@ _SERIES_ONLY = re.compile(
 )
 
 
+# Any institution's own series: "KRTK-KTI Working Papers", "Kiel Working
+# Paper No. 2201". A label that also names a journal is not series-only.
+_NAMED_SERIES = re.compile(
+    r"[^;|]{1,80}?\b(?:working|discussion)\s+papers?(?:\s+series)?"
+    r"(?:[\s,]*(?:no\.?|number|#)?\s*[0-9][0-9./-]*)?\.?",
+    re.IGNORECASE,
+)
+_SERIES_JOURNAL_WORD = re.compile(r"\bjournal\b|\breview\b|\bquarterly\b|\beconometrica\b", re.IGNORECASE)
+
+
 def is_working_paper_series(venue: str | None) -> bool:
     """Recognize a series-only venue; mixed journal/series labels stay untouched."""
     if not venue:
         return False
-    return _SERIES_ONLY.fullmatch(venue.strip()) is not None
+    venue = venue.strip()
+    if _SERIES_ONLY.fullmatch(venue) is not None:
+        return True
+    return _NAMED_SERIES.fullmatch(venue) is not None and not _SERIES_JOURNAL_WORD.search(venue)
 
 
 # ── Feed event plausibility ──
@@ -94,6 +107,11 @@ _JOURNAL_HINT = re.compile(
 )
 
 
+# A chapter in an edited volume is not a journal outcome, whatever words its
+# book title holds: "In N. Loges and J. Davies (eds.). In a New Key ...".
+_EDITED_VOLUME = re.compile(r"^in\s+\S|\(eds?\.?\)|\beds?\.\s*[),:]", re.IGNORECASE)
+
+
 def parse_year(value) -> int | None:
     """First plausible four-digit year in a stored year value ('2024', '2023-24')."""
     if value is None:
@@ -120,6 +138,8 @@ def is_journal_venue(venue: str | None) -> bool:
     if not venue or not venue.strip():
         return False
     venue = venue.strip()
+    if _EDITED_VOLUME.search(venue):
+        return False
     if _JOURNAL_HINT.search(venue) and not re.search(
             r"\b(?:working|discussion)\s+papers?\b", venue, re.IGNORECASE):
         return True

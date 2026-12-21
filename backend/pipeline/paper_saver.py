@@ -21,14 +21,14 @@ from backend.database.researchers import (
 )
 from backend.database.garbled_names import garbled_match
 from backend.database.identity import (
-    SHARED_PAGE, _core, match_score, on_merge, page_ownership_problem, same_person, split_name,
-    strip_repeated_surname,
+    SHARED_PAGE, _core, _norm_text, match_score, on_merge, page_ownership_problem,
+    same_person, split_name, strip_repeated_surname,
 )
 from backend.database.snapshots import _STATUS_RANK
 from backend.database.papers import title_hash_candidates
 from backend.publication_rules import is_working_paper_series
 from backend.config import guard_text_fields
-from backend.pipeline.publication import clean_title
+from backend.pipeline.publication import clean_title, strip_coauthor_note
 from datetime import datetime, timezone
 import logging
 
@@ -387,8 +387,31 @@ def same_paper_author(first: str, last: str, other_first: str, other_last: str) 
         kinds = garbled_match(*args)
         if kinds and 'unknown_token' not in kinds:
             return True
+    if _glued_initials(first, last, other_first, other_last) or _glued_initials(other_first, other_last, first, last):
+        return True
+    # Family name first on one byline: "Tingley Dustin" is the "Dustin H.
+    # Tingley" of the same paper. Only against a name with a middle name or
+    # initial: "Wang Wei" and "Wei Wang" can be two co-authors.
+    for (f1, l1), (f2, l2) in (((first, last), (other_first, other_last)),
+                               ((other_first, other_last), (first, last))):
+        g1, s1 = split_name(f1, l1)
+        if (len(g1) == 1 and len(s1) == 1 and len(g1[0]) > 1 and len(s1[0]) > 1
+                and len(split_name(f2, l2)[0]) >= 2 and same_person(l1, f1, f2, l2)):
+            return True
     return (same_person(first, last, other_first, other_last, strong=True)
             and min(len(_surname_core(first, last)), len(_surname_core(other_first, other_last))) >= 6)
+
+
+def _glued_initials(first: str, last: str, other_first: str, other_last: str) -> bool:
+    """Initials read as one given name: "On" Skans is "O. N." Skans, the
+    "Oskar Nordström Skans" of the same paper. The given name is exactly the
+    other name's initials (two or three of them) and the surnames are equal."""
+    given, surname = split_name(first, last)
+    other_given, other_surname = split_name(other_first, other_last)
+    if len(given) != 1 or not surname or _core(surname) != _core(other_surname):
+        return False
+    initials = ''.join(t[0] for t in other_given if t)
+    return 2 <= len(initials) <= 3 and all(len(t) > 1 for t in other_given) and given[0] == initials
 
 
 def _paper_authors(cursor, paper_id: int) -> list[dict]:
@@ -435,6 +458,18 @@ def _pub_byline(authors) -> list[tuple[str, str, bool] | None]:
             for i, b in enumerate(byline)]
 
 
+def plausible_year(year) -> str | None:
+    """A paper year no later than next year. "2305" or "2411" are arXiv
+    identifiers (YYMM) and "2082" a typo; storing them sorts the paper first
+    and shows a year that cannot be right."""
+    if year is None:
+        return None
+    text = str(year).strip()
+    if re.fullmatch(r'\d{4}', text) and int(text) > datetime.now(timezone.utc).year + 1:
+        return None
+    return year
+
+
 def _split_author(author) -> tuple[str, str]:
     """(given names, surname) of an extracted author; ["Peter Hull", "Hull"] -> Peter / Hull.
 
@@ -453,7 +488,149 @@ def _split_author(author) -> tuple[str, str]:
         first, last = parts[0], parts[1]
     else:
         first, last = " ".join(parts[:-1]), parts[-1]
+    # Initials in the surname slot: "Barbier E.B." -> E.B. / Barbier. A
+    # surname is never only dotted initials.
+    if _DOTTED_INITIALS.fullmatch(last.strip()) and not _DOTTED_INITIALS.fullmatch(first.strip()):
+        first, last = last.strip(), first.strip()
+    # An initial with the full name in brackets, as Tinbergen Institute
+    # bylines write it: "A (Anne) Opschoor" -> Anne.
+    bracketed = _BRACKETED_GIVEN.fullmatch(first.strip())
+    if bracketed:
+        first = bracketed.group(1).strip()
+    # A particle read as the given name ("De" + "Frahan"): a surname-only
+    # byline, which get_researcher_id refuses. Particles that are also given
+    # names (Ben, Di, Le, Van, Da) are not listed.
+    if first.strip().casefold() in _PARTICLE_ONLY_GIVEN:
+        return "", f"{first.strip()} {last}".strip()
     return strip_repeated_surname(first, last), last
+
+
+_BRACKETED_GIVEN = re.compile(r'(?:[^\W\d_]\.?\s*){1,3}\(\s*([^\W\d_][^()]*?)\s*\)')
+_PARTICLE_ONLY_GIVEN = frozenset({"de", "del", "della", "der", "von", "dos", "das", "ten", "ter"})
+_DOTTED_INITIALS = re.compile(r'(?:[^\W\d_]\.\s*-?\s*){1,3}')
+
+
+def _letters(text: str) -> str:
+    return _norm_text(text).replace(' ', '').replace('?', '')
+
+
+def _name_spellings(first: str, last: str) -> set[str]:
+    """A person's name written without spaces, both orders, plus initial +
+    surname: Jinfei Sheng -> jinfeisheng, shengjinfei, jsheng."""
+    given, surname = _letters(first), _letters(last)
+    if not given or not surname:
+        return set()
+    return {given + surname, surname + given, given[0] + surname}
+
+
+_HANDLE_PARTICLES = frozenset({'van', 'von', 'der', 'den', 'del', 'des', 'dos', 'das', 'ten', 'ter', 'les', 'la', 'le'})
+
+
+def _url_handles(url: str) -> set[str]:
+    """Host labels and path segments of a page address that could be a
+    personal handle ("oavilamo", "shengjinfei"), as bare letters."""
+    m = re.match(r'^[a-z]+://([^/?#]+)([^?#]*)', (url or '').casefold())
+    if not m:
+        return set()
+    pieces = m.group(1).split('.') + m.group(2).split('/')
+    out = set()
+    for piece in pieces:
+        letters = re.sub(r'[^a-z]', '', piece)
+        if len(letters) >= 6:
+            out.add(letters)
+    return out
+
+
+def phantom_byline_positions(byline: list, owners: list[dict], url: str) -> dict[int, str]:
+    """Byline positions that are not a person: {index: reason}.
+
+    - "handle": the page owner's name or the page's URL handle split into a
+      different name. The model reads the site title "Shengjin Fei" (owner
+      Jinfei Sheng, sites.google.com/site/shengjinfei), "Emrehan Aktug" as
+      "Emre Hanaktug", "evakulenko" (Elena Vakulenko) as "Eva Kulenko" and
+      sites.google.com/view/oavilamo as "Oavi Lamo", zhaoguozhan as "Guozhan
+      Zhao". Only names whose letters, in either order, are exactly one of
+      those spellings, and that are not the owner's name.
+    - "fused": several co-authors run into one name ("Verónica Amarante
+      Andrés Rius Andrea Vigorito"): the name holds another author's (or the
+      owner's) full name plus at least two more words.
+    """
+    names = [(i, b[0], b[1]) for i, b in enumerate(byline) if b and b[0] and b[1]]
+    # A handle counts only if it holds one of the owner's surname words: a
+    # page tracked for the wrong person must not drop a real co-author.
+    # (its first five letters: "svemanfre" for Sveva Manfredi).
+    surname_words = {w[:5] for o in owners for w in _norm_text(o.get('last_name') or '').split()
+                     if len(w) >= 3 and w not in _HANDLE_PARTICLES}
+    handles = {h for h in (_url_handles(url) if owners else set()) if any(w in h for w in surname_words)}
+    owner_spellings = set()
+    for owner in owners:
+        owner_spellings |= _name_spellings(owner.get('first_name') or '', owner.get('last_name') or '')
+    tokens_of = {i: _norm_text(f"{first} {last}").split() for i, first, last in names}
+    owner_tokens = [_norm_text(f"{o.get('first_name') or ''} {o.get('last_name') or ''}").split() for o in owners]
+    # Only names of 2+ words can be fused into another; a fused name has 4+.
+    full_names = [(j, t) for j, t in tokens_of.items() if len(t) >= 2] + [(None, t) for t in owner_tokens if len(t) >= 2]
+    out: dict[int, str] = {}
+    for i, first, last in names:
+        if any(_is_owner_name(o, first, last) for o in owners):
+            continue
+        spelled = {_letters(first) + _letters(last), _letters(last) + _letters(first)}
+        if min(map(len, spelled)) >= 6 and spelled & (owner_spellings | handles):
+            out[i] = 'handle'
+            continue
+        tokens = tokens_of[i]
+        if len(tokens) < 4:
+            continue
+        for j, other in full_names:
+            n = len(other)
+            if j != i and len(tokens) >= n + 2 and any(
+                    tokens[k:k + n] == other and _split_leaves_people(tokens, k, n)
+                    for k in range(len(tokens) - n + 1)):
+                out[i] = 'fused'
+                break
+    return out
+
+
+def _split_leaves_people(tokens: list[str], k: int, n: int) -> bool:
+    """Whether the words around another name at tokens[k:k+n] can be other
+    people. Each side must be empty or hold at least two words: "Juan Carlos
+    Perez Garcia" holds "Carlos Perez" but is one person, not "Juan" plus
+    "Garcia". Before a name at the end the words must be two full words:
+    "Mohammad R" + "Jahan Parvar" is one person's given names, "Michael
+    Jeffrey Andrews" + "Lauren Russell" is two people."""
+    before, after = tokens[:k], tokens[k + n:]
+    if len(before) == 1 or len(after) == 1:
+        return False
+    if not after:
+        return sum(1 for t in before if len(t) > 1) >= 2
+    return True
+
+
+def fused_remainder(byline: list, idx: int, owners: list[dict]) -> tuple[str, str] | None:
+    """The one other person in a fused byline name: "Fabio Trojani C. Ortelli"
+    next to Fabio Trojani -> ("C.", "Ortelli"). None unless what is left after
+    removing another author's (or the owner's) full name is exactly two words
+    naming nobody else on the byline ("Corinne Low Low Corinne" is one person
+    twice)."""
+    first, last = byline[idx][0], byline[idx][1]
+    words = f"{first} {last}".split()
+    norm = [_norm_text(w) for w in words]
+    others = [f"{b[0]} {b[1]}" for j, b in enumerate(byline) if j != idx and b and b[0] and b[1]]
+    others += [f"{o.get('first_name') or ''} {o.get('last_name') or ''}" for o in owners]
+    for other in others:
+        target = [_norm_text(w) for w in other.split()]
+        n = len(target)
+        if n < 2:
+            continue
+        for k in range(len(norm) - n + 1):
+            if norm[k:k + n] == target and _split_leaves_people(norm, k, n):
+                rest = words[:k] + words[k + n:]
+                if len(rest) != 2 or not all(_norm_text(w) for w in rest):
+                    return None
+                rest_key = sorted(_norm_text(w) for w in rest)
+                if any(sorted(_norm_text(w) for w in o.split()) == rest_key for o in others):
+                    return None
+                return rest[0], rest[1]
+    return None
 
 
 class PaperSaver:
@@ -532,7 +709,8 @@ class PaperSaver:
                 cursor = None
                 cached_here: list[tuple[str, str]] = []
                 try:
-                    title = clean_title(pub['title'].strip()) if pub['title'] else ''
+                    noted_title = clean_title(pub['title'].strip()) if pub['title'] else ''
+                    title = strip_coauthor_note(noted_title, pub.get('authors'))
                     pub = guard_text_fields(
                         dict(pub, title=title),
                         ["title", "abstract", "venue"],
@@ -541,8 +719,17 @@ class PaperSaver:
                     title = pub['title']
                     title_hash = compute_title_hash(title)
                     status = pub.get('status')
+                    pub['year'] = plausible_year(pub.get('year'))
 
                     cursor = conn.cursor(buffered=True)
+
+                    if noted_title != title and normalize_title(noted_title) != normalize_title(title):
+                        # Stored before the "(joint with ...)" note was dropped:
+                        # that row takes the clean title instead of a twin row.
+                        cursor.execute("SELECT id FROM papers WHERE title_hash = %s", (title_hash,))
+                        if not cursor.fetchall():
+                            cursor.execute("UPDATE papers SET title = %s, title_hash = %s WHERE title_hash = %s",
+                                           (title, title_hash, compute_title_hash(noted_title)))
 
                     if not title.isascii():
                         hashes = title_hash_candidates(title)
@@ -631,6 +818,12 @@ class PaperSaver:
                     resolved_by_last: dict[str, list[tuple[int, str]]] = {}
 
                     byline = _pub_byline(pub['authors'])
+                    for idx, why in phantom_byline_positions(byline, owners, url).items():
+                        rest = fused_remainder(byline, idx, owners) if why == 'fused' else None
+                        logging.info("Skipped byline %r on %r from %s: %s%s", byline[idx][:2], title, url,
+                                     "owner's name or URL handle" if why == 'handle' else 'several people in one name',
+                                     f"; kept {rest[0]} {rest[1]}" if rest else "")
+                        byline[idx] = (rest[0], rest[1], byline[idx][2]) if rest else None
                     # A byline name that is the page owner's resolves to the
                     # owner, never to a same-name stub record.
                     owner_at = _owner_byline_index(

@@ -327,6 +327,64 @@ class TestNameHygiene:
         assert not rows, "researcher names with stray whitespace:\n" + fmt_violations(rows)
 
 
+    def test_no_visible_placeholder_names(self, db):
+        """Spot-check 19 Dec 2026: "Goodman Null", "Zhiwei Unknown", "Author
+        Unknown" in author lists. repair_null_surnames hides or renames them."""
+        from backend.database.researchers import _NULL_NAMES
+        words = ", ".join(f"'{w}'" for w in sorted(_NULL_NAMES))
+        rows = db.fetch_all(
+            f"""SELECT id, first_name, last_name FROM researchers
+                WHERE hidden = FALSE
+                  AND (LOWER(TRIM(first_name)) IN ({words}) OR LOWER(TRIM(last_name)) IN ({words}))
+                LIMIT 50"""
+        )
+        assert not rows, "visible researchers with a placeholder name:\n" + fmt_violations(rows)
+
+    def test_no_initials_as_surname(self, db):
+        """"Barbier E.B.", "Umanskaya V.I.": a surname-first byline stored the
+        wrong way round (paper_saver._split_author swaps them now)."""
+        rows = db.fetch_all(
+            r"""SELECT id, first_name, last_name FROM researchers
+                WHERE hidden = FALSE AND last_name REGEXP '^([[:alpha:]][.][[:space:]]*-?[[:space:]]*){1,3}$'
+                  AND CHAR_LENGTH(REPLACE(first_name, '.', '')) > 2
+                LIMIT 50"""
+        )
+        assert not rows, "researchers whose surname is only initials:\n" + fmt_violations(rows)
+
+
+class TestPhantomCoauthors:
+    """Spot-check 19 Dec 2026: co-authors made from the page owner's name or
+    URL handle ("Shengjin Fei" on Jinfei Sheng's papers) or several people in
+    one record. Checked on papers found in the last 30 days."""
+
+    def test_no_phantom_coauthors_on_recent_papers(self, db):
+        import collections
+        from backend.pipeline.paper_saver import phantom_byline_positions
+        rows = db.fetch_all(
+            """SELECT a.publication_id AS p, r.id, r.first_name, r.last_name,
+                      (SELECT GROUP_CONCAT(u.url SEPARATOR ' ') FROM researcher_urls u
+                       WHERE u.researcher_id = r.id) AS urls
+               FROM authorship a JOIN researchers r ON r.id = a.researcher_id
+               JOIN papers p ON p.id = a.publication_id
+               WHERE p.discovered_at >= NOW() - INTERVAL 30 DAY AND r.hidden = FALSE"""
+        )
+        by_paper = collections.defaultdict(list)
+        for r in rows:
+            by_paper[r["p"]].append(r)
+        bad = {}
+        for pid, authors in by_paper.items():
+            byline = [(a["first_name"] or "", a["last_name"] or "", False) for a in authors]
+            owners = [a for a in authors if a["urls"]]
+            for owner in owners or [None]:
+                for url in ((owner["urls"] or "").split() if owner else [""]):
+                    for i in phantom_byline_positions(byline, [owner] if owner else [], url):
+                        if not authors[i]["urls"]:
+                            bad[(pid, authors[i]["id"])] = {
+                                "paper": pid, "researcher": authors[i]["id"],
+                                "name": f"{authors[i]['first_name']} {authors[i]['last_name']}"}
+        assert not bad, "phantom co-authors on recent papers:\n" + fmt_violations(list(bad.values())[:50])
+
+
 class TestDescriptionQuality:
     def test_no_literal_null_descriptions(self, db):
         """LLMs sometimes return the strings 'null'/'None' — storing them
