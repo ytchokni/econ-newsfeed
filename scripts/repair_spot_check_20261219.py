@@ -234,6 +234,9 @@ PAPER_MERGES = [
     (135, 11548, None, None),      # "Dealing with income censoring ..." = JBNST 2026 paper (DOI)
     (11418, 120, None, None),      # "Migration Aspirations and Knowledge ..." = SSRN 5353691
     (21943, 121, None, None),      # "Levels and Drivers ..." = "Distributions and Drivers ..." (SSRN)
+    # "Legal Migratio Pathways": same six authors; title_variants keeps it
+    # apart because "migratio" also stands in two "migratio n" titles.
+    (11418, 260159, None, None),
 ]
 
 # paper -> {column: (old, new)}
