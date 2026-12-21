@@ -66,10 +66,19 @@ def test_real_coauthors_and_the_owner_are_kept():
     owners = [{"id": 1, "first_name": "Patrick", "last_name": "Agte"}]
     byline = _byline(("Patrick", "Agte"), ("Nano", "Ochoa"))
     assert phantom_byline_positions(byline, owners, "https://sites.google.com/view/nanoochoa") == {}
-    # The owner's own handle still counts (researcher 949 on paper 340).
+    # A handle holding another given name is that person's page filed under
+    # the wrong record (126222 Yongquan Cao tracks yamingcao; paper 620610).
+    owners = [{"id": 1, "first_name": "Yongquan", "last_name": "Cao"}]
+    byline = _byline(("Yongquan", "Cao"), ("Yaming", "Cao"), ("Sarra", "Ben Yahmed"))
+    assert phantom_byline_positions(byline, owners, "https://sites.google.com/view/yamingcao/research") == {}
+    owners = [{"id": 1, "first_name": "Maria", "last_name": "Lombardi"}]
+    byline = _byline(("Maria", "Lombardi"), ("Michele", "Lombardi"))
+    assert phantom_byline_positions(byline, owners, "https://sites.google.com/site/lombardimichele1975/") == {}
+    # So an English given name in the handle is not evidence either: Conroy
+    # Lau (949) is Chun Pong Lau (415), merged by review (same OpenAlex ID).
     owners = [{"id": 1, "first_name": "Chun Pong", "last_name": "Lau"}]
     byline = _byline(("Chun Pong", "Lau"), ("Conroy", "Lau"))
-    assert phantom_byline_positions(byline, owners, "https://www.conroylau.com/research") == {1: "handle"}
+    assert phantom_byline_positions(byline, owners, "https://www.conroylau.com/research") == {}
     # No owner: the URL is not evidence of anything.
     assert phantom_byline_positions(_byline(("Oavi", "Lamo")), [], "https://x.org/oavilamo") == {}
 

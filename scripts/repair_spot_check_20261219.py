@@ -151,6 +151,7 @@ RESEARCHER_MERGES = [
     (17769, 148819, "Vejlin", "Majlund Vejlin"),    # 367949
     (79964, 143724, "Suleman", "Suleman"),                  # "M. T. Suleman", 696674
     # 20-21 Dec
+    (415, 949, "Lau", "Lau"),                               # Conroy Lau = Chun Pong Lau: same OpenAlex ID
     (788, 774, "Vestad", "Vested"),                         # paper 144; OpenAlex has one Vestad
     (788, 780, "Vestad", "L. Vestad"),
     (9, 771, "de Frahan", "Henry de Frahan"),               # paper 144
