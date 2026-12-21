@@ -80,3 +80,18 @@ def test_a_rare_misspelling_is_still_a_typo():
     assert spelling_variant_title(
         "Does Information about Legal Migratio Pathways Reduce Irregular Migration Aspirations?",
         "Does Information about Legal Migration Pathways Reduce Irregular Migration Aspirations?", vocabulary)
+
+
+def test_merged_twins_keep_the_accented_spelling():
+    import importlib.util
+    from pathlib import Path
+    from backend.database.identity import _norm_text
+    spec = importlib.util.spec_from_file_location(
+        "repair_spot_check_20261219",
+        Path(__file__).resolve().parent.parent / "scripts" / "repair_spot_check_20261219.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod._accents("Jose Luis Peydró") > mod._accents("Jose-Luis Peydro")
+    assert mod._accents("Antonio Nicolò") > mod._accents("Antonio Nicolo'")
+    assert mod._accents("Francesco D’Acunto") == mod._accents("Francesco D'Acunto")
+    assert _norm_text("Antonio Nicolo'") == _norm_text("Antonio Nicolò")

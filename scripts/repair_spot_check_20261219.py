@@ -61,6 +61,7 @@ import logging
 import re
 import sys
 import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -804,6 +805,11 @@ def _merge_papers(cur, keep: int, dup: int, title: str | None, venue: str | None
                     (title, compute_title_hash(title), keep))
 
 
+def _accents(name: str) -> int:
+    """Letters outside ASCII: the diacritics a spelling keeps."""
+    return sum(1 for c in name if c.isalpha() and not c.isascii())
+
+
 def split_name_twins() -> dict:
     """One full name split in two places on one paper ("Mame Mor Anta" Syll
     and "Mame Mor" "Anta Syll" on 11418): paper_saver.same_paper_author now
@@ -827,7 +833,7 @@ def split_name_twins() -> dict:
                     rows.append({"paper": pid, "ids": ids})
     groups = _connected_groups([list(p) for p in pairs])
     people = _people([x for g in groups for x in g])
-    merges, unlinks, review = [], [], []
+    merges, unlinks, review, renames = [], [], [], []
     for group in groups:
         recs = [people[x] for x in group if x in people]
         oa = {r["openalex_author_id"] for r in recs if r["openalex_author_id"]}
@@ -855,19 +861,36 @@ def split_name_twins() -> dict:
                                "dup_pubs": r["n_pubs"]})
                 unlinks.extend({"paper": row["paper"], "drop": r["id"], "keep": keep["id"]}
                                for row in rows if r["id"] in row["ids"] and keep["id"] in row["ids"])
+        # The kept record takes the accented spelling of the same name
+        # ("Jose-Luis Peydro" -> "Jose Luis Peydró"): dropping diacritics is
+        # the "ASCII-folded" error the spot check logs.
+        merged = [keep] + [r for r in recs if any(m["dup"] == r["id"] and m["keep"] == keep["id"] for m in merges)]
+        accented = max((r for r in merged if _norm_text(_name(r)) == _norm_text(_name(keep))),
+                       key=lambda r: (_accents(_name(r)), r["id"] == keep["id"]))
+        if accented["id"] != keep["id"] and _accents(_name(accented)) > _accents(_name(keep)):
+            renames.append({"id": keep["id"], "old": (keep["first_name"], keep["last_name"]),
+                            "new": (accented["first_name"], accented["last_name"])})
     _sample("split_name_twins", merges, lambda m: f"{m['dup']} {m['dup_name']!r} (pubs={m['dup_pubs']}) -> "
                                                   f"{m['keep']} {m['keep_name']!r}")
     _sample("split_name_twins_review", review, lambda m: f"{m['dup']} {m['dup_name']!r} (pubs={m['dup_pubs']}) "
                                                          f"vs {m['keep']} {m['keep_name']!r}: not merged")
     _sample("split_name_twins_unlinked", unlinks, lambda u: f"paper {u['paper']}: drop {u['drop']} (keep {u['keep']})")
+    _sample("split_name_twins_accents", renames,
+            lambda r: f"rename {r['id']} {' '.join(r['old'])!r} -> {' '.join(r['new'])!r}")
     for m in merges:
         rri._write(f"merge {m['dup']} -> {m['keep']}",
                    lambda cur, m=m: rri._merge_with_backup(cur, m["keep"], m["dup"]))
+
+    def rename(cur, r):
+        _set(cur, "researchers", "first_name", r["id"], r["old"][0], r["new"][0])
+        _set(cur, "researchers", "last_name", r["id"], r["old"][1], r["new"][1])
+    for r in renames:
+        rri._write(f"rename {r['id']}", lambda cur, r=r: rename(cur, r))
     for u in unlinks:
         rri._write(f"authorship {u['paper']}/{u['drop']}",
                    lambda cur, u=u: _delete_authorship(cur, u["paper"], u["drop"]))
     return {"papers": len(rows), "merges": len(merges), "authorships_moved": sum(m["dup_pubs"] for m in merges),
-            "unlinked": len(unlinks), "review": len(review)}
+            "unlinked": len(unlinks), "review": len(review), "accents_restored": len(renames)}
 
 
 def title_variants() -> dict:
