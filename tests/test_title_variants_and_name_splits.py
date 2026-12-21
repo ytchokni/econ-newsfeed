@@ -125,3 +125,57 @@ def test_accent_transfer_keeps_the_kept_records_split():
     assert t(("Derry", "O'Brien"), "Derry Ó'Brien") == ("Derry", "Ó'Brien")  # not word-final
     assert t(("MARIA", "LOPEZ"), "María López") == ("MARÍA", "LÓPEZ")
     assert t(("Anna", "Smith"), "Anna Smyth") is None
+
+
+def _split_module(monkeypatch, people, papers, skip):
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "repair_spot_check_20261219_skip",
+        Path(__file__).resolve().parent.parent / "scripts" / "repair_spot_check_20261219.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    by_id = {p["id"]: dict(p, openalex_author_id=p.get("openalex_author_id"), hidden=False,
+                           n_urls=p.get("n_urls", 0), n_pubs=p.get("n_pubs", 1)) for p in people}
+    monkeypatch.setattr(mod, "fetch_all", lambda sql, params=None: [{"m": max(papers)}])
+    monkeypatch.setattr(mod, "_authors_by_paper", lambda lo, hi: {
+        pid: [dict(id=i, first_name=by_id[i]["first_name"], last_name=by_id[i]["last_name"], author_order=n)
+              for n, i in enumerate(ids)] for pid, ids in papers.items() if lo <= pid <= hi})
+    monkeypatch.setattr(mod, "_people", lambda ids: {i: by_id[i] for i in ids})
+    reports = {}
+    monkeypatch.setattr(mod, "_sample", lambda name, items, fmt: reports.__setitem__(name, list(items)))
+    writes = []
+    monkeypatch.setattr(mod.rri, "_write", lambda label, fn, record=True: writes.append(label) or True)
+    mod.SKIP_RESEARCHERS.clear()
+    mod.SKIP_RESEARCHERS.update(skip)
+    return mod, reports, writes
+
+
+def test_skip_researchers_leaves_the_whole_group_alone(monkeypatch):
+    people = [{"id": 1, "first_name": "Mame Mor Anta", "last_name": "Syll", "n_urls": 1},
+              {"id": 2, "first_name": "Mame Mor", "last_name": "Anta Syll"},
+              {"id": 3, "first_name": "Mame", "last_name": "Mor Anta Syll"},
+              {"id": 7, "first_name": "Maria Luisa", "last_name": "Lopez", "n_urls": 1},
+              {"id": 8, "first_name": "Maria", "last_name": "Luisa Lopez"}]
+    papers = {10: [1, 2], 11: [1, 3], 12: [7, 8]}
+    mod, reports, writes = _split_module(monkeypatch, people, papers, {2})
+    out = mod.split_name_twins()
+    assert [g["ids"] for g in reports["split_name_twins_skipped"]] == [[1, 2, 3]]
+    assert all(m["keep"] not in (1, 2, 3) and m["dup"] not in (1, 2, 3) for m in reports["split_name_twins"])
+    assert not any(str(x) in w for w in writes for x in ("-> 1", "1/", "/2", "/3", "rename 1"))
+    assert writes == ["merge 8 -> 7"] and out["skipped"] == 1
+
+
+def test_skip_covers_the_accent_source(monkeypatch):
+    people = [{"id": 41598, "first_name": "Leon Fernandez", "last_name": "Brennan", "n_urls": 1, "n_pubs": 3},
+              {"id": 200740, "first_name": "Léon Fernández", "last_name": "Brennan"}]
+    # The twins share a paper with the same letters split the same way, but
+    # spelled differently: an accent split of first/last.
+    people[1]["first_name"], people[1]["last_name"] = "Léon", "Fernández Brennan"
+    papers = {190264: [41598, 200740]}
+    mod, reports, writes = _split_module(monkeypatch, people, papers, {200740})
+    mod.split_name_twins()
+    assert writes == [] and reports["split_name_twins_accents"] == []
+    mod, reports, writes = _split_module(monkeypatch, people, papers, set())
+    mod.split_name_twins()
+    assert writes == ["merge 200740 -> 41598", "rename 41598"]

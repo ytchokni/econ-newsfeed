@@ -901,9 +901,15 @@ def split_name_twins() -> dict:
                     rows.append({"paper": pid, "ids": ids})
     groups = _connected_groups([list(p) for p in pairs])
     people = _people([x for g in groups for x in g])
-    merges, unlinks, review, renames = [], [], [], []
+    merges, unlinks, review, renames, skipped = [], [], [], [], []
     for group in groups:
         recs = [people[x] for x in group if x in people]
+        if SKIP_RESEARCHERS & set(group):
+            # Left out by the operator: the whole group stays as it is (no
+            # merge, rename or unlink for any of its records).
+            skipped.append({"ids": sorted(group), "names": [_name(r) for r in recs],
+                            "papers": sorted({row["paper"] for row in rows if set(row["ids"]) & set(group)})})
+            continue
         oa = {r["openalex_author_id"] for r in recs if r["openalex_author_id"]}
         keep = max(recs, key=lambda r: (r["n_urls"] > 0, bool(r["openalex_author_id"]), r["n_pubs"], -r["id"]))
         if sum(r["n_urls"] > 0 for r in recs) > 1 or len(oa) > 1:
@@ -945,11 +951,8 @@ def split_name_twins() -> dict:
     _sample("split_name_twins_review", review, lambda m: f"{m['dup']} {m['dup_name']!r} (pubs={m['dup_pubs']}) "
                                                          f"vs {m['keep']} {m['keep_name']!r}: not merged")
     _sample("split_name_twins_unlinked", unlinks, lambda u: f"paper {u['paper']}: drop {u['drop']} (keep {u['keep']})")
-    skipped = [m for m in merges if m["keep"] in SKIP_RESEARCHERS or m["dup"] in SKIP_RESEARCHERS]
-    skipped += [r for r in renames if r["id"] in SKIP_RESEARCHERS]
-    merges = [m for m in merges if m["keep"] not in SKIP_RESEARCHERS and m["dup"] not in SKIP_RESEARCHERS]
-    renames = [r for r in renames if r["id"] not in SKIP_RESEARCHERS]
-    _sample("split_name_twins_skipped", skipped, lambda x: f"left out by --skip-researchers: {x}")
+    _sample("split_name_twins_skipped", skipped,
+            lambda x: f"group {x['ids']} {x['names']} on papers {x['papers'][:5]}: left out by --skip-researchers")
     _sample("split_name_twins_accents", renames,
             lambda r: f"rename {r['id']} {' '.join(r['old'])!r} -> {' '.join(r['new'])!r}")
     for m in merges:
