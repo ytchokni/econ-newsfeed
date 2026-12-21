@@ -548,11 +548,6 @@ _EDITORIAL_TITLE = re.compile(
     r"|^introduction\s+to\s+(?:the\s+)?special\s+(?:issue|section)\b",
     re.IGNORECASE,
 )
-# The author's own thesis: "PhD dissertation, Dept. of Economics, K.U.Leuven".
-_THESIS_VENUE = re.compile(
-    r"^(?:(?:ph\.?\s?d\.?|doctoral|master[’']?s?|msc|ma|ba|bachelor[’']?s?)\s+)?(?:dissertation|thesis)\b",
-    re.IGNORECASE,
-)
 
 
 def validate_publication(pub: dict) -> bool:
@@ -566,9 +561,6 @@ def validate_publication(pub: dict) -> bool:
         return False
 
     if _EDITORIAL_TITLE.search(title.strip()):
-        return False
-    venue_text = (pub.get('venue') or '').strip()
-    if _THESIS_VENUE.match(venue_text) and 'chapter' not in venue_text.lower():
         return False
 
     # Reject empty or very short titles (< 5 chars) unless they have venue/status
@@ -856,7 +848,7 @@ For each publication, extract:
 {_EVIDENCE_INSTRUCTIONS}
 
 IMPORTANT: Extract titles VERBATIM from the page content. Do not use your knowledge of papers to add subtitles, correct titles, or fill in information not present on the page. If no publications are found, return an empty list.
-Items listed under a Media, Press, Interviews, Blog or Op-eds heading (in any language, e.g. "Presse", "I media") are press coverage, not publications: skip them. Talks, lectures, presentations, chairing or moderating a session, newspaper articles, magazine articles and op-eds, news posts or announcements about a paper ("Our paper on ... is now published"), editorials and introductions to a special issue, courses and teaching, and the author's own PhD or master's thesis are not publication entries either: skip them.
+Items listed under a Media, Press, Interviews, Blog or Op-eds heading (in any language, e.g. "Presse", "I media") are press coverage, not publications: skip them. Talks, lectures, presentations, chairing or moderating a session, newspaper articles, magazine articles and op-eds, news posts or announcements about a paper ("Our paper on ... is now published"), editorials and introductions to a special issue, and courses and teaching are not publication entries either: skip them.
 
 Content:
 {text_content[:CONTENT_MAX_CHARS]}"""

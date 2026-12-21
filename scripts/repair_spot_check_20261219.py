@@ -18,6 +18,8 @@ Generic (same rules as the pipeline):
                         "On" Skans, surname-first "Tingley Dustin" and "Lebarbanchon")
   cristin_items         talks, interviews and lectures from Cristin profile pages (uib.no):
                         papers that only such a page lists, under such a heading, are deleted
+  editorials            editorials and special-issue introductions stored as papers: deleted
+  series_venues         R&R/accepted entries whose venue is only a working-paper series: venue cleared
   title_characters      ligatures ("Justiﬁed"), soft hyphens and zero-width characters in titles;
                         "(joint with ...)" and "(with <author names>)" notes (rehashed; a
                         collision with another row is listed, not written); four titles where
@@ -72,7 +74,10 @@ from backend.database import fetch_all, get_connection  # noqa: E402
 from backend.database.papers import compute_title_hash, normalize_title  # noqa: E402
 from backend.enrichment.paper_merge import _CHILD_TABLES  # noqa: E402
 from backend.pipeline.paper_saver import fused_remainder, phantom_byline_positions, plausible_year  # noqa: E402
-from backend.pipeline.publication import normalize_title_characters, strip_coauthor_note  # noqa: E402
+from backend.pipeline.publication import (  # noqa: E402
+    _EDITORIAL_TITLE, normalize_title_characters, strip_coauthor_note,
+)
+from backend.publication_rules import is_working_paper_series  # noqa: E402
 from backend.pipeline.section_filter import drop_media_items  # noqa: E402
 
 log = logging.getLogger("repair_spot_check_20261219")
@@ -203,8 +208,7 @@ NON_PERSONAL_URLS = {
 }
 
 NON_PAPERS = [559981, 697009, 81705, 697003, 697004, 240631, 240632, 68751, 71360, 80199, 94694,
-              702626,           # an editorial introduction
-              701747,           # the owner's PhD dissertation
+              702626,           # an editorial introduction (also caught by editorials)
               703065, 703066,   # courses (events 19329, 19330)
               678540]           # an MIT Sloan Management Review magazine piece among op-eds
 
@@ -231,7 +235,6 @@ PAPER_FIELDS = {
     # 20-21 Dec
     696232: {"venue": ("J ournal of Financial Economics", "Journal of Financial Economics"),
              "year": ("2026", "2025")},                    # vol. 163
-    427806: {"venue": ("KRTK-KTI Working Papers", None)},  # R&R; the series is not the journal
     90021: {"status": ("published", "working_paper"),       # Crossref: OECD Economics Department WP
             "venue": ("OECD Economic Journal", "OECD Economics Department Working Papers")},
 }
@@ -548,6 +551,32 @@ def unlink_authors() -> dict:
     return {"rows": len(todo), "already_gone": len(already)}
 
 
+def editorials() -> dict:
+    """Editorials and special-issue introductions ("Introduction to the Special
+    Issue on ...", "Editorial: ..."), which validate_publication now drops."""
+    rows = fetch_all("""SELECT id, title, venue FROM papers
+                        WHERE title LIKE '%%editorial%%' OR title LIKE 'introduction to%%'""")
+    todo = [r for r in rows if _EDITORIAL_TITLE.search((r["title"] or "").strip())]
+    _sample("editorials", todo, lambda r: f"delete paper {r['id']}: {r['title'][:90]!r} ({(r['venue'] or '')[:40]})")
+    for r in todo:
+        rri._write(f"paper {r['id']}", lambda cur, r=r: _delete_tree(cur, "papers", [r["id"]]))
+    return {"papers_deleted": len(todo)}
+
+
+def series_venues() -> dict:
+    """An R&R/accepted entry whose venue is only a working-paper series
+    ("KRTK-KTI Working Papers"): the series is not the journal, so the venue
+    is cleared, as verify_publication_evidence now does."""
+    rows = fetch_all("""SELECT id, status, venue FROM papers
+                        WHERE status IN ('reject_and_resubmit', 'revise_and_resubmit', 'accepted')
+                          AND venue IS NOT NULL""")
+    todo = [r for r in rows if is_working_paper_series(r["venue"])]
+    _sample("series_venues", todo, lambda r: f"paper {r['id']} ({r['status']}): clear venue {r['venue']!r}")
+    for r in todo:
+        rri._write(f"venue {r['id']}", lambda cur, r=r: _set(cur, "papers", "venue", r["id"], r["venue"], None))
+    return {"venues_cleared": len(todo), **collections.Counter(r["status"] for r in todo)}
+
+
 def add_owners() -> dict:
     """Attach the page owner to a paper left with no authors at all."""
     todo, skipped = [], []
@@ -740,7 +769,8 @@ def false_events() -> dict:
 
 
 STEP_ORDER = [placeholder_names, merge_researchers, rename_researchers, unlink_authors, phantom_bylines,
-              initials_surnames, paper_author_twins, add_owners, non_personal_pages, non_papers, cristin_items, merge_papers,
+              initials_surnames, paper_author_twins, add_owners, non_personal_pages, non_papers, editorials,
+              cristin_items, merge_papers, series_venues,
               title_characters, future_years, paper_fields, wrong_openalex_ids, false_events]
 STEPS = [fn.__name__ for fn in STEP_ORDER]
 

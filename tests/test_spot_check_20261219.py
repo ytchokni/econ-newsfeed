@@ -292,11 +292,10 @@ def test_bracketed_given_name():
     ("Editorial: Climate Risk and Central Banks", None, False),
     ("Introduction to the Special Issue on Inequality", None, False),
     ("Editorial Boards and Gender", None, True),
-    ("Electricity Networks and Generation Market Power", "PhD dissertation, Dept. of Economics, K.U.Leuven", False),
-    ("Essays on Labor Markets", "Doctoral thesis, LSE", False),
-    ("Job Market Paper", "Dissertation chapter", True),
+    # Theses stay (a thesis venue never makes a "published" event).
+    ("Electricity Networks and Generation Market Power", "PhD dissertation, Dept. of Economics, K.U.Leuven", True),
 ])
-def test_editorials_and_own_theses_are_not_papers(title, venue, ok):
+def test_editorials_are_not_papers(title, venue, ok):
     from backend.pipeline.publication import validate_publication
     assert validate_publication({"title": title, "venue": venue, "authors": [["Anna", "Smith"]]}) is ok
 

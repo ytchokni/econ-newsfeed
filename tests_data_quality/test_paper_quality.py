@@ -398,18 +398,14 @@ class TestTitleCharacters:
 
 
 class TestNonPaperEntries:
-    """Spot-check 20-21 Dec 2026: an editorial introduction and the owner's
-    PhD dissertation stored as published papers (publication.validate_publication
-    drops them now)."""
+    """Spot-check 20-21 Dec 2026: an editorial introduction stored as a
+    published paper (publication.validate_publication drops them now)."""
 
-    def test_no_editorials_or_theses_stored_as_papers(self, db):
-        from backend.pipeline.publication import _EDITORIAL_TITLE, _THESIS_VENUE
+    def test_no_editorials_stored_as_papers(self, db):
+        from backend.pipeline.publication import _EDITORIAL_TITLE
         rows = db.fetch_all(
             """SELECT id, title, venue FROM papers
-               WHERE title LIKE '%%editorial%%' OR title LIKE 'introduction to%%'
-                  OR venue LIKE '%%thesis%%' OR venue LIKE '%%dissertation%%'"""
+               WHERE title LIKE '%%editorial%%' OR title LIKE 'introduction to%%'"""
         )
-        bad = [r for r in rows if _EDITORIAL_TITLE.search((r["title"] or "").strip())
-               or (_THESIS_VENUE.match((r["venue"] or "").strip())
-                   and "chapter" not in (r["venue"] or "").lower())]
-        assert not bad, "editorials or theses stored as papers:\n" + fmt_violations(bad[:50])
+        bad = [r for r in rows if _EDITORIAL_TITLE.search((r["title"] or "").strip())]
+        assert not bad, "editorials stored as papers:\n" + fmt_violations(bad[:50])
