@@ -73,7 +73,8 @@ import repair_spot_check_20261216 as rsc16  # noqa: E402
 from backend.database import fetch_all, get_connection  # noqa: E402
 from backend.database.papers import compute_title_hash, normalize_title  # noqa: E402
 from backend.enrichment.paper_merge import (  # noqa: E402
-    _CHILD_TABLES, _STATUS_RANK, _compatible_identity, _connected_groups, spelling_variant_kind, title_vocabulary,
+    _CHILD_TABLES, _STATUS_RANK, _compatible_identity, _connected_groups, _variant_words, spelling_variant_kind,
+    title_vocabulary,
 )
 from backend.database.identity import same_person  # noqa: E402
 from backend.pipeline.paper_saver import _letters, _norm_text, fused_remainder, phantom_byline_positions, plausible_year  # noqa: E402
@@ -911,13 +912,22 @@ def title_variants() -> dict:
     for group in _connected_groups(pairs):
         keep = max(group, key=lambda p: (bool(papers[p]["doi"]), bool(papers[p]["openalex_id"]),
                                          _STATUS_RANK.get(papers[p]["status"], -1), -p))
-        todo.extend({"keep": keep, "dup": d, "keep_title": papers[keep]["title"], "dup_title": papers[d]["title"]}
-                    for d in group if d != keep)
+        # The kept row takes the better spelled title: the one whose rarest
+        # word is most common in other titles ("Rural Paraguay", not "Paragua").
+        def spelling(p):
+            return min((vocabulary.get(w, 0) for w in _variant_words(papers[p]["title"])), default=0)
+        best = max(group, key=lambda p: (spelling(p), p == keep))
+        units = [{"keep": keep, "dup": d, "keep_title": papers[keep]["title"], "dup_title": papers[d]["title"],
+                  "title": None} for d in group if d != keep]
+        if best != keep:
+            units[-1]["title"] = papers[best]["title"]   # set once every duplicate is gone
+        todo.extend(units)
     _sample("title_variants", todo, lambda t: f"{t['dup']} {t['dup_title'][:70]!r} -> {t['keep']} {t['keep_title'][:70]!r}")
     for t in todo:
         rri._write(f"papers {t['dup']} -> {t['keep']}",
-                   lambda cur, t=t: _merge_papers(cur, t["keep"], t["dup"], None, None))
-    return {"merges": len(todo), "kept_apart_real_words": len(flagged)}
+                   lambda cur, t=t: _merge_papers(cur, t["keep"], t["dup"], t["title"], None))
+    return {"merges": len(todo), "kept_apart_real_words": len(flagged),
+            "retitled": sum(1 for t in todo if t["title"])}
 
 
 def merge_papers() -> dict:
