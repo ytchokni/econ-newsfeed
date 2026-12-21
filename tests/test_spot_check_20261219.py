@@ -10,6 +10,8 @@ Cristin profile pages.
 """
 from unittest.mock import MagicMock, patch
 
+from pathlib import Path
+
 import pytest
 
 from backend.database.identity import same_person
@@ -59,6 +61,15 @@ def test_real_coauthors_and_the_owner_are_kept():
     owners = [{"id": 1, "first_name": "Can", "last_name": "Sever"}]
     byline = _byline(("Can", "Sever"), ("Ata", "Cansever"), ("Ruud", "de Mooij"))
     assert phantom_byline_positions(byline, owners, "https://sites.google.com/view/cansever/research") == {}
+    # A tracked URL that is not the owner's own handle (here a co-author's
+    # site tracked under the wrong person) is no evidence either.
+    owners = [{"id": 1, "first_name": "Patrick", "last_name": "Agte"}]
+    byline = _byline(("Patrick", "Agte"), ("Nano", "Ochoa"))
+    assert phantom_byline_positions(byline, owners, "https://sites.google.com/view/nanoochoa") == {}
+    # The owner's own handle still counts (researcher 949 on paper 340).
+    owners = [{"id": 1, "first_name": "Chun Pong", "last_name": "Lau"}]
+    byline = _byline(("Chun Pong", "Lau"), ("Conroy", "Lau"))
+    assert phantom_byline_positions(byline, owners, "https://www.conroylau.com/research") == {1: "handle"}
     # No owner: the URL is not evidence of anything.
     assert phantom_byline_positions(_byline(("Oavi", "Lamo")), [], "https://x.org/oavilamo") == {}
 
@@ -233,3 +244,17 @@ def test_cristin_talks_and_interviews_are_dropped():
             {"title": "Moderation and Chairing of the Role and Scope of Energy Regulation"}]
     kept = [p["title"] for p in drop_media_items(pubs, UIB, "https://www4.uib.no/x")]
     assert kept == ["Competition law through an Ordoliberal Lens"]
+
+
+def test_repair_script_spaces_initials():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "repair_spot_check_20261219",
+        Path(__file__).resolve().parent.parent / "scripts" / "repair_spot_check_20261219.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod._spaced_initials("M.E.") == "M. E."
+    assert mod._spaced_initials("G. R.") == "G. R."
+    assert mod._spaced_initials("E.-M.") == "E.-M."
+    assert "initials_surnames" in mod.STEPS
+    assert mod.STEPS.index("initials_surnames") < mod.STEPS.index("paper_author_twins")

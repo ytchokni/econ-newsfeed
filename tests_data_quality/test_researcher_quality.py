@@ -371,7 +371,7 @@ class TestPhantomCoauthors:
         by_paper = collections.defaultdict(list)
         for r in rows:
             by_paper[r["p"]].append(r)
-        bad = []
+        bad = {}
         for pid, authors in by_paper.items():
             byline = [(a["first_name"] or "", a["last_name"] or "", False) for a in authors]
             owners = [a for a in authors if a["urls"]]
@@ -379,9 +379,10 @@ class TestPhantomCoauthors:
                 for url in ((owner["urls"] or "").split() if owner else [""]):
                     for i in phantom_byline_positions(byline, [owner] if owner else [], url):
                         if not authors[i]["urls"]:
-                            bad.append({"paper": pid, "researcher": authors[i]["id"],
-                                        "name": f"{authors[i]['first_name']} {authors[i]['last_name']}"})
-        assert not bad, "phantom co-authors on recent papers:\n" + fmt_violations(bad[:50])
+                            bad[(pid, authors[i]["id"])] = {
+                                "paper": pid, "researcher": authors[i]["id"],
+                                "name": f"{authors[i]['first_name']} {authors[i]['last_name']}"}
+        assert not bad, "phantom co-authors on recent papers:\n" + fmt_violations(list(bad.values())[:50])
 
 
 class TestDescriptionQuality:

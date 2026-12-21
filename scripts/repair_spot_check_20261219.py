@@ -10,13 +10,16 @@ Generic (same rules as the pipeline):
   phantom_bylines       co-author records that are the page owner's name or URL handle split
                         into another name ("Shengjin Fei" on Jinfei Sheng's papers), or several
                         people run into one name: their authorship rows on those papers go
+  initials_surnames     surname-first bylines stored with initials as the surname ("Heal G.R."
+                        -> "G. R. Heal"); untracked records only
   paper_author_twins    one person twice on a paper (the 16 Dec step, now with glued initials
                         "On" Skans, surname-first "Tingley Dustin" and "Lebarbanchon")
   cristin_items         talks, interviews and lectures from Cristin profile pages (uib.no):
                         papers that only such a page lists, under such a heading, are deleted
   title_characters      ligatures ("Justiﬁed"), soft hyphens and zero-width characters in titles;
                         "(joint with ...)" and "(with <author names>)" notes (rehashed; a
-                        collision with another row is listed, not written)
+                        collision with another row is listed, not written); four titles where
+                        "²" replaced a letter or hyphen are fixed by hand (TITLE_FIXES)
   future_years          paper years after next year ("2082", arXiv "2411") become NULL
 
 Explicit (reviewed findings):
@@ -239,6 +242,7 @@ def phantom_bylines() -> dict:
     todo = []
     step = 20000
     for lo in range(0, top + 1, step):
+        log.info("  papers %d-%d of %d", lo, lo + step - 1, top)
         for pid, authors in _authors_by_paper(lo, lo + step - 1).items():
             if len(authors) < 2:
                 continue
@@ -309,8 +313,25 @@ def cristin_items() -> dict:
 _TITLE_SUSPECTS = ("[\u00ad\u200b\u200c\u200d\u2060\ufeff\ufb00-\ufb06]|\\([[:space:]]*(joint[[:space:]]+(work[[:space:]]+)?)?with[[:space:]]")
 
 
+# A character read in the wrong encoding as "²" (a soft hyphen, ü, a hyphen);
+# the intended word is clear from the rest of the title.
+TITLE_FIXES = {
+    556767: ("Personal- und Drittmittelausstattung sächsischer Forschungseinrichtungen im Ver²gleich",
+             "Personal- und Drittmittelausstattung sächsischer Forschungseinrichtungen im Vergleich"),
+    396529: ("R²ckversicherung und alternative Risikotransfers: Ein theoretischer Vergleich",
+             "Rückversicherung und alternative Risikotransfers: Ein theoretischer Vergleich"),
+    373326: ("GDP Deflator vis-à²vis other Price Indices in India: An Exploratory Study",
+             "GDP Deflator vis-à-vis other Price Indices in India: An Exploratory Study"),
+    556903: ("Risk-to bu²ffer: setting cyclical and structural banks capital requirements through stress test",
+             "Risk-to buffer: setting cyclical and structural banks capital requirements through stress test"),
+}
+
+
 def title_characters() -> dict:
     rows = fetch_all(f"SELECT id, title, title_hash FROM papers WHERE title REGEXP %s", (_TITLE_SUSPECTS,))
+    rows += [r for r in fetch_all(f"SELECT id, title, title_hash FROM papers WHERE id IN ({_ph(TITLE_FIXES)})",
+                                  tuple(TITLE_FIXES))
+             if r["title"] == TITLE_FIXES[r["id"]][0] and r["id"] not in {x["id"] for x in rows}]
     authors: dict[int, list[list[str]]] = collections.defaultdict(list)
     ids = [r["id"] for r in rows]
     for chunk in rri._chunks(ids):
@@ -321,6 +342,8 @@ def title_characters() -> dict:
     todo, collisions = [], []
     for r in rows:
         new = strip_coauthor_note(normalize_title_characters(r["title"]), authors[r["id"]]).strip()
+        if r["id"] in TITLE_FIXES and r["title"] == TITLE_FIXES[r["id"]][0]:
+            new = TITLE_FIXES[r["id"]][1]
         if not new or new == r["title"]:
             continue
         new_hash = compute_title_hash(new)
@@ -402,6 +425,36 @@ def rename_researchers() -> dict:
     for t in todo:
         rri._write(f"rename {t['id']}", lambda cur, t=t: write(cur, t))
     return {"renamed": len(todo), "skipped": len(skipped)}
+
+
+_INITIALS_SURNAME = r"^([[:alpha:]][.][[:space:]]*-?[[:space:]]*){1,3}$"
+
+
+def _spaced_initials(text: str) -> str:
+    """"M.E." -> "M. E.", "E.-M." -> "E.-M."."""
+    return re.sub(r"\.(?=[^\W\d_])", ". ", re.sub(r"\s+", "", text)).strip()
+
+
+def initials_surnames() -> dict:
+    """"Heal G.R.": a surname-first byline stored with the initials as the
+    surname (paper_saver._split_author swaps these now). Untracked records
+    only; a twin on the same paper is merged by paper_author_twins."""
+    rows = fetch_all(
+        """SELECT r.id, r.first_name, r.last_name FROM researchers r
+           WHERE r.hidden = FALSE AND r.last_name REGEXP %s
+             AND CHAR_LENGTH(REPLACE(r.first_name, '.', '')) > 2
+             AND NOT EXISTS (SELECT 1 FROM researcher_urls u WHERE u.researcher_id = r.id)""",
+        (_INITIALS_SURNAME,))
+    todo = [{"id": r["id"], "old": (r["first_name"], r["last_name"]),
+             "new": (_spaced_initials(r["last_name"]), r["first_name"].strip())} for r in rows]
+    _sample("initials_surnames", todo, lambda t: f"{t['id']}: {' '.join(t['old'])!r} -> {' '.join(t['new'])!r}")
+
+    def write(cur, t):
+        _set(cur, "researchers", "first_name", t["id"], t["old"][0], t["new"][0])
+        _set(cur, "researchers", "last_name", t["id"], t["old"][1], t["new"][1])
+    for t in todo:
+        rri._write(f"swap {t['id']}", lambda cur, t=t: write(cur, t))
+    return {"swapped": len(todo)}
 
 
 def unlink_authors() -> dict:
@@ -603,7 +656,7 @@ def false_events() -> dict:
 
 
 STEP_ORDER = [placeholder_names, merge_researchers, rename_researchers, unlink_authors, phantom_bylines,
-              paper_author_twins, non_personal_pages, non_papers, cristin_items, merge_papers,
+              initials_surnames, paper_author_twins, non_personal_pages, non_papers, cristin_items, merge_papers,
               title_characters, future_years, paper_fields, wrong_openalex_ids, false_events]
 STEPS = [fn.__name__ for fn in STEP_ORDER]
 

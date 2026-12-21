@@ -517,6 +517,9 @@ def _name_spellings(first: str, last: str) -> set[str]:
     return {given + surname, surname + given, given[0] + surname}
 
 
+_HANDLE_PARTICLES = frozenset({'van', 'von', 'der', 'den', 'del', 'des', 'dos', 'das', 'ten', 'ter', 'les', 'la', 'le'})
+
+
 def _url_handles(url: str) -> set[str]:
     """Host labels and path segments of a page address that could be a
     personal handle ("oavilamo", "shengjinfei"), as bare letters."""
@@ -547,10 +550,18 @@ def phantom_byline_positions(byline: list, owners: list[dict], url: str) -> dict
       owner's) full name plus at least two more words.
     """
     names = [(i, b[0], b[1]) for i, b in enumerate(byline) if b and b[0] and b[1]]
-    handles = _url_handles(url) if owners else set()
+    # A handle counts only if it holds one of the owner's surname words: a
+    # page tracked for the wrong person must not drop a real co-author.
+    surname_words = {w for o in owners for w in _norm_text(o.get('last_name') or '').split()
+                     if len(w) >= 3 and w not in _HANDLE_PARTICLES}
+    handles = {h for h in (_url_handles(url) if owners else set()) if any(w in h for w in surname_words)}
     owner_spellings = set()
     for owner in owners:
         owner_spellings |= _name_spellings(owner.get('first_name') or '', owner.get('last_name') or '')
+    tokens_of = {i: _norm_text(f"{first} {last}").split() for i, first, last in names}
+    owner_tokens = [_norm_text(f"{o.get('first_name') or ''} {o.get('last_name') or ''}").split() for o in owners]
+    # Only names of 2+ words can be fused into another; a fused name has 4+.
+    full_names = [(j, t) for j, t in tokens_of.items() if len(t) >= 2] + [(None, t) for t in owner_tokens if len(t) >= 2]
     out: dict[int, str] = {}
     for i, first, last in names:
         if any(_is_owner_name(o, first, last) for o in owners):
@@ -559,12 +570,12 @@ def phantom_byline_positions(byline: list, owners: list[dict], url: str) -> dict
         if min(map(len, spelled)) >= 6 and spelled & (owner_spellings | handles):
             out[i] = 'handle'
             continue
-        tokens = _norm_text(f"{first} {last}").split()
-        others = [_norm_text(f"{f} {l}").split() for j, f, l in names if j != i]
-        others += [_norm_text(f"{o.get('first_name') or ''} {o.get('last_name') or ''}").split() for o in owners]
-        for other in others:
+        tokens = tokens_of[i]
+        if len(tokens) < 4:
+            continue
+        for j, other in full_names:
             n = len(other)
-            if n >= 2 and len(tokens) >= n + 2 and any(tokens[k:k + n] == other for k in range(len(tokens) - n + 1)):
+            if j != i and len(tokens) >= n + 2 and any(tokens[k:k + n] == other for k in range(len(tokens) - n + 1)):
                 out[i] = 'fused'
                 break
     return out
