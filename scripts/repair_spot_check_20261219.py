@@ -805,9 +805,18 @@ def _merge_papers(cur, keep: int, dup: int, title: str | None, venue: str | None
                     (title, compute_title_hash(title), keep))
 
 
+def _accented_letter(c: str) -> bool:
+    """A Latin letter with a diacritic (Latin-1 Supplement, Latin Extended-A, Ș/ș Ț/ț)."""
+    return c.isalpha() and ("\u00c0" <= c <= "\u017f" or "\u0218" <= c <= "\u021b") and c not in "\u00d7\u00f7"
+
+
 def _accents(name: str) -> int:
-    """Letters outside ASCII: the diacritics a spelling keeps."""
-    return sum(1 for c in name if c.isalpha() and not c.isascii())
+    """The diacritics a spelling keeps; -1 when it has any other non-ASCII
+    letter (another script, or mojibake such as "Janైoková", "YƱldƱz")."""
+    letters = [c for c in name if c.isalpha() and not c.isascii()]
+    if any(not _accented_letter(c) for c in letters):
+        return -1
+    return len(letters)
 
 
 def split_name_twins() -> dict:
@@ -867,7 +876,7 @@ def split_name_twins() -> dict:
         merged = [keep] + [r for r in recs if any(m["dup"] == r["id"] and m["keep"] == keep["id"] for m in merges)]
         accented = max((r for r in merged if _norm_text(_name(r)) == _norm_text(_name(keep))),
                        key=lambda r: (_accents(_name(r)), r["id"] == keep["id"]))
-        if accented["id"] != keep["id"] and _accents(_name(accented)) > _accents(_name(keep)):
+        if accented["id"] != keep["id"] and _accents(_name(accented)) > max(_accents(_name(keep)), 0):
             renames.append({"id": keep["id"], "old": (keep["first_name"], keep["last_name"]),
                             "new": (accented["first_name"], accented["last_name"])})
     _sample("split_name_twins", merges, lambda m: f"{m['dup']} {m['dup_name']!r} (pubs={m['dup_pubs']}) -> "

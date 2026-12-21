@@ -95,3 +95,8 @@ def test_merged_twins_keep_the_accented_spelling():
     assert mod._accents("Antonio Nicolò") > mod._accents("Antonio Nicolo'")
     assert mod._accents("Francesco D’Acunto") == mod._accents("Francesco D'Acunto")
     assert _norm_text("Antonio Nicolo'") == _norm_text("Antonio Nicolò")
+    assert mod._accents("Małgorzata Walerych") == 1 and mod._accents("Sinem Hacıoğlu Hoke") == 2
+    assert mod._accents("Rasmus Rold Sørensen") == 1 and mod._accents("Ruxandra Ciupagea Ștefănescu") == 2
+    # Mojibake and other scripts are never taken as the better spelling.
+    for garbled in ("Martina Janఋoková", "Fatih ౚetin", "Ramón Adalid YƱldƱz Akkaya", "Марина Завертяева"):
+        assert mod._accents(garbled) == -1
