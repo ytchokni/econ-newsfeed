@@ -319,19 +319,43 @@ def is_null_name(value) -> bool:
     return str(value).strip().strip("\"'").casefold() in _NULL_NAMES
 
 
+# "y", "i" and "e" join two surnames ("Ortega y Gasset", "Foucault i
+# Llopart", "Silva e Costa") only in lower case; a capital one is an initial
+# ("James E Rauch", "Ming Y Chen").
+_NAME_CONNECTORS = frozenset({"y", "i", "e"})
+
+
+def is_name_particle(token: str) -> bool:
+    """A surname particle ("van", "de", "Di", "bin") or a lower-case connector ("y")."""
+    low = token.lower()
+    if low in _NAME_CONNECTORS:
+        return token in _NAME_CONNECTORS
+    return low in _LOWERCASE_PARTICLES
+
+
 def split_full_name(full_name: str) -> tuple[str, str] | None:
     """("A. Kovacs") -> ("A.", "Kovacs"); ("Ludwig van Beethoven") -> ("Ludwig",
     "van Beethoven"). None unless there is a given name and a surname: a
-    surname with a particle ("de Frahan", "Di Maro", "El Kadi") is not split.
+    surname with a particle ("de Frahan", "Di Maro", "El Kadi") is not split,
+    and a lower-case connector keeps two surnames together ("Guillem Foucault
+    i Llopart" -> "Foucault i Llopart"); a capital "E" or "Y" is an initial.
     Double surnames without a particle ("Mendez Acosta") cannot be told from
-    a given name and surname; callers decide how far to trust the split."""
+    a given name and surname: backend.name_split.resolve_split settles them
+    from the person's own records, or holds them for review."""
     tokens = (full_name or "").split()
     if len(tokens) < 2:
         return None
     i = len(tokens) - 1
-    while i > 1 and tokens[i - 1].lower() in _LOWERCASE_PARTICLES:
-        i -= 1
-    if all(t.lower() in _LOWERCASE_PARTICLES for t in tokens[:i]):
+    while i > 1:
+        if is_name_particle(tokens[i - 1]):
+            i -= 1
+        elif tokens[i] in _NAME_CONNECTORS:
+            # "Foucault i Llopart", "Ortega y Gasset": the connector joins
+            # two surnames, so the word before it belongs to the surname.
+            i -= 1
+        else:
+            break
+    if all(is_name_particle(t) for t in tokens[:i]):
         return None
     return " ".join(tokens[:i]), " ".join(tokens[i:])
 

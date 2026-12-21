@@ -4,6 +4,7 @@
 !requirements.txt
 !backend/
 !scripts/backfill_researcher_fields.py
+!scripts/resolve_name_splits.py
 !scripts/backfill_affiliations.py
 !scripts/repair_affiliations.py
 !scripts/undo_page_affiliations.py

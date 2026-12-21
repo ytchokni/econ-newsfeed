@@ -500,6 +500,18 @@ class TestSplitFullName:
             assert split_full_name(surname) is None, surname
         assert split_full_name("Cuong Le Van") == ("Cuong", "Le Van")
 
+    def test_connector_joins_two_surnames(self):
+        from backend.database.researchers import split_full_name
+        assert split_full_name("Guillem Foucault i Llopart") == ("Guillem", "Foucault i Llopart")
+        assert split_full_name("José Ortega y Gasset") == ("José", "Ortega y Gasset")
+        assert split_full_name("Maria da Silva e Costa") == ("Maria", "da Silva e Costa")
+
+    def test_capital_single_letter_is_an_initial_not_a_connector(self):
+        from backend.database.researchers import split_full_name
+        assert split_full_name("James E Rauch") == ("James E", "Rauch")
+        assert split_full_name("Ming Y Chen") == ("Ming Y", "Chen")
+        assert split_full_name("Sandra I McCoy") == ("Sandra I", "McCoy")
+
 
 class TestSplitAuthor:
     """paper_saver._split_author drops placeholder parts instead of storing them."""
