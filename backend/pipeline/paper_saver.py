@@ -546,20 +546,41 @@ def _handle_fits_owner(handle: str, owners: list[dict]) -> bool:
     owner's given name or initials: "svemanfre" for Sveva Manfredi,
     "oavilamo" for Óscar Ávila. "yamingcao" tracked for Yongquan Cao, or
     "lombardimichele" for Maria Lombardi, is another person's page filed
-    under the wrong record: the "Yaming Cao" on its byline is real."""
+    under the wrong record: the "Yaming Cao" on its byline is real.
+
+    The surname (or its longest prefix in the handle, "manfre" of Manfredi)
+    splits the handle in two. One side must be the given name, a prefix of
+    it or its initials ("sve" of Sveva, "o" of Óscar), the other empty or a
+    stub of at most two letters (the "mo" of "oavilamo"). "marcolombardi"
+    for Maria, "danielaweber" for Daniel or "yongquancao" for Yong is
+    another person's handle."""
     for owner in owners:
-        rest = handle
-        for w in _norm_text(owner.get('last_name') or '').split():
-            if len(w) >= 3 and w not in _HANDLE_PARTICLES:
-                for piece in (w, w[:5]):
-                    if piece in rest:
-                        rest = rest.replace(piece, '', 1)
-                        break
-        if len(rest) <= 3:
+        surname_words = _norm_text(owner.get('last_name') or '').split()
+        candidates = [''.join(surname_words)] + [w for w in surname_words
+                                                 if len(w) >= 3 and w not in _HANDLE_PARTICLES]
+        best = ''
+        for word in candidates:
+            for n in range(len(word), 2, -1):
+                if n > len(best) and word[:n] in handle:
+                    best = word[:n]
+                    break
+        if not best:
+            continue
+        before, _, after = handle.partition(best)
+        given_words = [w for w in _norm_text(owner.get('first_name') or '').split() if w]
+        if not given_words:
+            continue
+        full = ''.join(given_words)
+        initials = ''.join(w[0] for w in given_words)
+
+        def fits(piece: str) -> bool:
+            return bool(piece) and (piece == initials or full.startswith(piece)
+                                    or any(w.startswith(piece) for w in given_words))
+        if not before and not after:
             return True
-        given = [w for w in _norm_text(owner.get('first_name') or '').split() if w]
-        if any(rest.startswith(g[:3]) or g.startswith(rest[:3]) for g in given if len(g) >= 3):
-            return True
+        for given_side, other_side in ((before, after), (after, before)):
+            if fits(given_side) and len(other_side) <= 2:
+                return True
     return False
 
 
