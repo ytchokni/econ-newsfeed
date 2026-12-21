@@ -823,6 +823,53 @@ def _accents(name: str) -> int:
     return len(letters)
 
 
+_FOLD_SPECIAL = {"ł": "l", "Ł": "l", "ø": "o", "Ø": "o", "ı": "i", "đ": "d", "Đ": "d", "ß": "ss",
+                 "æ": "ae", "Æ": "ae", "œ": "oe", "Œ": "oe", "þ": "th", "ð": "d"}
+
+
+def _fold_letter(c: str) -> str:
+    if c in _FOLD_SPECIAL:
+        return _FOLD_SPECIAL[c]
+    return "".join(x for x in unicodedata.normalize("NFKD", c) if not unicodedata.combining(x)).lower()
+
+
+def _transfer_accents(target: tuple[str, str], source: str) -> tuple[str, str] | None:
+    """Copy the source spelling's letters onto target (first, last), keeping
+    the target's spaces, hyphens, apostrophes and first/last boundary: only
+    letters whose folded form is equal change ("Jose-Luis | Peydro" with
+    "Jose Luis Peydró" gives "Jose-Luis | Peydró"). None when the letters
+    don't line up."""
+    tokens = [(c, _fold_letter(c)) for c in source if c.isalpha()]
+    i = off = 0
+    out = []
+    for part in target:
+        new = []
+        for c in part:
+            if not c.isalpha():
+                new.append(c)
+                continue
+            fc = _fold_letter(c)
+            if len(fc) != 1 or i >= len(tokens) or tokens[i][1][off:off + 1] != fc:
+                return None
+            char, fold = tokens[i]
+            if off == 0:
+                if char.isascii():
+                    new.append(c)
+                elif c.isupper() and len(fold) == 1:
+                    new.append(char.upper())
+                else:
+                    new.append(char if c.isupper() else char.lower())
+            off += 1
+            if off == len(fold):
+                i, off = i + 1, 0
+        # "Nicolo'" wrote the accent as an apostrophe; once the letter
+        # carries it, the apostrophe goes ("Nicolò", not "Nicolò'").
+        out.append(re.sub(r"([àáèéìíòóùúÀÁÈÉÌÍÒÓÙÚ])['’](?=\s|$)", r"\1", "".join(new)))
+    if i != len(tokens) or off:
+        return None
+    return out[0], out[1]
+
+
 def _keeps_accents(old: str, new: str) -> bool:
     """The new spelling keeps every accented letter of the old one
     ("Ayşe Hümeyra" is not respelled "Ayşé Hûmeyra")."""
@@ -890,8 +937,9 @@ def split_name_twins() -> dict:
                        key=lambda r: (_accents(_name(r)), r["id"] == keep["id"]))
         if (accented["id"] != keep["id"] and _accents(_name(accented)) > max(_accents(_name(keep)), 0)
                 and _keeps_accents(_name(keep), _name(accented))):
-            renames.append({"id": keep["id"], "old": (keep["first_name"], keep["last_name"]),
-                            "new": (accented["first_name"], accented["last_name"])})
+            new = _transfer_accents((keep["first_name"], keep["last_name"]), _name(accented))
+            if new and new != (keep["first_name"], keep["last_name"]):
+                renames.append({"id": keep["id"], "old": (keep["first_name"], keep["last_name"]), "new": new})
     _sample("split_name_twins", merges, lambda m: f"{m['dup']} {m['dup_name']!r} (pubs={m['dup_pubs']}) -> "
                                                   f"{m['keep']} {m['keep_name']!r}")
     _sample("split_name_twins_review", review, lambda m: f"{m['dup']} {m['dup_name']!r} (pubs={m['dup_pubs']}) "

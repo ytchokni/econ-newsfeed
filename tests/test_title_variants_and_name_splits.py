@@ -104,3 +104,24 @@ def test_merged_twins_keep_the_accented_spelling():
     assert mod._accents("Sinem Hacıoğlu Hoke") == 2
     assert not mod._keeps_accents("Ayşe Hümeyra Bilge", "Ayşé Hûmeyra Bilge")
     assert mod._keeps_accents("Juan-Andrés Rodriguez", "Juan Andrés Rodríguez")
+
+
+def test_accent_transfer_keeps_the_kept_records_split():
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "repair_spot_check_20261219_t",
+        Path(__file__).resolve().parent.parent / "scripts" / "repair_spot_check_20261219.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    t = mod._transfer_accents
+    assert t(("Jose Maria", "Garcia Lopez"), "José María García López") == ("José María", "García López")
+    assert t(("Jose-Luis", "Peydro"), "Jose Luis Peydró") == ("Jose-Luis", "Peydró")
+    assert t(("Ozge", "Senay"), "Özge Şenay") == ("Özge", "Şenay")
+    assert t(("C. Katharina", "Spiess"), "C. Katharina Spieß") == ("C. Katharina", "Spieß")
+    assert t(("Malgorzata", "Walerych"), "Małgorzata Walerych") == ("Małgorzata", "Walerych")
+    assert t(("Antonio", "Nicolo'"), "Antonio Nicolò") == ("Antonio", "Nicolò")
+    assert t(("Alice", "Zoppe'"), "Alice Zoppé") == ("Alice", "Zoppé")
+    assert t(("Derry", "O'Brien"), "Derry Ó'Brien") == ("Derry", "Ó'Brien")  # not word-final
+    assert t(("MARIA", "LOPEZ"), "María López") == ("MARÍA", "LÓPEZ")
+    assert t(("Anna", "Smith"), "Anna Smyth") is None
