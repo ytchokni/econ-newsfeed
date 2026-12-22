@@ -578,3 +578,131 @@ def test_undo_unhides_a_hidden_record():
     repair._undo_op(cur, ["set", "researchers", "hidden", [[3, 0, 1]]])
     updates = [c.args for c in cur.execute.call_args_list if c.args[0].startswith("UPDATE")]
     assert updates == [("UPDATE `researchers` SET `hidden` = %s WHERE id = %s", (0, 3))]
+
+
+# ---------------------------------------------------------------- repair_name_splits
+
+def test_split_fix_moves_initials_particles_and_connectors():
+    fix = repair._split_fix
+    assert fix("Colin", "F. Camerer")[:2] == ("Colin F.", "Camerer")
+    assert fix("Jonathan", "H. W. Tan")[:2] == ("Jonathan H. W.", "Tan")
+    assert fix("James", "E Rauch")[:2] == ("James E", "Rauch")
+    assert fix("C. van der", "Kwaak")[:2] == ("C.", "van der Kwaak")
+    assert fix("Andreia Inamorato dos", "Santos")[:2] == ("Andreia Inamorato", "dos Santos")
+    assert fix("Edward", "S. Knotek II")[:2] == ("Edward S.", "Knotek II")
+    assert fix("Joshua", "S. Graff Zivin")[:2] == ("Joshua S.", "Graff Zivin")
+    assert fix("Karl de", "Fine Licht")[:2] == ("Karl", "de Fine Licht")
+    assert fix("Paul Quarles van", "Ufford")[:2] == ("Paul Quarles", "van Ufford")
+    assert fix("David F.", "F. Larcker")[:2] == ("David F.", "Larcker")
+    assert fix("Andrew C. W.", "C. W. Myers")[:2] == ("Andrew C. W.", "Myers")
+    assert fix("Martí  그리고", "Mestieri") == ("", "", "")
+    assert fix("Anupam B.", "B Jena")[:2] == ("Anupam B.", "Jena")
+    assert fix("K. S. G, de", "Souza") == ("", "", "")
+    assert fix("Rohan al", "Kekre") == ("", "", "")
+    assert fix("James", "R. Hines, Jr.")[:2] == ("James R.", "Hines, Jr.")
+    assert fix("Md.", "S. Islam")[:2] == ("Md. S.", "Islam")
+
+
+def test_split_fix_leaves_right_and_unsettled_names_alone():
+    fix = repair._split_fix
+    for first, last in (("Peter", "Hull"), ("Mary Jane", "Smith"), ("Ludwig", "van Beethoven"),
+                        ("Roberto Cazzolla", "Gatti"), ("Lancelot Henry", "de Frahan"),
+                        ("Atze Jan", "van der Goot"), ("Margaret G.", "Kallus"),
+                        ("Hai Van", "Hoang"), ("Miao Ben", "Zhang"),
+                        ("Hannah", "Richardson (nee Murfet)"), ("Raymond E.", "Owens III")):
+        assert fix(first, last) == ("", "", ""), (first, last)
+
+
+def test_split_fix_double_surname_needs_resolved_evidence_for_this_name():
+    fix = repair._split_fix
+    ev = {"name": "Roberto Cazzolla Gatti", "first": "Roberto", "last": "Cazzolla Gatti",
+          "held": "False", "votes": '{"Roberto | Cazzolla Gatti": 44}',
+          "record_votes": '{"Roberto | Cazzolla Gatti": 22, "Roberto Cazzolla | Gatti": 6}'}
+    given, surname, why = fix("Roberto Cazzolla", "Gatti", ev)
+    assert (given, surname, why) == ("Roberto", "Cazzolla Gatti", "hold: double surname from records")
+    assert fix("Roberto Cazzolla", "Gatti", dict(ev, held="True")) == ("", "", "")
+    assert fix("Roberta Cazzolla", "Gatti", ev) == ("", "", "")  # another name
+
+
+def test_split_fix_longer_surname_needs_a_given_family_record():
+    # OpenAlex alternatives alone ("Katharina Spiess, C.") do not lengthen a surname.
+    ev = {"name": "C. Katharina Spiess", "first": "C.", "last": "Katharina Spiess", "held": "False",
+          "votes": '{"C. | Katharina Spiess": 3, "C. Katharina | Spiess": 1}', "record_votes": "{}"}
+    assert repair._split_fix("C. Katharina", "Spiess", ev) == ("", "", "")
+    # Nor shorten one: OpenAlex writes "Andrew Hallett" for Andrew Hughes Hallett.
+    ev = {"name": "Andrew Hughes Hallett", "first": "Andrew Hughes", "last": "Hallett", "held": "False",
+          "votes": '{"Andrew Hughes | Hallett": 3}', "record_votes": "{}"}
+    assert repair._split_fix("Andrew", "Hughes Hallett", ev) == ("", "", "")
+
+
+def test_split_fix_saint_is_a_surname_particle_not_an_initial():
+    fix = repair._split_fix
+    for first, last in (("Travis", "St. Clair"), ("Jean", "St. Hilaire"), ("Anne", "St. Martin"),
+                        ("Paul", "St. AUBYN"), ("Paul", "St. Aubyn"), ("Ann", "St. Arnaud"),
+                        ("Henry", "St. George Brooke")):
+        assert fix(first, last) == ("", "", ""), (first, last)
+    assert fix("Travis St.", "Clair")[:2] == ("Travis", "St. Clair")
+    # San and Santa are also given names ("Wai San Lee"): never moved without evidence.
+    assert fix("Wai San", "Lee") == ("", "", "")
+    assert fix("Juan", "San Martín") == ("", "", "")
+
+
+def test_split_fix_holds_changes_that_hinge_on_a_capital_i_e_y():
+    fix = repair._split_fix
+    assert fix("Johnny Noe E", "Ravalo") == ("", "", "")  # the stored split stands
+    for first, last in (("Gerard Padró I", "Miquel"), ("Marc Roca I", "Llevadot"),
+                        ("Mary", "Ann E Smith"), ("Kai", "Wing Y Chan"), ("Jean", "Paul E Dupont")):
+        given, surname, why = fix(first, last)
+        assert why in ("", "hold: capital I/E/Y may join two surnames"), (first, last, why)
+        assert not why or why.startswith("hold"), (first, last)
+
+
+def test_split_fix_never_moves_a_particle_into_the_given_name():
+    ev = {"name": "Jose Guilherme de Lara Resende", "first": "Jose Guilherme de Lara",
+          "last": "Resende", "held": "False", "votes": "{}", "record_votes": "{}"}
+    assert repair._split_fix("Jose Guilherme", "de Lara Resende", ev) == ("", "", "")
+
+
+def test_split_fix_holds_what_may_be_two_people_or_no_name():
+    fix = repair._split_fix
+    assert fix("Fabio Trojani", "D. La Vecchia")[2] == "hold: may be two people"
+    assert fix("L. Mungo", "A. Scott")[2] == "hold: may be two people"
+    assert fix("Pietreanu", "C. V")[2] == "hold: not a name after the split"
+    assert fix("Ooijen", "R. van")[2] == "hold: not a name after the split"
+    assert fix("Thomas H.", "J ø rgensen")[2] == "hold: not a name after the split"
+    assert fix("Richard Posner", "Cass R. Sunstein")[2] == "hold: may be two people"
+    assert fix("C. Feldhaus", "C. Feldhaus")[2].startswith("hold")
+    assert fix("Anna", "B. Anna")[2] == "hold: surname repeated in the given name"
+
+
+def test_repair_name_splits_renames_merges_exact_and_lists_loose(monkeypatch):
+    records = [_rec(1, "Colin", "F. Camerer", None),
+               _rec(2, "Jenny", "S. Kim", None),
+               _rec(3, "Barry", "T. Hirsch", "A1"),
+               _rec(4, "Fabio Trojani", "D. La Vecchia", None),
+               _rec(5, "Peter", "Hull", None)]
+    existing = [{"id": 50, "first_name": "Colin F.", "last_name": "Camerer", "openalex_author_id": None},
+                {"id": 60, "first_name": "Jenny", "last_name": "Kim", "openalex_author_id": None},
+                {"id": 70, "first_name": "Barry T.", "last_name": "Hirsch", "openalex_author_id": "A2"}]
+    scans = []
+
+    def scan(sql, params):
+        scans.append(params)
+        return [r for r in records if params[0] <= r["id"] < params[1]]
+    _fake_fetch(monkeypatch, [
+        ("SELECT MAX(id)", [{"m": 25000}]),
+        ("first_name LIKE", scan),
+        ("WHERE last_name IN", lambda sql, params: [c for c in existing if c["last_name"] in params]),
+        ("FROM researchers r WHERE r.id IN", lambda sql, params: [
+            dict(c, n_urls=1, n_follows=0, n_pubs=5) for c in existing if c["id"] in params]
+            + [dict(r, n_urls=0, n_follows=0, n_pubs=1) for r in records if r["id"] in params]),
+    ])
+    counts = repair.repair_name_splits()
+    assert counts["rename"] == 1 and counts["rename_and_merge"] == 1
+    assert counts["renamed_possible_duplicates"] == 1
+    assert counts["hold_same_name_different_OpenAlex_IDs"] == 1
+    assert counts["hold_may_be_two_people"] == 1
+    assert scans == [(0, 20000), (20000, 40000)]  # short primary-key ranges
+    report = repair.REPORT["repair_name_splits"]
+    assert {"merge": 1, "into": 50, "from": "Colin | F. Camerer", "to": "Colin F. | Camerer"} in report
+    assert {"possible_duplicate": 2, "name": "Jenny S. Kim", "of": [60]} in report

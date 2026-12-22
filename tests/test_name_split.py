@@ -139,6 +139,18 @@ class TestHeld:
         assert (r.first, r.last, r.held) == ("Inés", "Moreno De Barreda", False)
 
 
+class TestGeneratedForms:
+    def test_generated_variants_alone_hold(self):
+        r = resolve_split("Andrew Hughes Hallett", generated_forms=["Andrew Hallett", "A. Hallett"])
+        assert r.held and r.reason == "only generated name variants"
+
+    def test_generated_variants_add_to_real_evidence(self):
+        r = resolve_split("Simon Donker van Heel", given_family=[("Simon", "Donker van Heel")],
+                          generated_forms=["Donker van Heel, Simon"])
+        assert (r.first, r.last, r.held) == ("Simon", "Donker van Heel", False)
+        assert r.record_votes == {"Simon | Donker van Heel": 1}
+
+
 class TestCandidates:
     def test_given_part_keeps_initials_and_nicknames(self):
         assert candidate_boundaries("Margaret G. Kallus".split()) == [2]
@@ -147,6 +159,9 @@ class TestCandidates:
     def test_particles_stay_with_the_surname(self):
         assert candidate_boundaries("Juan Nicolas Herrera La Rotta".split()) == [1, 2, 3]
         assert candidate_boundaries("Mo Van de Sompel".split()) == [1]
+
+    def test_a_suffix_is_never_the_whole_surname(self):
+        assert candidate_boundaries("Edward S. Knotek II".split()) == [2]
 
 
 class TestCollectors:
@@ -180,3 +195,14 @@ class TestCollectors:
     def test_handles(self):
         assert handles_in_text("contact j.castrocienfuegos@qmul.ac.uk or x@y.org") == [
             "j.castrocienfuegos", "x"]
+
+
+def test_saint_is_no_initial_and_starts_a_surname():
+    assert candidate_boundaries("Travis St. Clair".split()) == [1]
+    assert candidate_boundaries("Henry St. George Brooke".split()) == [1, 3]
+    assert candidate_boundaries("Md. S. Islam".split()) == [2]
+
+
+def test_capital_i_e_y_stays_an_initial():
+    assert candidate_boundaries("Johnny Noe E Ravalo".split()) == [3]
+    assert candidate_boundaries("Mary Ann E Smith".split()) == [3]

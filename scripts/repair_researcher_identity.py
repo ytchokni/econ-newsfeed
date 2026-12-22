@@ -27,6 +27,12 @@ Pass --apply to write. Steps run in this order (later steps see earlier merges):
                                   can only be, else renamed; names that are not a
                                   person ("29 Others", "Liina", "Null Maltby") are
                                   hidden (researchers.hidden), authorship kept
+  repair_name_splits              names split at the wrong place: "Colin | F. Camerer",
+                                  "James | E Rauch", "Andreia Inamorato dos | Santos";
+                                  double surnames ("Roberto Cazzolla | Gatti") are only
+                                  listed for review, with --split-evidence
+                                  (resolve_name_splits.py output). Renamed; merged only into a record with the
+                                  exact corrected name
 
 Run one step at a time, each with its own backup file. In production the api
 container has no volume, so mount /backups into a one-off container:
@@ -66,6 +72,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -81,8 +88,10 @@ from backend.database.identity import (  # noqa: E402
     same_person, split_name,
 )
 from backend.database.researchers import (  # noqa: E402
-    _NULL_NAMES, is_bad_researcher_name, is_null_name, refresh_has_top5_for, split_full_name,
+    _LOWERCASE_PARTICLES, _NULL_NAMES, is_bad_researcher_name, is_name_particle, is_null_name, refresh_has_top5_for,
+    split_full_name,
 )
+from backend.name_split import candidate_boundaries  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 log = logging.getLogger("repair_identity")
@@ -1537,6 +1546,243 @@ def repair_null_surnames() -> dict:
             "applied_hidden": applied["hidden"]}
 
 
+# ---------------------------------------------------------------- name splits
+
+SPLIT_EVIDENCE: dict[int, dict] = {}  # --split-evidence: id -> resolve_name_splits.py row
+
+
+def _split_fix(first_name: str, last_name: str, evidence: dict | None = None) -> tuple[str, str, str]:
+    """(given, surname, why) for a stored name split at the wrong place, or ("", "", "") when it
+    is right or cannot be settled; why starting with "hold" means a person should look.
+
+    One possible split (backend.name_split.candidate_boundaries): initials stored in the surname
+    ("Colin | F. Camerer"), a particle or capital initial read as a connector ("James | E Rauch")
+    or a particle left in the given name ("Andreia Inamorato dos | Santos"). Otherwise only a
+    resolved row of resolve_name_splits.py (--split-evidence) for this exact name counts:
+    "Roberto Cazzolla | Gatti" -> "Roberto | Cazzolla Gatti" from Crossref and OpenAlex.
+    """
+    tokens = f"{first_name} {last_name}".split()
+    if len(tokens) < 3 or len(tokens) > 6 or any(not re.search(r"\w", t) for t in tokens):
+        return "", "", ""
+    if any(t.startswith("(") != t.endswith(")") for t in tokens):
+        return "", "", ""  # a note in brackets: "Richardson (nee Murfet)"
+    if any(t.endswith(",") and not all(u.casefold().rstrip(",") in {"jr", "jr.", "sr", "sr."}
+                                       for u in tokens[i + 1:]) for i, t in enumerate(tokens)):
+        return "", "", ""  # "K. S. G, de Souza"
+    if "al" in first_name.split()[1:] or "et" in tokens:
+        return "", "", ""  # "Rohan al | Kekre": left over from "et al."
+    if len({_script(t) for t in tokens} - {""}) > 1:
+        return "", "", ""  # mixed scripts: "Martí 그리고 Mestieri" is not a name to re-split
+    stored = len(first_name.split())
+    boundaries = candidate_boundaries(tokens)
+    if not boundaries:
+        return "", "", ""
+    target = None
+    why = ""
+    if len(boundaries) == 1:
+        target, why = boundaries[0], "only one split"
+    elif evidence and " ".join(evidence.get("name", "").split()) == " ".join(tokens) \
+            and str(evidence.get("held")) == "False":
+        k = len((evidence.get("first") or "").split())
+        if k in boundaries and " ".join(tokens[:k]) == evidence.get("first"):
+            target, why = k, f"evidence {evidence.get('votes', '')}"
+    if target is None and stored not in boundaries:
+        # The nearest valid split: initials join the given name ("Joshua | S. Graff
+        # Zivin" -> "Joshua S. | Graff Zivin"), a trailing particle joins the
+        # surname ("Karl de | Fine Licht" -> "Karl | de Fine Licht").
+        left = [k for k in boundaries if k < stored]
+        target = left[-1] if stored > boundaries[0] and left else boundaries[0]
+        why = "particle in the given name" if left and stored > boundaries[0] else "only one split"
+    if target is None or target == stored:
+        return "", "", ""
+    moved = tokens[min(stored, target):max(stored, target)]
+    if target > stored and any(is_name_particle(t) for t in moved):
+        return "", "", ""  # "de Lara Resende" keeps its particle
+    if target < stored and not why.startswith("evidence") and any(
+            tokens[j].lower() in _LOWERCASE_PARTICLES and tokens[j] != tokens[j].lower()
+            for j in range(target, stored)):
+        # Only a lower-case particle leaves the given name: "Hai Van Hoang" and
+        # "Miao Ben Zhang" are given names, not "van" or "ben".
+        return "", "", ""
+    if why.startswith("evidence"):
+        # A double surname changes only with a given/family record (Crossref,
+        # schema.org): OpenAlex alternatives are generated and point both ways
+        # ("Katharina Spiess, C.", "Andrew Hallett" for Andrew Hughes Hallett).
+        try:
+            records = json.loads(evidence.get("record_votes") or "{}")
+        except ValueError:
+            records = {}
+        mine = records.get(f"{' '.join(tokens[:target])} | {' '.join(tokens[target:])}", 0)
+        if not mine or any(v * 2 > mine for k, v in records.items()
+                           if k != f"{' '.join(tokens[:target])} | {' '.join(tokens[target:])}"):
+            return "", "", ""
+    given_tokens = tokens[:target]
+    if target > stored:
+        # "David F. | F. Larcker", "Andrew C. W. | C. W. Myers": initials written twice.
+        repeat = len(moved)
+        while repeat and [t.rstrip(".") for t in tokens[stored - repeat:stored]] \
+                != [t.rstrip(".") for t in moved[:repeat]]:
+            repeat -= 1
+        given_tokens = tokens[:stored] + moved[repeat:]
+    given, surname = " ".join(given_tokens), " ".join(tokens[target:])
+    if is_bad_researcher_name(given, surname) or all(is_name_particle(t) for t in surname.split()):
+        return given, surname, "hold: not a name after the split"
+    if any(len(t) == 1 and t.islower() and t not in "yie" for t in tokens):
+        return given, surname, "hold: not a name after the split"  # "J ø rgensen"
+    if any(t in {"E", "Y", "I"} for t in tokens[2:-1]):
+        # "Gerard Padró I Miquel" (a connector) or "Johnny Noe E Ravalo" (an initial).
+        return given, surname, "hold: capital I/E/Y may join two surnames"
+    if why.startswith("evidence"):
+        # Records point both ways often enough ("Wei-Chiang Samuelson | Hong" has
+        # Crossref rows as "Samuelson Hong"; Iberian double surnames filed under the
+        # last one): a double surname is listed for a person to decide, never changed.
+        return given, surname, "hold: double surname from records"
+    if target > stored and not all(_is_initial_token(t) for t in moved):
+        # A full name moving out of the surname: "Alexandru Nichifor | László Á. Kóczy".
+        return given, surname, "hold: may be two people"
+    if target > stored and all(_is_initial_token(t) for t in moved):
+        # Initials move to the given name. Two people fused into one record
+        # ("Fabio Trojani | D. La Vecchia", "L. Mungo | A. Scott") look the same.
+        full_words = [t for t in first_name.split() if not _is_initial_token(t)]
+        initial_then_word = any(_is_initial_token(a) and not _is_initial_token(b)
+                                for a, b in zip(first_name.split(), first_name.split()[1:]))
+        if len(full_words) > 1 or initial_then_word:
+            return given, surname, "hold: may be two people"
+    surname_words = {w.casefold() for w in surname.split()}
+    if any(w.casefold() in surname_words for w in given.split() if not _is_initial_token(w)):
+        return given, surname, "hold: surname repeated in the given name"
+    return given, surname, why
+
+
+def _script(token: str) -> str:
+    """"latin", "hangul", "cjk", ... for the token's first letter ("" if it has none)."""
+    for ch in token:
+        if ch.isalpha():
+            name = unicodedata.name(ch, "")
+            return name.split()[0].lower() if name else ""
+    return ""
+
+
+_INITIAL_TOKEN = re.compile(r"[^\W\d_](?:\.?-?[^\W\d_])?\.?|[^\W\d_]\.(?:[^\W\d_]\.)+", re.UNICODE)
+
+
+def _is_initial_token(token: str) -> bool:
+    """"F.", "H.W.", "E" — not "St.", which starts a surname."""
+    return bool(_INITIAL_TOKEN.fullmatch(token)) and not is_name_particle(token)
+
+
+def repair_name_splits() -> dict:
+    """Names split at the wrong place: given names or initials stored in the surname
+    ("Colin | F. Camerer"), a capital initial read as a connector ("James | E Rauch"), a
+    particle left in the given name, and double surnames cut short ("Roberto Cazzolla |
+    Gatti"), the last only listed for review (with --split-evidence). Each record is renamed; when another
+    record already has the corrected name exactly, the two merge (the survivor by URLs,
+    followers, OpenAlex ID, papers) unless their OpenAlex IDs differ. Records another
+    record only fits loosely ("Colin F. Camerer" and "Colin Camerer") are renamed and
+    listed as possible duplicates, not merged."""
+    step = "repair_name_splits"
+    # Short primary-key ranges, counts only for the records that change: a long
+    # scan would hold metadata locks a deploy migration waits on.
+    rows = []
+    top = (fetch_all("SELECT MAX(id) AS m FROM researchers") or [{}])[0].get("m") or 0
+    for lo in range(0, top + 1, 20000):
+        rows += fetch_all(
+            """SELECT id, first_name, last_name, openalex_author_id FROM researchers
+               WHERE id >= %s AND id < %s AND hidden = FALSE
+                 AND (first_name LIKE '%% %%' OR last_name LIKE '%% %%')
+               ORDER BY id""", (lo, lo + 20000))
+    fixes = {}
+    held: dict[str, list] = collections.defaultdict(list)
+    kinds = collections.Counter()
+    for r in rows:
+        given, surname, why = _split_fix(r["first_name"], r["last_name"], SPLIT_EVIDENCE.get(r["id"]))
+        if not why:
+            continue
+        if why.startswith("hold"):
+            held[why].append(r)
+            REPORT[step].append({"hold": r["id"], "name": f"{r['first_name']} | {r['last_name']}",
+                                 "if_split": f"{given} | {surname}", "why": why})
+            continue
+        fixes[r["id"]] = (given, surname, why)
+        kinds[why.split(" {")[0]] += 1
+    surnames = sorted({f[1] for f in fixes.values()})
+    by_surname: dict[str, list[dict]] = collections.defaultdict(list)
+    for chunk in _chunks(surnames, 500):
+        ph = ",".join(["%s"] * len(chunk))
+        for c in fetch_all(f"SELECT id, first_name, last_name, openalex_author_id FROM researchers "
+                           f"WHERE last_name IN ({ph}) AND hidden = FALSE", tuple(chunk)):
+            by_surname[c["last_name"].casefold()].append(c)
+    weights: dict[int, dict] = {}
+    renames, merges, loose = [], [], []
+    for r in rows:
+        if r["id"] not in fixes:
+            continue
+        given, surname, why = fixes[r["id"]]
+        others = [c for c in by_surname.get(surname.casefold(), []) if c["id"] != r["id"]]
+        exact = sorted((c for c in others if c["first_name"].casefold() == given.casefold()),
+                       key=lambda c: c["id"])
+        if exact:
+            other = exact[0]
+            if r["openalex_author_id"] and other["openalex_author_id"] \
+                    and r["openalex_author_id"] != other["openalex_author_id"]:
+                held["hold: same name, different OpenAlex IDs"].append(r)
+                continue
+            merges.append((r, other, given, surname, why))
+            continue
+        renames.append((r, given, surname, why))
+        fits = [c["id"] for c in others if same_person(given, surname, c["first_name"], c["last_name"])]
+        if fits:
+            loose.append((r["id"], f"{given} {surname}", fits))
+            REPORT[step].append({"possible_duplicate": r["id"], "name": f"{given} {surname}", "of": fits})
+    if merges:
+        weights.update(_weights([i for m in merges for i in (m[0]["id"], m[1]["id"])]))
+
+    for r, given, surname, why in renames[:SAMPLES]:
+        log.info("  rename %s %r -> %r (%s)", r["id"], f"{r['first_name']} | {r['last_name']}",
+                 f"{given} | {surname}", why)
+    for r, other, given, surname, why in merges[:SAMPLES]:
+        log.info("  rename+merge %s %r -> %r with %s", r["id"], f"{r['first_name']} | {r['last_name']}",
+                 f"{given} | {surname}", other["id"])
+    for reason, items in held.items():
+        for r in items[:5]:
+            log.info("  %s: %s %r", reason, r["id"], f"{r['first_name']} | {r['last_name']}")
+
+    applied = collections.Counter()
+    touched: set[int] = set()
+    for r, given, surname, why in renames:
+        REPORT[step].append({"rename": r["id"], "from": f"{r['first_name']} | {r['last_name']}",
+                             "to": f"{given} | {surname}", "why": why})
+
+        def writes(cur, r=r, given=given, surname=surname):
+            _rename_null_record(cur, r, given, surname)
+        if _write(f"{step} rename {r['id']}", writes):
+            applied["renamed"] += 1
+    done: set[int] = set()
+    for r, other, given, surname, why in merges:
+        if r["id"] in done or other["id"] in done:
+            continue  # twins of twins: the next run sees the merged record
+        keep, gone = sorted([weights.get(r["id"], r), weights.get(other["id"], other)],
+                            key=canonical_order)
+        REPORT[step].append({"merge": gone["id"], "into": keep["id"],
+                             "from": f"{r['first_name']} | {r['last_name']}", "to": f"{given} | {surname}"})
+
+        def writes(cur, r=r, keep=keep, gone=gone, given=given, surname=surname):
+            _rename_null_record(cur, r, given, surname)
+            _merge_with_backup(cur, keep["id"], gone["id"])
+        if _write(f"{step} merge {gone['id']}", writes):
+            applied["merged"] += 1
+            touched.add(keep["id"])
+        done |= {r["id"], other["id"]}
+    if APPLY and touched:
+        refresh_has_top5_for(sorted(touched))
+    return {"records": len(rows),
+            **{f"rename_{k.replace(' ', '_')}": v for k, v in kinds.items()},
+            "rename": len(renames), "rename_and_merge": len(merges),
+            "renamed_possible_duplicates": len(loose),
+            **{k.replace(": ", "_").replace(" ", "_").replace(",", ""): len(v) for k, v in held.items()},
+            "applied_renamed": applied["renamed"], "applied_merged": applied["merged"]}
+
+
 STEP_ORDER = [
     strip_repeated_surnames,
     merge_openalex_twins,
@@ -1547,6 +1793,7 @@ STEP_ORDER = [
     deactivate_shared_pages,
     flag_unowned_pages,
     repair_null_surnames,
+    repair_name_splits,
 ]
 STEPS = {fn.__name__: fn for fn in STEP_ORDER}
 
@@ -1562,7 +1809,13 @@ def main(argv=None) -> dict:
     parser.add_argument("--undo", metavar="BACKUP", help="restore a --backup file, newest change first "
                                                          "(dry run unless --apply; narrow with --steps/--units)")
     parser.add_argument("--units", help="with --undo: unit numbers to restore, e.g. 3,5-9")
+    parser.add_argument("--split-evidence", help="repair_name_splits: CSV from scripts/resolve_name_splits.py "
+                                                 "with an id column; double surnames change only with it")
     args = parser.parse_args(argv)
+    if args.split_evidence:
+        import csv
+        with open(args.split_evidence, newline="", encoding="utf-8") as fh:
+            SPLIT_EVIDENCE.update({int(row["id"]): row for row in csv.DictReader(fh) if row.get("id")})
     APPLY = args.apply
     global BACKUP, CURRENT_STEP
     if args.undo:
