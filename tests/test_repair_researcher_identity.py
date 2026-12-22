@@ -619,7 +619,7 @@ def test_split_fix_double_surname_needs_resolved_evidence_for_this_name():
           "held": "False", "votes": '{"Roberto | Cazzolla Gatti": 44}',
           "record_votes": '{"Roberto | Cazzolla Gatti": 22, "Roberto Cazzolla | Gatti": 6}'}
     given, surname, why = fix("Roberto Cazzolla", "Gatti", ev)
-    assert (given, surname) == ("Roberto", "Cazzolla Gatti") and why.startswith("evidence")
+    assert (given, surname, why) == ("Roberto", "Cazzolla Gatti", "hold: double surname from records")
     assert fix("Roberto Cazzolla", "Gatti", dict(ev, held="True")) == ("", "", "")
     assert fix("Roberta Cazzolla", "Gatti", ev) == ("", "", "")  # another name
 

@@ -29,9 +29,9 @@ Pass --apply to write. Steps run in this order (later steps see earlier merges):
                                   hidden (researchers.hidden), authorship kept
   repair_name_splits              names split at the wrong place: "Colin | F. Camerer",
                                   "James | E Rauch", "Andreia Inamorato dos | Santos";
-                                  double surnames cut short ("Roberto Cazzolla | Gatti")
-                                  only with --split-evidence (resolve_name_splits.py
-                                  output). Renamed; merged only into a record with the
+                                  double surnames ("Roberto Cazzolla | Gatti") are only
+                                  listed for review, with --split-evidence
+                                  (resolve_name_splits.py output). Renamed; merged only into a record with the
                                   exact corrected name
 
 Run one step at a time, each with its own backup file. In production the api
@@ -1632,11 +1632,12 @@ def _split_fix(first_name: str, last_name: str, evidence: dict | None = None) ->
     if any(t in {"E", "Y", "I"} for t in tokens[2:-1]):
         # "Gerard Padró I Miquel" (a connector) or "Johnny Noe E Ravalo" (an initial).
         return given, surname, "hold: capital I/E/Y may join two surnames"
+    if why.startswith("evidence"):
+        # Records point both ways often enough ("Wei-Chiang Samuelson | Hong" has
+        # Crossref rows as "Samuelson Hong"; Iberian double surnames filed under the
+        # last one): a double surname is listed for a person to decide, never changed.
+        return given, surname, "hold: double surname from records"
     if target > stored and not all(_is_initial_token(t) for t in moved):
-        if why.startswith("evidence"):
-            # Crossref often files Iberian double surnames under the last one
-            # ("Javier Sánchez | Bachiller"): a person decides.
-            return given, surname, "hold: records shorten the surname"
         # A full name moving out of the surname: "Alexandru Nichifor | László Á. Kóczy".
         return given, surname, "hold: may be two people"
     if target > stored and all(_is_initial_token(t) for t in moved):
@@ -1674,7 +1675,7 @@ def repair_name_splits() -> dict:
     """Names split at the wrong place: given names or initials stored in the surname
     ("Colin | F. Camerer"), a capital initial read as a connector ("James | E Rauch"), a
     particle left in the given name, and double surnames cut short ("Roberto Cazzolla |
-    Gatti"), the last only with --split-evidence. Each record is renamed; when another
+    Gatti"), the last only listed for review (with --split-evidence). Each record is renamed; when another
     record already has the corrected name exactly, the two merge (the survivor by URLs,
     followers, OpenAlex ID, papers) unless their OpenAlex IDs differ. Records another
     record only fits loosely ("Colin F. Camerer" and "Colin Camerer") are renamed and
