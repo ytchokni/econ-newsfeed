@@ -61,6 +61,7 @@ import logging
 import re
 import sys
 import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -72,9 +73,12 @@ import repair_spot_check_20261216 as rsc16  # noqa: E402
 
 from backend.database import fetch_all, get_connection  # noqa: E402
 from backend.database.papers import compute_title_hash, normalize_title  # noqa: E402
-from backend.enrichment.paper_merge import _CHILD_TABLES  # noqa: E402
+from backend.enrichment.paper_merge import (  # noqa: E402
+    _CHILD_TABLES, _STATUS_RANK, _compatible_identity, _connected_groups, _variant_words, spelling_variant_kind,
+    title_vocabulary,
+)
 from backend.database.identity import same_person  # noqa: E402
-from backend.pipeline.paper_saver import _norm_text, fused_remainder, phantom_byline_positions, plausible_year  # noqa: E402
+from backend.pipeline.paper_saver import _letters, _norm_text, fused_remainder, phantom_byline_positions, plausible_year  # noqa: E402
 from backend.pipeline.publication import (  # noqa: E402
     is_editorial_title, normalize_title_characters, strip_coauthor_note,
 )
@@ -224,6 +228,15 @@ PAPER_MERGES = [
     (544698, 78427, None, None),
     (243736, 506510, None, None),
     (597670, 600474, None, None),
+    # Researcher 2 (21 Dec report): the same work under an older title on the
+    # owner's page, which went private in November and kept its March text,
+    # or under its English journal name on a co-author's page.
+    (135, 11548, None, None),      # "Dealing with income censoring ..." = JBNST 2026 paper (DOI)
+    (11418, 120, None, None),      # "Migration Aspirations and Knowledge ..." = SSRN 5353691
+    (21943, 121, None, None),      # "Levels and Drivers ..." = "Distributions and Drivers ..." (SSRN)
+    # "Legal Migratio Pathways": same six authors; title_variants keeps it
+    # apart because "migratio" also stands in two "migratio n" titles.
+    (11418, 260159, None, None),
 ]
 
 # paper -> {column: (old, new)}
@@ -795,6 +808,233 @@ def _merge_papers(cur, keep: int, dup: int, title: str | None, venue: str | None
                     (title, compute_title_hash(title), keep))
 
 
+def _accented_letter(c: str) -> bool:
+    """A Latin letter with a diacritic (Latin-1 Supplement, Latin Extended-A, Ș/ș Ț/ț)."""
+    return c.isalpha() and ("\u00c0" <= c <= "\u017f" or "\u0218" <= c <= "\u021b") and c not in "\u00d7\u00f7"
+
+
+def _accents(name: str) -> int:
+    """The diacritics a spelling keeps; -1 when it has any other non-ASCII
+    letter (another script, or mojibake such as "Janైoková", "YƱldƱz")."""
+    letters = [c for c in name if c.isalpha() and not c.isascii()]
+    if any(not _accented_letter(c) for c in letters):
+        return -1
+    # A dotless ı counts only beside other Turkish letters ("Hacıoğlu"), not
+    # as a stray i in "Garcıa".
+    if "\u0131" in letters and not any(c in "şğçöüŞĞÇÖÜİ" for c in letters):
+        return -1
+    return len(letters)
+
+
+_FOLD_SPECIAL = {"ł": "l", "Ł": "l", "ø": "o", "Ø": "o", "ı": "i", "đ": "d", "Đ": "d", "ß": "ss",
+                 "æ": "ae", "Æ": "ae", "œ": "oe", "Œ": "oe", "þ": "th", "ð": "d"}
+
+
+def _fold_letter(c: str) -> str:
+    if c in _FOLD_SPECIAL:
+        return _FOLD_SPECIAL[c]
+    return "".join(x for x in unicodedata.normalize("NFKD", c) if not unicodedata.combining(x)).lower()
+
+
+def _transfer_accents(target: tuple[str, str], source: str) -> tuple[str, str] | None:
+    """Copy the source spelling's letters onto target (first, last), keeping
+    the target's spaces, hyphens, apostrophes and first/last boundary: only
+    letters whose folded form is equal change ("Jose-Luis | Peydro" with
+    "Jose Luis Peydró" gives "Jose-Luis | Peydró"). None when the letters
+    don't line up."""
+    tokens = [(c, _fold_letter(c)) for c in source if c.isalpha()]
+    i = off = 0
+    out = []
+    for part in target:
+        new = []
+        for c in part:
+            if not c.isalpha():
+                new.append(c)
+                continue
+            fc = _fold_letter(c)
+            if len(fc) != 1 or i >= len(tokens) or tokens[i][1][off:off + 1] != fc:
+                return None
+            char, fold = tokens[i]
+            if off == 0:
+                if char.isascii():
+                    new.append(c)
+                elif c.isupper() and len(fold) == 1:
+                    new.append(char.upper())
+                else:
+                    new.append(char if c.isupper() else char.lower())
+            off += 1
+            if off == len(fold):
+                i, off = i + 1, 0
+        # "Nicolo'" wrote the accent as an apostrophe; once the letter
+        # carries it, the apostrophe goes ("Nicolò", not "Nicolò'").
+        out.append(re.sub(r"([àáèéìíòóùúÀÁÈÉÌÍÒÓÙÚ])['’](?=\s|$)", r"\1", "".join(new)))
+    if i != len(tokens) or off:
+        return None
+    return out[0], out[1]
+
+
+def _keeps_accents(old: str, new: str) -> bool:
+    """The new spelling keeps every accented letter of the old one
+    ("Ayşe Hümeyra" is not respelled "Ayşé Hûmeyra")."""
+    have = collections.Counter(c for c in new if c.isalpha() and not c.isascii())
+    need = collections.Counter(c for c in old if c.isalpha() and not c.isascii())
+    return not need - have
+
+
+def split_name_twins() -> dict:
+    """One full name split in two places on one paper ("Mame Mor Anta" Syll
+    and "Mame Mor" "Anta Syll" on 11418): paper_saver.same_paper_author now
+    treats them as one author. The records are merged when nothing speaks
+    against it (not both with tracked pages, no two different OpenAlex
+    author IDs); otherwise only the twin's row on that paper is removed."""
+    top = fetch_all("SELECT MAX(id) AS m FROM papers")[0]["m"] or 0
+    pairs, rows = set(), []
+    for lo in range(0, top + 1, 20000):
+        log.info("  papers %d-%d of %d", lo, lo + 19999, top)
+        for pid, authors in _authors_by_paper(lo, lo + 19999).items():
+            by_key = collections.defaultdict(list)
+            for a in authors:
+                key = _letters(f"{a['first_name']} {a['last_name']}")
+                if len(key) >= 8:
+                    by_key[key].append(a)
+            for same in by_key.values():
+                ids = sorted({a["id"] for a in same})
+                if len(ids) > 1 and len({(a["first_name"], a["last_name"]) for a in same}) > 1:
+                    pairs.update((ids[0], x) for x in ids[1:])
+                    rows.append({"paper": pid, "ids": ids})
+    groups = _connected_groups([list(p) for p in pairs])
+    people = _people([x for g in groups for x in g])
+    merges, unlinks, review, renames, skipped = [], [], [], [], []
+    for group in groups:
+        recs = [people[x] for x in group if x in people]
+        if SKIP_RESEARCHERS & set(group):
+            # Left out by the operator: the whole group stays as it is (no
+            # merge, rename or unlink for any of its records).
+            skipped.append({"ids": sorted(group), "names": [_name(r) for r in recs],
+                            "papers": sorted({row["paper"] for row in rows if set(row["ids"]) & set(group)})})
+            continue
+        oa = {r["openalex_author_id"] for r in recs if r["openalex_author_id"]}
+        keep = max(recs, key=lambda r: (r["n_urls"] > 0, bool(r["openalex_author_id"]), r["n_pubs"], -r["id"]))
+        if sum(r["n_urls"] > 0 for r in recs) > 1 or len(oa) > 1:
+            group_set = set(group)
+            for row in rows:
+                if set(row["ids"]) <= group_set:
+                    unlinks.extend({"paper": row["paper"], "drop": x, "keep": keep["id"]}
+                                   for x in row["ids"] if x != keep["id"])
+            continue
+        for r in recs:
+            if r["id"] == keep["id"]:
+                continue
+            # The same name split differently is what an exact-name lookup
+            # would have matched. A different spelling of the same letters
+            # ("Yi-Fan Chen" / "Yifan Chen") is merged everywhere only for a
+            # small record; a larger one may hold a namesake's papers, so it
+            # only loses its row on the shared paper and is listed.
+            if _norm_text(_name(r)) == _norm_text(_name(keep)) or r["n_pubs"] <= 3:
+                merges.append({"keep": keep["id"], "keep_name": _name(keep), "dup": r["id"], "dup_name": _name(r),
+                               "dup_pubs": r["n_pubs"]})
+            else:
+                review.append({"keep": keep["id"], "keep_name": _name(keep), "dup": r["id"], "dup_name": _name(r),
+                               "dup_pubs": r["n_pubs"]})
+                unlinks.extend({"paper": row["paper"], "drop": r["id"], "keep": keep["id"]}
+                               for row in rows if r["id"] in row["ids"] and keep["id"] in row["ids"])
+        # The kept record takes the accented spelling of the same name
+        # ("Jose-Luis Peydro" -> "Jose Luis Peydró"): dropping diacritics is
+        # the "ASCII-folded" error the spot check logs.
+        merged = [keep] + [r for r in recs if any(m["dup"] == r["id"] and m["keep"] == keep["id"] for m in merges)]
+        accented = max((r for r in merged if _norm_text(_name(r)) == _norm_text(_name(keep))),
+                       key=lambda r: (_accents(_name(r)), r["id"] == keep["id"]))
+        if (accented["id"] != keep["id"] and _accents(_name(accented)) > max(_accents(_name(keep)), 0)
+                and _keeps_accents(_name(keep), _name(accented))):
+            new = _transfer_accents((keep["first_name"], keep["last_name"]), _name(accented))
+            if new and new != (keep["first_name"], keep["last_name"]):
+                renames.append({"id": keep["id"], "old": (keep["first_name"], keep["last_name"]), "new": new})
+    _sample("split_name_twins", merges, lambda m: f"{m['dup']} {m['dup_name']!r} (pubs={m['dup_pubs']}) -> "
+                                                  f"{m['keep']} {m['keep_name']!r}")
+    _sample("split_name_twins_review", review, lambda m: f"{m['dup']} {m['dup_name']!r} (pubs={m['dup_pubs']}) "
+                                                         f"vs {m['keep']} {m['keep_name']!r}: not merged")
+    _sample("split_name_twins_unlinked", unlinks, lambda u: f"paper {u['paper']}: drop {u['drop']} (keep {u['keep']})")
+    _sample("split_name_twins_skipped", skipped,
+            lambda x: f"group {x['ids']} {x['names']} on papers {x['papers'][:5]}: left out by --skip-researchers")
+    _sample("split_name_twins_accents", renames,
+            lambda r: f"rename {r['id']} {' '.join(r['old'])!r} -> {' '.join(r['new'])!r}")
+    for m in merges:
+        rri._write(f"merge {m['dup']} -> {m['keep']}",
+                   lambda cur, m=m: rri._merge_with_backup(cur, m["keep"], m["dup"]))
+
+    def rename(cur, r):
+        _set(cur, "researchers", "first_name", r["id"], r["old"][0], r["new"][0])
+        _set(cur, "researchers", "last_name", r["id"], r["old"][1], r["new"][1])
+    for r in renames:
+        rri._write(f"rename {r['id']}", lambda cur, r=r: rename(cur, r))
+    for u in unlinks:
+        rri._write(f"authorship {u['paper']}/{u['drop']}",
+                   lambda cur, u=u: _delete_authorship(cur, u["paper"], u["drop"]))
+    return {"papers": len(rows), "merges": len(merges), "authorships_moved": sum(m["dup_pubs"] for m in merges),
+            "unlinked": len(unlinks), "review": len(review), "accents_restored": len(renames),
+            "skipped": len(skipped)}
+
+
+def title_variants() -> dict:
+    """The same paper saved twice under two spellings of its title, by the
+    same authors (11418 / 260159 "Migratio Pathways"): merge_duplicate_papers
+    now merges spelling variants (paper_merge.spelling_variant_title); this
+    applies it to stored rows. Same author set (2+ authors), no conflicting
+    DOI or OpenAlex ID. The row with a DOI/OpenAlex ID (then the furthest
+    status, then the oldest) is kept, with its own title."""
+    top = fetch_all("SELECT MAX(id) AS m FROM papers")[0]["m"] or 0
+    by_authors: dict[tuple, list[int]] = collections.defaultdict(list)
+    papers: dict[int, dict] = {}
+    vocabulary: dict[str, int] = {}
+    for lo in range(0, top + 1, 20000):
+        log.info("  papers %d-%d of %d", lo, lo + 19999, top)
+        batch = title_vocabulary(r["title"] for r in fetch_all(
+            "SELECT title FROM papers WHERE id BETWEEN %s AND %s", (lo, lo + 19999)))
+        for word, n in batch.items():
+            vocabulary[word] = vocabulary.get(word, 0) + n
+        for pid, authors in _authors_by_paper(lo, lo + 19999).items():
+            if len(authors) >= 2:
+                by_authors[tuple(sorted({a["id"] for a in authors}))].append(pid)
+    candidates = sorted({p for ps in by_authors.values() if len(ps) > 1 for p in ps})
+    for chunk in rri._chunks(candidates):
+        for r in fetch_all(f"SELECT id, title, status, doi, openalex_id FROM papers WHERE id IN ({_ph(chunk)})",
+                           tuple(chunk)):
+            papers[r["id"]] = r
+    pairs, flagged = [], []
+    for authors, ps in by_authors.items():
+        ps = [p for p in ps if p in papers]
+        for i, a in enumerate(ps):
+            for b in ps[i + 1:]:
+                pa, pb = papers[a], papers[b]
+                if spelling_variant_kind(pa["title"], pb["title"], vocabulary) == "real_words":
+                    flagged.append({"a": a, "b": b, "a_title": pa["title"], "b_title": pb["title"]})
+                elif _compatible_identity({**pa, "author_ids": list(authors)}, {**pb, "author_ids": list(authors)},
+                                          vocabulary):
+                    pairs.append([a, b])
+    _sample("title_variants_real_words", flagged,
+            lambda f: f"keep apart {f['a']} {f['a_title'][:70]!r} / {f['b']} {f['b_title'][:70]!r}")
+    todo = []
+    for group in _connected_groups(pairs):
+        keep = max(group, key=lambda p: (bool(papers[p]["doi"]), bool(papers[p]["openalex_id"]),
+                                         _STATUS_RANK.get(papers[p]["status"], -1), -p))
+        # The kept row takes the better spelled title: the one whose rarest
+        # word is most common in other titles ("Rural Paraguay", not "Paragua").
+        def spelling(p):
+            return min((vocabulary.get(w, 0) for w in _variant_words(papers[p]["title"])), default=0)
+        best = max(group, key=lambda p: (spelling(p), p == keep))
+        units = [{"keep": keep, "dup": d, "keep_title": papers[keep]["title"], "dup_title": papers[d]["title"],
+                  "title": None} for d in group if d != keep]
+        if best != keep:
+            units[-1]["title"] = papers[best]["title"]   # set once every duplicate is gone
+        todo.extend(units)
+    _sample("title_variants", todo, lambda t: f"{t['dup']} {t['dup_title'][:70]!r} -> {t['keep']} {t['keep_title'][:70]!r}")
+    for t in todo:
+        rri._write(f"papers {t['dup']} -> {t['keep']}",
+                   lambda cur, t=t: _merge_papers(cur, t["keep"], t["dup"], t["title"], None))
+    return {"merges": len(todo), "kept_apart_real_words": len(flagged),
+            "retitled": sum(1 for t in todo if t["title"])}
+
+
 def merge_papers() -> dict:
     ids = [x for k, d, *_ in PAPER_MERGES for x in (k, d)]
     rows = {r["id"]: r for r in fetch_all(f"SELECT id, LEFT(title, 80) AS title, status, venue, year FROM papers "
@@ -865,10 +1105,14 @@ def false_events() -> dict:
 
 
 STEP_ORDER = [placeholder_names, merge_researchers, rename_researchers, unlink_authors, phantom_bylines,
-              initials_surnames, paper_author_twins, add_owners, non_personal_pages, non_papers, editorials,
-              cristin_items, merge_papers, series_venues,
+              initials_surnames, paper_author_twins, split_name_twins, add_owners, non_personal_pages, non_papers, editorials,
+              cristin_items, merge_papers, title_variants, series_venues,
               title_characters, future_years, paper_fields, wrong_openalex_ids, false_events]
 STEPS = [fn.__name__ for fn in STEP_ORDER]
+
+# Researcher ids left out of split_name_twins by the operator (--skip-researchers):
+# no merge involving them and no rename of them.
+SKIP_RESEARCHERS: set[int] = set()
 
 
 def main(argv=None) -> dict:
@@ -878,8 +1122,12 @@ def main(argv=None) -> dict:
     parser.add_argument("--report", help="write every planned action to this JSON file")
     parser.add_argument("--backup", help="with --apply: a new JSON-lines file for the replaced rows (required)")
     parser.add_argument("--undo", metavar="BACKUP", help="restore a --backup file (dry run unless --apply)")
+    parser.add_argument("--skip-researchers", default="",
+                        help="split_name_twins: comma-separated researcher ids to leave untouched")
     args = parser.parse_args(argv)
     rri.APPLY = args.apply
+    SKIP_RESEARCHERS.clear()
+    SKIP_RESEARCHERS.update(int(x) for x in args.skip_researchers.split(",") if x.strip())
     if args.undo:
         counts = rri.undo(args.undo)
         log.info("  %s", counts)
