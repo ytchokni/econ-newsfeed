@@ -512,9 +512,17 @@ class TestSplitFullName:
         assert split_full_name("Ming Y Chen") == ("Ming Y", "Chen")
         assert split_full_name("Sandra I McCoy") == ("Sandra I", "McCoy")
 
-    def test_capital_connector_after_the_second_word(self):
+    def test_capital_single_letter_later_is_still_an_initial(self):
         from backend.database.researchers import split_full_name
-        assert split_full_name("Gerard Padró I Miquel") == ("Gerard", "Padró I Miquel")
+        assert split_full_name("Mary Ann E Smith") == ("Mary Ann E", "Smith")
+        assert split_full_name("Kai Wing Y Chan") == ("Kai Wing Y", "Chan")
+        assert split_full_name("Jean Paul E Dupont") == ("Jean Paul E", "Dupont")
+
+    def test_saint_starts_a_surname(self):
+        from backend.database.researchers import split_full_name
+        assert split_full_name("Travis St. Clair") == ("Travis", "St. Clair")
+        assert split_full_name("Marie Ste. Croix") == ("Marie", "Ste. Croix")
+        assert split_full_name("Md. S. Islam") == ("Md. S.", "Islam")
 
 
 class TestSplitAuthor:

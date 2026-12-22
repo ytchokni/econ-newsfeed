@@ -320,30 +320,21 @@ def is_null_name(value) -> bool:
 
 
 # "y", "i" and "e" join two surnames ("Ortega y Gasset", "Foucault i
-# Llopart", "Silva e Costa"). A capital one is an initial right after the first
-# given name ("James E Rauch", "Ming Y Chen") and a connector later ("Gerard
-# Padró I Miquel"), so "Mary Ann E Smith" reads as "Mary | Ann E Smith".
+# Llopart", "Silva e Costa") only in lower case; a capital one is an initial
+# ("James E Rauch", "Ming Y Chen", "Mary Ann E Smith").
 _NAME_CONNECTORS = frozenset({"y", "i", "e"})
+
+# "St. Clair", "Ste. Marie", "Sta. Cruz": a saint's name starts a surname and
+# is never an initial ("Travis St. Clair" is not "Travis S. T. | Clair").
+_SAINT_PARTICLES = frozenset({"st.", "st", "ste.", "ste", "sta.", "sta"})
 
 
 def is_name_particle(token: str) -> bool:
-    """A surname particle ("van", "de", "Di", "bin") or a lower-case connector ("y")."""
+    """A surname particle ("van", "de", "Di", "bin", "St.") or a lower-case connector ("y")."""
     low = token.lower()
     if low in _NAME_CONNECTORS:
         return token in _NAME_CONNECTORS
-    return low in _LOWERCASE_PARTICLES
-
-
-def is_connector_at(tokens: list[str], j: int) -> bool:
-    """Does tokens[j] join two surnames ("y", "i", "e"; a capital one only after the second word)?"""
-    tok = tokens[j]
-    if tok in _NAME_CONNECTORS:
-        return True
-    return tok.lower() in _NAME_CONNECTORS and tok.isupper() and 2 <= j < len(tokens) - 1
-
-
-def is_particle_at(tokens: list[str], j: int) -> bool:
-    return is_name_particle(tokens[j]) or is_connector_at(tokens, j)
+    return low in _LOWERCASE_PARTICLES or low in _SAINT_PARTICLES
 
 
 def split_full_name(full_name: str) -> tuple[str, str] | None:
@@ -351,8 +342,8 @@ def split_full_name(full_name: str) -> tuple[str, str] | None:
     "van Beethoven"). None unless there is a given name and a surname: a
     surname with a particle ("de Frahan", "Di Maro", "El Kadi") is not split,
     and a lower-case connector keeps two surnames together ("Guillem Foucault
-    i Llopart" -> "Foucault i Llopart"); a capital "E" or "Y" right after the
-    first given name is an initial ("James E Rauch").
+    i Llopart" -> "Foucault i Llopart"); a capital "E" or "Y" is an initial;
+    "St." starts a surname ("Travis St. Clair" -> "St. Clair").
     Double surnames without a particle ("Mendez Acosta") cannot be told from
     a given name and surname: backend.name_split.resolve_split settles them
     from the person's own records, or holds them for review."""
@@ -361,15 +352,15 @@ def split_full_name(full_name: str) -> tuple[str, str] | None:
         return None
     i = len(tokens) - 1
     while i > 1:
-        if is_particle_at(tokens, i - 1):
+        if is_name_particle(tokens[i - 1]):
             i -= 1
-        elif is_connector_at(tokens, i):
+        elif tokens[i] in _NAME_CONNECTORS:
             # "Foucault i Llopart", "Ortega y Gasset": the connector joins
             # two surnames, so the word before it belongs to the surname.
             i -= 1
         else:
             break
-    if all(is_particle_at(tokens, j) for j in range(i)):
+    if all(is_name_particle(t) for t in tokens[:i]):
         return None
     return " ".join(tokens[:i]), " ".join(tokens[i:])
 

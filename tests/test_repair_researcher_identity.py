@@ -600,7 +600,7 @@ def test_split_fix_moves_initials_particles_and_connectors():
     assert fix("K. S. G, de", "Souza") == ("", "", "")
     assert fix("Rohan al", "Kekre") == ("", "", "")
     assert fix("James", "R. Hines, Jr.")[:2] == ("James R.", "Hines, Jr.")
-    assert fix("Gerard Padró I", "Miquel")[:2] == ("Gerard", "Padró I Miquel")
+    assert fix("Md.", "S. Islam")[:2] == ("Md. S.", "Islam")
 
 
 def test_split_fix_leaves_right_and_unsettled_names_alone():
@@ -608,7 +608,7 @@ def test_split_fix_leaves_right_and_unsettled_names_alone():
     for first, last in (("Peter", "Hull"), ("Mary Jane", "Smith"), ("Ludwig", "van Beethoven"),
                         ("Roberto Cazzolla", "Gatti"), ("Lancelot Henry", "de Frahan"),
                         ("Atze Jan", "van der Goot"), ("Margaret G.", "Kallus"),
-                        ("Gerard", "Padró I Miquel"), ("Hai Van", "Hoang"), ("Miao Ben", "Zhang"),
+                        ("Hai Van", "Hoang"), ("Miao Ben", "Zhang"),
                         ("Hannah", "Richardson (nee Murfet)"), ("Raymond E.", "Owens III")):
         assert fix(first, last) == ("", "", ""), (first, last)
 
@@ -633,6 +633,28 @@ def test_split_fix_longer_surname_needs_a_given_family_record():
     ev = {"name": "Andrew Hughes Hallett", "first": "Andrew Hughes", "last": "Hallett", "held": "False",
           "votes": '{"Andrew Hughes | Hallett": 3}', "record_votes": "{}"}
     assert repair._split_fix("Andrew", "Hughes Hallett", ev) == ("", "", "")
+
+
+def test_split_fix_saint_is_a_surname_particle_not_an_initial():
+    fix = repair._split_fix
+    for first, last in (("Travis", "St. Clair"), ("Jean", "St. Hilaire"), ("Anne", "St. Martin"),
+                        ("Paul", "St. AUBYN"), ("Paul", "St. Aubyn"), ("Ann", "St. Arnaud"),
+                        ("Henry", "St. George Brooke")):
+        assert fix(first, last) == ("", "", ""), (first, last)
+    assert fix("Travis St.", "Clair")[:2] == ("Travis", "St. Clair")
+    # San and Santa are also given names ("Wai San Lee"): never moved without evidence.
+    assert fix("Wai San", "Lee") == ("", "", "")
+    assert fix("Juan", "San Martín") == ("", "", "")
+
+
+def test_split_fix_holds_changes_that_hinge_on_a_capital_i_e_y():
+    fix = repair._split_fix
+    assert fix("Johnny Noe E", "Ravalo") == ("", "", "")  # the stored split stands
+    for first, last in (("Gerard Padró I", "Miquel"), ("Marc Roca I", "Llevadot"),
+                        ("Mary", "Ann E Smith"), ("Kai", "Wing Y Chan"), ("Jean", "Paul E Dupont")):
+        given, surname, why = fix(first, last)
+        assert why in ("", "hold: capital I/E/Y may join two surnames"), (first, last, why)
+        assert not why or why.startswith("hold"), (first, last)
 
 
 def test_split_fix_never_moves_a_particle_into_the_given_name():
@@ -662,17 +684,25 @@ def test_repair_name_splits_renames_merges_exact_and_lists_loose(monkeypatch):
     existing = [{"id": 50, "first_name": "Colin F.", "last_name": "Camerer", "openalex_author_id": None},
                 {"id": 60, "first_name": "Jenny", "last_name": "Kim", "openalex_author_id": None},
                 {"id": 70, "first_name": "Barry T.", "last_name": "Hirsch", "openalex_author_id": "A2"}]
+    scans = []
+
+    def scan(sql, params):
+        scans.append(params)
+        return [r for r in records if params[0] <= r["id"] < params[1]]
     _fake_fetch(monkeypatch, [
-        ("r.first_name LIKE", records),
+        ("SELECT MAX(id)", [{"m": 25000}]),
+        ("first_name LIKE", scan),
         ("WHERE last_name IN", lambda sql, params: [c for c in existing if c["last_name"] in params]),
         ("FROM researchers r WHERE r.id IN", lambda sql, params: [
-            dict(c, n_urls=1, n_follows=0, n_pubs=5) for c in existing if c["id"] in params]),
+            dict(c, n_urls=1, n_follows=0, n_pubs=5) for c in existing if c["id"] in params]
+            + [dict(r, n_urls=0, n_follows=0, n_pubs=1) for r in records if r["id"] in params]),
     ])
     counts = repair.repair_name_splits()
     assert counts["rename"] == 1 and counts["rename_and_merge"] == 1
     assert counts["renamed_possible_duplicates"] == 1
     assert counts["hold_same_name_different_OpenAlex_IDs"] == 1
     assert counts["hold_may_be_two_people"] == 1
+    assert scans == [(0, 20000), (20000, 40000)]  # short primary-key ranges
     report = repair.REPORT["repair_name_splits"]
     assert {"merge": 1, "into": 50, "from": "Colin | F. Camerer", "to": "Colin F. | Camerer"} in report
     assert {"possible_duplicate": 2, "name": "Jenny S. Kim", "of": [60]} in report

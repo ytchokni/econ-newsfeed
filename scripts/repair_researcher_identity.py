@@ -88,7 +88,7 @@ from backend.database.identity import (  # noqa: E402
     same_person, split_name,
 )
 from backend.database.researchers import (  # noqa: E402
-    _NULL_NAMES, is_bad_researcher_name, is_connector_at, is_name_particle, is_null_name, refresh_has_top5_for,
+    _LOWERCASE_PARTICLES, _NULL_NAMES, is_bad_researcher_name, is_name_particle, is_null_name, refresh_has_top5_for,
     split_full_name,
 )
 from backend.name_split import candidate_boundaries  # noqa: E402
@@ -1599,8 +1599,8 @@ def _split_fix(first_name: str, last_name: str, evidence: dict | None = None) ->
     if target > stored and any(is_name_particle(t) for t in moved):
         return "", "", ""  # "de Lara Resende" keeps its particle
     if target < stored and not why.startswith("evidence") and any(
-            is_name_particle(tokens[j].lower()) and tokens[j] != tokens[j].lower()
-            and not is_connector_at(tokens, j) for j in range(target, stored)):
+            tokens[j].lower() in _LOWERCASE_PARTICLES and tokens[j] != tokens[j].lower()
+            for j in range(target, stored)):
         # Only a lower-case particle leaves the given name: "Hai Van Hoang" and
         # "Miao Ben Zhang" are given names, not "van" or "ben".
         return "", "", ""
@@ -1627,25 +1627,28 @@ def _split_fix(first_name: str, last_name: str, evidence: dict | None = None) ->
     given, surname = " ".join(given_tokens), " ".join(tokens[target:])
     if is_bad_researcher_name(given, surname) or all(is_name_particle(t) for t in surname.split()):
         return given, surname, "hold: not a name after the split"
-    if any(len(t) == 1 and t.islower() and not is_connector_at(tokens, j) for j, t in enumerate(tokens)):
+    if any(len(t) == 1 and t.islower() and t not in "yie" for t in tokens):
         return given, surname, "hold: not a name after the split"  # "J ø rgensen"
-    if target > stored and not all(_INITIAL_TOKEN.fullmatch(t) for t in moved):
+    if any(t in {"E", "Y", "I"} for t in tokens[2:-1]):
+        # "Gerard Padró I Miquel" (a connector) or "Johnny Noe E Ravalo" (an initial).
+        return given, surname, "hold: capital I/E/Y may join two surnames"
+    if target > stored and not all(_is_initial_token(t) for t in moved):
         if why.startswith("evidence"):
             # Crossref often files Iberian double surnames under the last one
             # ("Javier Sánchez | Bachiller"): a person decides.
             return given, surname, "hold: records shorten the surname"
         # A full name moving out of the surname: "Alexandru Nichifor | László Á. Kóczy".
         return given, surname, "hold: may be two people"
-    if target > stored and all(_INITIAL_TOKEN.fullmatch(t) for t in moved):
+    if target > stored and all(_is_initial_token(t) for t in moved):
         # Initials move to the given name. Two people fused into one record
         # ("Fabio Trojani | D. La Vecchia", "L. Mungo | A. Scott") look the same.
-        full_words = [t for t in first_name.split() if not _INITIAL_TOKEN.fullmatch(t)]
-        initial_then_word = any(_INITIAL_TOKEN.fullmatch(a) and not _INITIAL_TOKEN.fullmatch(b)
+        full_words = [t for t in first_name.split() if not _is_initial_token(t)]
+        initial_then_word = any(_is_initial_token(a) and not _is_initial_token(b)
                                 for a, b in zip(first_name.split(), first_name.split()[1:]))
         if len(full_words) > 1 or initial_then_word:
             return given, surname, "hold: may be two people"
     surname_words = {w.casefold() for w in surname.split()}
-    if any(w.casefold() in surname_words for w in given.split() if not _INITIAL_TOKEN.fullmatch(w)):
+    if any(w.casefold() in surname_words for w in given.split() if not _is_initial_token(w)):
         return given, surname, "hold: surname repeated in the given name"
     return given, surname, why
 
@@ -1662,6 +1665,11 @@ def _script(token: str) -> str:
 _INITIAL_TOKEN = re.compile(r"[^\W\d_](?:\.?-?[^\W\d_])?\.?|[^\W\d_]\.(?:[^\W\d_]\.)+", re.UNICODE)
 
 
+def _is_initial_token(token: str) -> bool:
+    """"F.", "H.W.", "E" — not "St.", which starts a surname."""
+    return bool(_INITIAL_TOKEN.fullmatch(token)) and not is_name_particle(token)
+
+
 def repair_name_splits() -> dict:
     """Names split at the wrong place: given names or initials stored in the surname
     ("Colin | F. Camerer"), a capital initial read as a connector ("James | E Rauch"), a
@@ -1672,14 +1680,16 @@ def repair_name_splits() -> dict:
     record only fits loosely ("Colin F. Camerer" and "Colin Camerer") are renamed and
     listed as possible duplicates, not merged."""
     step = "repair_name_splits"
-    rows = fetch_all(
-        """SELECT r.id, r.first_name, r.last_name, r.openalex_author_id,
-                  (SELECT COUNT(*) FROM researcher_urls u WHERE u.researcher_id = r.id) AS n_urls,
-                  (SELECT COUNT(*) FROM user_follows f WHERE f.researcher_id = r.id) AS n_follows,
-                  (SELECT COUNT(*) FROM authorship a WHERE a.researcher_id = r.id) AS n_pubs
-           FROM researchers r
-           WHERE r.hidden = FALSE AND (r.first_name LIKE '%% %%' OR r.last_name LIKE '%% %%')
-           ORDER BY r.id""")
+    # Short primary-key ranges, counts only for the records that change: a long
+    # scan would hold metadata locks a deploy migration waits on.
+    rows = []
+    top = (fetch_all("SELECT MAX(id) AS m FROM researchers") or [{}])[0].get("m") or 0
+    for lo in range(0, top + 1, 20000):
+        rows += fetch_all(
+            """SELECT id, first_name, last_name, openalex_author_id FROM researchers
+               WHERE id >= %s AND id < %s AND hidden = FALSE
+                 AND (first_name LIKE '%% %%' OR last_name LIKE '%% %%')
+               ORDER BY id""", (lo, lo + 20000))
     fixes = {}
     held: dict[str, list] = collections.defaultdict(list)
     kinds = collections.Counter()
@@ -1701,7 +1711,7 @@ def repair_name_splits() -> dict:
         for c in fetch_all(f"SELECT id, first_name, last_name, openalex_author_id FROM researchers "
                            f"WHERE last_name IN ({ph}) AND hidden = FALSE", tuple(chunk)):
             by_surname[c["last_name"].casefold()].append(c)
-    weights = {r["id"]: r for r in rows}
+    weights: dict[int, dict] = {}
     renames, merges, loose = [], [], []
     for r in rows:
         if r["id"] not in fixes:
@@ -1724,8 +1734,7 @@ def repair_name_splits() -> dict:
             loose.append((r["id"], f"{given} {surname}", fits))
             REPORT[step].append({"possible_duplicate": r["id"], "name": f"{given} {surname}", "of": fits})
     if merges:
-        extra = _weights([m[1]["id"] for m in merges])
-        weights.update(extra)
+        weights.update(_weights([i for m in merges for i in (m[0]["id"], m[1]["id"])]))
 
     for r, given, surname, why in renames[:SAMPLES]:
         log.info("  rename %s %r -> %r (%s)", r["id"], f"{r['first_name']} | {r['last_name']}",

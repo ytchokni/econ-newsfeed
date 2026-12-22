@@ -43,7 +43,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from html import unescape
 
-from backend.database.researchers import is_connector_at, is_particle_at, split_full_name
+from backend.database.researchers import is_name_particle, split_full_name
 
 # A capitalised "Bin" is also a Chinese given-name syllable ("Hwee Bin Koh"),
 # so a name may end its given part with it.
@@ -84,7 +84,7 @@ def _key(text: str) -> str:
 
 
 def _is_initial(token: str) -> bool:
-    return bool(_INITIAL_RE.match(token))
+    return bool(_INITIAL_RE.match(token)) and not is_name_particle(token)  # "St." is no initial
 
 
 def _is_bracketed(token: str) -> bool:
@@ -104,14 +104,14 @@ def candidate_boundaries(tokens: list[str]) -> list[int]:
         return []
     lo = 1
     for j, tok in enumerate(tokens[:-1]):
-        if (_is_initial(tok) and not is_connector_at(tokens, j)) or _is_bracketed(tok):
+        if _is_initial(tok) or _is_bracketed(tok):
             lo = j + 1
     out = []
     for k in range(lo, n):
-        before = tokens[k - 1]
-        if is_particle_at(tokens, k - 1) and before not in _GIVEN_SYLLABLE_PARTICLES:
+        before, start = tokens[k - 1], tokens[k]
+        if is_name_particle(before) and before not in _GIVEN_SYLLABLE_PARTICLES:
             continue
-        if is_connector_at(tokens, k):
+        if start in _CONNECTORS:
             continue
         if all(t.casefold() in _SUFFIXES for t in tokens[k:]):
             continue

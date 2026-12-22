@@ -195,3 +195,14 @@ class TestCollectors:
     def test_handles(self):
         assert handles_in_text("contact j.castrocienfuegos@qmul.ac.uk or x@y.org") == [
             "j.castrocienfuegos", "x"]
+
+
+def test_saint_is_no_initial_and_starts_a_surname():
+    assert candidate_boundaries("Travis St. Clair".split()) == [1]
+    assert candidate_boundaries("Henry St. George Brooke".split()) == [1, 3]
+    assert candidate_boundaries("Md. S. Islam".split()) == [2]
+
+
+def test_capital_i_e_y_stays_an_initial():
+    assert candidate_boundaries("Johnny Noe E Ravalo".split()) == [3]
+    assert candidate_boundaries("Mary Ann E Smith".split()) == [3]
