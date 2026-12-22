@@ -150,7 +150,7 @@ export default function TrackedPapersPage() {
       <h1 className="text-2xl font-bold text-[var(--text-primary)] mb-2">Tracked papers</h1>
       <p className="text-sm text-[var(--text-muted)] mb-2">
         Each paper as it stands now. When one changes status, gets a new title or a new link, it
-        shows up in your <Link href="/?feed=tracked" className="text-[var(--accent)] hover:underline">Tracked feed</Link>
+        shows up in your <Link href="/?feed=tracked" className="text-[var(--accent)] hover:underline">Tracked papers feed</Link>
         {digestAvailable && digestOn && " and your weekly digest"}.
       </p>
       {digestAvailable && prefs && !digestOn && (

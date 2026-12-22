@@ -3,9 +3,37 @@
 
 import type { FeedFilters } from "./types";
 
-export type TabValue = "all" | "working_papers" | "publications" | "work_in_progress";
+/**
+ * The ?tab= values. The feed offers three: Journal news (publications), New
+ * papers and All updates. working_papers and work_in_progress are the old
+ * separate tabs: their links still open New papers, narrowed to that stage.
+ */
+export type TabValue = "publications" | "new_papers" | "all" | "working_papers" | "work_in_progress";
 
-export const VALID_TABS: TabValue[] = ["all", "working_papers", "publications", "work_in_progress"];
+export const VALID_TABS: TabValue[] = ["publications", "new_papers", "all", "working_papers", "work_in_progress"];
+
+/** The choices of the feed's "Show" switch, in order. */
+export type FeedSection = "publications" | "new_papers" | "all";
+
+export const FEED_SECTIONS: { key: FeedSection; label: string }[] = [
+  { key: "publications", label: "Journal news" },
+  { key: "new_papers", label: "New papers" },
+  { key: "all", label: "All updates" },
+];
+
+/**
+ * New papers narrowed to one stage: its name in the filter drawer and the
+ * label of its removable chip. Words as on the cards' status pills.
+ */
+export const NEW_PAPER_STAGES: { tab: "working_papers" | "work_in_progress"; label: string; chip: string }[] = [
+  { tab: "working_papers", label: "Working papers", chip: "Working papers only" },
+  { tab: "work_in_progress", label: "Work in progress", chip: "Work in progress only" },
+];
+
+/** The switch choice a tab belongs to. */
+export function feedSection(tab: TabValue): FeedSection {
+  return tab === "working_papers" || tab === "work_in_progress" ? "new_papers" : tab;
+}
 
 export const FILTER_PARAM_KEYS = ["institution", "preset", "search", "jel_code", "researcher_id", "journal"] as const satisfies readonly (keyof Omit<FeedFilters, "event_type" | "status" | "year">)[];
 
@@ -40,20 +68,28 @@ export function setFilterParams(params: URLSearchParams, filters: FeedFilters): 
 
 export const TAB_FILTERS: Record<TabValue, { event_type?: string; status?: string }> = {
   all: {},
-  working_papers: { event_type: "new_paper", status: "working_paper" },
   publications: { event_type: "status_change", status: "revise_and_resubmit,accepted,published" },
+  new_papers: { event_type: "new_paper", status: "working_paper,work_in_progress" },
+  working_papers: { event_type: "new_paper", status: "working_paper" },
   work_in_progress: { event_type: "new_paper", status: "work_in_progress" },
 };
 
 export const FEED_PAGE_SIZE = 20;
 
 /**
- * Signed-in users choose between For You (the default feed, with their
- * filters and presets), Following (only researchers they follow), Tracked
- * (only papers they track) and All (every update, no preset). For You is left
- * out of URLs, so the default feed keeps its plain URL.
+ * Signed-in users choose whose papers the feed shows: Everyone (the default
+ * feed, with their filters and presets, the one signed-out visitors see),
+ * Following (only researchers they follow) or Tracked papers (only papers
+ * they track). Everyone is left out of URLs, so the default feed keeps its
+ * plain URL.
  */
-export type FeedView = "for_you" | "following" | "tracked" | "all";
+export type FeedView = "everyone" | "following" | "tracked";
+
+export const FEED_VIEWS: { key: FeedView; label: string }[] = [
+  { key: "everyone", label: "Everyone" },
+  { key: "following", label: "Following" },
+  { key: "tracked", label: "Tracked papers" },
+];
 
 export const FEED_VIEW_PARAM = "feed";
 
@@ -73,7 +109,8 @@ export function parseFeedView(params: URLSearchParams): FeedView {
   // preset=following is the old "My Feed" link.
   if (view === "following" || params.get("preset") === FOLLOWING_PRESET) return "following";
   if (view === "tracked" || params.get("preset") === TRACKED_PRESET) return "tracked";
-  return view === "all" ? "all" : "for_you";
+  // feed=all was the old "All" view: Everyone without a preset (filtersFromParams drops it).
+  return "everyone";
 }
 
 export function parseTab(value: string | null): TabValue {
@@ -95,6 +132,8 @@ export function filtersFromParams(params: URLSearchParams): FeedFilters {
   if (!params.has("tab") && Object.keys(filters).length === 0) {
     filters.preset = DEFAULT_FEED_PRESET;
   }
+  // The old "All" view (feed=all) showed Everyone without the preset.
+  if (params.get(FEED_VIEW_PARAM) === "all") delete filters.preset;
   return filters;
 }
 
@@ -109,18 +148,16 @@ export function mergeTabFilters(filters: FeedFilters, tab: TabValue): FeedFilter
 }
 
 /**
- * What the feed requests: the tab's filters with the user's preset in For
- * You, the following or tracked preset in its place in Following and Tracked
- * (the API takes one preset), and no preset in All.
+ * What the feed requests: the tab's filters with the user's preset in
+ * Everyone, and the following or tracked preset in its place in Following
+ * and Tracked papers (the API takes one preset).
  */
 export function feedRequestFilters(filters: FeedFilters, tab: TabValue, view: FeedView): FeedFilters {
   const merged = mergeTabFilters(filters, tab);
-  if (view === "for_you") return merged;
+  if (view === "everyone") return merged;
   const rest = { ...merged };
   delete rest.preset;
-  if (view === "following") return { ...rest, preset: FOLLOWING_PRESET };
-  if (view === "tracked") return { ...rest, preset: TRACKED_PRESET };
-  return rest;
+  return { ...rest, preset: view === "following" ? FOLLOWING_PRESET : TRACKED_PRESET };
 }
 
 export function buildPublicationsUrl(
