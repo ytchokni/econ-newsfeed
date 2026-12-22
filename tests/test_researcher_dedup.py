@@ -512,6 +512,10 @@ class TestSplitFullName:
         assert split_full_name("Ming Y Chen") == ("Ming Y", "Chen")
         assert split_full_name("Sandra I McCoy") == ("Sandra I", "McCoy")
 
+    def test_capital_connector_after_the_second_word(self):
+        from backend.database.researchers import split_full_name
+        assert split_full_name("Gerard Padró I Miquel") == ("Gerard", "Padró I Miquel")
+
 
 class TestSplitAuthor:
     """paper_saver._split_author drops placeholder parts instead of storing them."""

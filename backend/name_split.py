@@ -15,8 +15,9 @@ of weight:
 - given/family pairs (``given_family``): Crossref ``author.given``/``family``,
   ORCID, schema.org ``Person`` ``givenName``/``familyName`` on the person's
   page. Each counts twice.
-- written forms of the name (``name_forms``): OpenAlex ``display_name`` and
-  ``display_name_alternatives``, page titles, bibliography entries. An
+- written forms of the name (``name_forms``): page titles, bibliography
+  entries, and (as ``generated_forms``, which cannot settle a split alone)
+  OpenAlex ``display_name`` and ``display_name_alternatives``. An
   inverted form ("Donker van Heel, Simon") names the surname; a short form
   says which words are given names ("Hans C. Wika", "Anna Pede": the shortened
   or dropped words come before the surname) or that the last words are a second
@@ -42,7 +43,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from html import unescape
 
-from backend.database.researchers import is_name_particle, split_full_name
+from backend.database.researchers import is_connector_at, is_particle_at, split_full_name
 
 # A capitalised "Bin" is also a Chinese given-name syllable ("Hwee Bin Koh"),
 # so a name may end its given part with it.
@@ -95,21 +96,22 @@ def candidate_boundaries(tokens: list[str]) -> list[int]:
 
     The given part keeps every initial and bracketed nickname, never ends in a
     particle (except a capitalised "Bin"), and the surname never starts with a
-    connector ("y", "i", "e"): "Foucault i Llopart" is one surname.
+    connector ("y", "i", "e"): "Foucault i Llopart" is one surname. A
+    generational suffix is never the whole surname ("Knotek II").
     """
     n = len(tokens)
     if n < 2:
         return []
     lo = 1
     for j, tok in enumerate(tokens[:-1]):
-        if _is_initial(tok) or _is_bracketed(tok):
+        if (_is_initial(tok) and not is_connector_at(tokens, j)) or _is_bracketed(tok):
             lo = j + 1
     out = []
     for k in range(lo, n):
-        before, start = tokens[k - 1], tokens[k]
-        if is_name_particle(before) and before not in _GIVEN_SYLLABLE_PARTICLES:
+        before = tokens[k - 1]
+        if is_particle_at(tokens, k - 1) and before not in _GIVEN_SYLLABLE_PARTICLES:
             continue
-        if start in _CONNECTORS:
+        if is_connector_at(tokens, k):
             continue
         if all(t.casefold() in _SUFFIXES for t in tokens[k:]):
             continue
@@ -209,8 +211,15 @@ def _boundaries_for_handle(tokens: list[str], handle: str) -> set[int]:
     return found
 
 
-def resolve_split(full_name: str, *, given_family=(), name_forms=(), handles=()) -> NameSplit | None:
-    """Split full_name using the evidence; None if it has no given name and surname."""
+def resolve_split(full_name: str, *, given_family=(), name_forms=(), handles=(),
+                  generated_forms=()) -> NameSplit | None:
+    """Split full_name using the evidence; None if it has no given name and surname.
+
+    generated_forms are name variants a service made up rather than found
+    (OpenAlex display_name_alternatives drop and invert words: "Andrew Hallett"
+    and "Hughes Hallett, Andrew" for the same person). They count like
+    name_forms but cannot settle a split on their own.
+    """
     tokens = (full_name or "").split()
     default = split_full_name(full_name)
     if default is None:
@@ -225,16 +234,20 @@ def resolve_split(full_name: str, *, given_family=(), name_forms=(), handles=())
 
     votes: Counter = Counter()
     records: Counter = Counter()
+    generated: Counter = Counter()
     for given, family in given_family:
         k = _boundary_for_pair(tokens, given or "", family or "")
         if k in boundaries:
             votes[k] += GIVEN_FAMILY_WEIGHT
             records[k] += 1
-    for form in name_forms:
-        form = (form or "").strip()
-        k = _boundary_for_inverted(tokens, form) if "," in form else _boundary_for_short_form(tokens, form)
-        if k in boundaries:
-            votes[k] += FORM_WEIGHT
+    for forms, made_up in ((name_forms, False), (generated_forms, True)):
+        for form in forms:
+            form = (form or "").strip()
+            k = _boundary_for_inverted(tokens, form) if "," in form else _boundary_for_short_form(tokens, form)
+            if k in boundaries:
+                votes[k] += FORM_WEIGHT
+                if made_up:
+                    generated[k] += FORM_WEIGHT
     for handle in handles:
         ks = _boundaries_for_handle(tokens, handle or "") & set(boundaries)
         if len(ks) == 1:
@@ -253,7 +266,10 @@ def resolve_split(full_name: str, *, given_family=(), name_forms=(), handles=())
     runner = rest[0][1] if rest else 0
     if top < 2 * runner:
         return NameSplit(*default, held=True, reason="evidence disagrees", votes=shown,
-                         candidates=candidates)
+                         candidates=candidates, record_votes=from_records)
+    if generated[best] == top:
+        return NameSplit(*default, held=True, reason="only generated name variants", votes=shown,
+                         candidates=candidates, record_votes=from_records)
     return NameSplit(" ".join(tokens[:best]), " ".join(tokens[best:]), held=False,
                      reason="evidence", votes=shown, candidates=candidates, record_votes=from_records)
 

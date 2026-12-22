@@ -114,10 +114,10 @@ def gather_evidence(name: str, urls: list[str], *, fetch_pages: bool = True,
         authors = _get_json(OPENALEX, {"search": name, "per-page": 10}, _openalex_session()).get("results", [])
     else:
         authors = []
-    name_forms, handles = [], []
+    name_forms, generated_forms, handles = [], [], []
     for author in authors:
         if openalex_author_spells(author, name):
-            name_forms += name_forms_from_openalex(author)
+            generated_forms += name_forms_from_openalex(author)
     if fetch_pages and urls:
         from backend.pipeline.html_fetcher import HTMLFetcher
         for url in urls:
@@ -137,7 +137,8 @@ def gather_evidence(name: str, urls: list[str], *, fetch_pages: bool = True,
             host = (urlparse(url).hostname or "").removeprefix("www.")
             if host:
                 handles.append(host.split(".")[0])
-    return {"given_family": given_family, "name_forms": name_forms, "handles": handles}
+    return {"given_family": given_family, "name_forms": name_forms, "handles": handles,
+            "generated_forms": generated_forms}
 
 
 def resolve(name: str, urls: list[str], *, fetch_pages: bool = True, **lookup) -> dict:

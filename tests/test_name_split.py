@@ -139,6 +139,18 @@ class TestHeld:
         assert (r.first, r.last, r.held) == ("Inés", "Moreno De Barreda", False)
 
 
+class TestGeneratedForms:
+    def test_generated_variants_alone_hold(self):
+        r = resolve_split("Andrew Hughes Hallett", generated_forms=["Andrew Hallett", "A. Hallett"])
+        assert r.held and r.reason == "only generated name variants"
+
+    def test_generated_variants_add_to_real_evidence(self):
+        r = resolve_split("Simon Donker van Heel", given_family=[("Simon", "Donker van Heel")],
+                          generated_forms=["Donker van Heel, Simon"])
+        assert (r.first, r.last, r.held) == ("Simon", "Donker van Heel", False)
+        assert r.record_votes == {"Simon | Donker van Heel": 1}
+
+
 class TestCandidates:
     def test_given_part_keeps_initials_and_nicknames(self):
         assert candidate_boundaries("Margaret G. Kallus".split()) == [2]

@@ -590,13 +590,26 @@ def test_split_fix_moves_initials_particles_and_connectors():
     assert fix("C. van der", "Kwaak")[:2] == ("C.", "van der Kwaak")
     assert fix("Andreia Inamorato dos", "Santos")[:2] == ("Andreia Inamorato", "dos Santos")
     assert fix("Edward", "S. Knotek II")[:2] == ("Edward S.", "Knotek II")
+    assert fix("Joshua", "S. Graff Zivin")[:2] == ("Joshua S.", "Graff Zivin")
+    assert fix("Karl de", "Fine Licht")[:2] == ("Karl", "de Fine Licht")
+    assert fix("Paul Quarles van", "Ufford")[:2] == ("Paul Quarles", "van Ufford")
+    assert fix("David F.", "F. Larcker")[:2] == ("David F.", "Larcker")
+    assert fix("Andrew C. W.", "C. W. Myers")[:2] == ("Andrew C. W.", "Myers")
+    assert fix("Martí  그리고", "Mestieri") == ("", "", "")
+    assert fix("Anupam B.", "B Jena")[:2] == ("Anupam B.", "Jena")
+    assert fix("K. S. G, de", "Souza") == ("", "", "")
+    assert fix("Rohan al", "Kekre") == ("", "", "")
+    assert fix("James", "R. Hines, Jr.")[:2] == ("James R.", "Hines, Jr.")
+    assert fix("Gerard Padró I", "Miquel")[:2] == ("Gerard", "Padró I Miquel")
 
 
 def test_split_fix_leaves_right_and_unsettled_names_alone():
     fix = repair._split_fix
     for first, last in (("Peter", "Hull"), ("Mary Jane", "Smith"), ("Ludwig", "van Beethoven"),
                         ("Roberto Cazzolla", "Gatti"), ("Lancelot Henry", "de Frahan"),
-                        ("Atze Jan", "van der Goot"), ("Margaret G.", "Kallus")):
+                        ("Atze Jan", "van der Goot"), ("Margaret G.", "Kallus"),
+                        ("Gerard", "Padró I Miquel"), ("Hai Van", "Hoang"), ("Miao Ben", "Zhang"),
+                        ("Hannah", "Richardson (nee Murfet)"), ("Raymond E.", "Owens III")):
         assert fix(first, last) == ("", "", ""), (first, last)
 
 
@@ -616,10 +629,10 @@ def test_split_fix_longer_surname_needs_a_given_family_record():
     ev = {"name": "C. Katharina Spiess", "first": "C.", "last": "Katharina Spiess", "held": "False",
           "votes": '{"C. | Katharina Spiess": 3, "C. Katharina | Spiess": 1}', "record_votes": "{}"}
     assert repair._split_fix("C. Katharina", "Spiess", ev) == ("", "", "")
-    # A shorter surname may come from name forms: "J. M. Finger" for "J. | Michael Finger".
-    ev = {"name": "J. Michael Finger", "first": "J. Michael", "last": "Finger", "held": "False",
-          "votes": '{"J. Michael | Finger": 3}', "record_votes": "{}"}
-    assert repair._split_fix("J.", "Michael Finger", ev)[:2] == ("J. Michael", "Finger")
+    # Nor shorten one: OpenAlex writes "Andrew Hallett" for Andrew Hughes Hallett.
+    ev = {"name": "Andrew Hughes Hallett", "first": "Andrew Hughes", "last": "Hallett", "held": "False",
+          "votes": '{"Andrew Hughes | Hallett": 3}', "record_votes": "{}"}
+    assert repair._split_fix("Andrew", "Hughes Hallett", ev) == ("", "", "")
 
 
 def test_split_fix_never_moves_a_particle_into_the_given_name():
@@ -633,6 +646,9 @@ def test_split_fix_holds_what_may_be_two_people_or_no_name():
     assert fix("Fabio Trojani", "D. La Vecchia")[2] == "hold: may be two people"
     assert fix("L. Mungo", "A. Scott")[2] == "hold: may be two people"
     assert fix("Pietreanu", "C. V")[2] == "hold: not a name after the split"
+    assert fix("Ooijen", "R. van")[2] == "hold: not a name after the split"
+    assert fix("Thomas H.", "J ø rgensen")[2] == "hold: not a name after the split"
+    assert fix("Richard Posner", "Cass R. Sunstein")[2] == "hold: may be two people"
     assert fix("C. Feldhaus", "C. Feldhaus")[2].startswith("hold")
     assert fix("Anna", "B. Anna")[2] == "hold: surname repeated in the given name"
 

@@ -72,6 +72,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -87,7 +88,7 @@ from backend.database.identity import (  # noqa: E402
     same_person, split_name,
 )
 from backend.database.researchers import (  # noqa: E402
-    _NULL_NAMES, is_bad_researcher_name, is_name_particle, is_null_name, refresh_has_top5_for,
+    _NULL_NAMES, is_bad_researcher_name, is_connector_at, is_name_particle, is_null_name, refresh_has_top5_for,
     split_full_name,
 )
 from backend.name_split import candidate_boundaries  # noqa: E402
@@ -1563,6 +1564,15 @@ def _split_fix(first_name: str, last_name: str, evidence: dict | None = None) ->
     tokens = f"{first_name} {last_name}".split()
     if len(tokens) < 3 or len(tokens) > 6 or any(not re.search(r"\w", t) for t in tokens):
         return "", "", ""
+    if any(t.startswith("(") != t.endswith(")") for t in tokens):
+        return "", "", ""  # a note in brackets: "Richardson (nee Murfet)"
+    if any(t.endswith(",") and not all(u.casefold().rstrip(",") in {"jr", "jr.", "sr", "sr."}
+                                       for u in tokens[i + 1:]) for i, t in enumerate(tokens)):
+        return "", "", ""  # "K. S. G, de Souza"
+    if "al" in first_name.split()[1:] or "et" in tokens:
+        return "", "", ""  # "Rohan al | Kekre": left over from "et al."
+    if len({_script(t) for t in tokens} - {""}) > 1:
+        return "", "", ""  # mixed scripts: "Martí 그리고 Mestieri" is not a name to re-split
     stored = len(first_name.split())
     boundaries = candidate_boundaries(tokens)
     if not boundaries:
@@ -1577,15 +1587,27 @@ def _split_fix(first_name: str, last_name: str, evidence: dict | None = None) ->
         if k in boundaries and " ".join(tokens[:k]) == evidence.get("first"):
             target, why = k, f"evidence {evidence.get('votes', '')}"
     if target is None and stored not in boundaries:
-        target, why = len(split_full_name(" ".join(tokens))[0].split()), "particle in the given name"
+        # The nearest valid split: initials join the given name ("Joshua | S. Graff
+        # Zivin" -> "Joshua S. | Graff Zivin"), a trailing particle joins the
+        # surname ("Karl de | Fine Licht" -> "Karl | de Fine Licht").
+        left = [k for k in boundaries if k < stored]
+        target = left[-1] if stored > boundaries[0] and left else boundaries[0]
+        why = "particle in the given name" if left and stored > boundaries[0] else "only one split"
     if target is None or target == stored:
         return "", "", ""
     moved = tokens[min(stored, target):max(stored, target)]
     if target > stored and any(is_name_particle(t) for t in moved):
         return "", "", ""  # "de Lara Resende" keeps its particle
-    if target < stored and why.startswith("evidence"):
-        # A longer surname needs a given/family record (Crossref, schema.org):
-        # OpenAlex alternatives include machine inversions ("Katharina Spiess, C.").
+    if target < stored and not why.startswith("evidence") and any(
+            is_name_particle(tokens[j].lower()) and tokens[j] != tokens[j].lower()
+            and not is_connector_at(tokens, j) for j in range(target, stored)):
+        # Only a lower-case particle leaves the given name: "Hai Van Hoang" and
+        # "Miao Ben Zhang" are given names, not "van" or "ben".
+        return "", "", ""
+    if why.startswith("evidence"):
+        # A double surname changes only with a given/family record (Crossref,
+        # schema.org): OpenAlex alternatives are generated and point both ways
+        # ("Katharina Spiess, C.", "Andrew Hallett" for Andrew Hughes Hallett).
         try:
             records = json.loads(evidence.get("record_votes") or "{}")
         except ValueError:
@@ -1594,9 +1616,26 @@ def _split_fix(first_name: str, last_name: str, evidence: dict | None = None) ->
         if not mine or any(v * 2 > mine for k, v in records.items()
                            if k != f"{' '.join(tokens[:target])} | {' '.join(tokens[target:])}"):
             return "", "", ""
-    given, surname = " ".join(tokens[:target]), " ".join(tokens[target:])
-    if is_bad_researcher_name(given, surname):
+    given_tokens = tokens[:target]
+    if target > stored:
+        # "David F. | F. Larcker", "Andrew C. W. | C. W. Myers": initials written twice.
+        repeat = len(moved)
+        while repeat and [t.rstrip(".") for t in tokens[stored - repeat:stored]] \
+                != [t.rstrip(".") for t in moved[:repeat]]:
+            repeat -= 1
+        given_tokens = tokens[:stored] + moved[repeat:]
+    given, surname = " ".join(given_tokens), " ".join(tokens[target:])
+    if is_bad_researcher_name(given, surname) or all(is_name_particle(t) for t in surname.split()):
         return given, surname, "hold: not a name after the split"
+    if any(len(t) == 1 and t.islower() and not is_connector_at(tokens, j) for j, t in enumerate(tokens)):
+        return given, surname, "hold: not a name after the split"  # "J ø rgensen"
+    if target > stored and not all(_INITIAL_TOKEN.fullmatch(t) for t in moved):
+        if why.startswith("evidence"):
+            # Crossref often files Iberian double surnames under the last one
+            # ("Javier Sánchez | Bachiller"): a person decides.
+            return given, surname, "hold: records shorten the surname"
+        # A full name moving out of the surname: "Alexandru Nichifor | László Á. Kóczy".
+        return given, surname, "hold: may be two people"
     if target > stored and all(_INITIAL_TOKEN.fullmatch(t) for t in moved):
         # Initials move to the given name. Two people fused into one record
         # ("Fabio Trojani | D. La Vecchia", "L. Mungo | A. Scott") look the same.
@@ -1609,6 +1648,15 @@ def _split_fix(first_name: str, last_name: str, evidence: dict | None = None) ->
     if any(w.casefold() in surname_words for w in given.split() if not _INITIAL_TOKEN.fullmatch(w)):
         return given, surname, "hold: surname repeated in the given name"
     return given, surname, why
+
+
+def _script(token: str) -> str:
+    """"latin", "hangul", "cjk", ... for the token's first letter ("" if it has none)."""
+    for ch in token:
+        if ch.isalpha():
+            name = unicodedata.name(ch, "")
+            return name.split()[0].lower() if name else ""
+    return ""
 
 
 _INITIAL_TOKEN = re.compile(r"[^\W\d_](?:\.?-?[^\W\d_])?\.?|[^\W\d_]\.(?:[^\W\d_]\.)+", re.UNICODE)
