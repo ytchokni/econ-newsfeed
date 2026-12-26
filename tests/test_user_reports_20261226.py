@@ -97,6 +97,12 @@ def test_another_person_with_the_owners_surname_is_not_the_owner():
     assert split_run_together(byline, [{"id": 1, "first_name": "Juan", "last_name": "Garcia"}], text) is byline
 
 
+def test_a_hyphen_in_a_surname_counts_as_a_space():
+    byline = [("Pedro Garcia", "Lopez Ruiz", False)]
+    owner = [{"id": 1, "first_name": "Pablo", "last_name": "Garcia"}]
+    assert split_run_together(byline, owner, page("P. Garcia-Lopez Ruiz. Lopez Ruiz" + FILLER)) is byline
+
+
 def test_co_authors_run_together_are_split_only_when_the_paper_has_them_all():
     byline = [("Mina Cikara", "Marco Tabellini", False)]
     text = page("with Mina Cikara and Marco Tabellini" + FILLER)

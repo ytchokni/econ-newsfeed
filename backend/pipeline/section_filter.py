@@ -229,8 +229,9 @@ def drop_neighbour_decisions(pubs: list[dict], raw_html: str | None, url: str = 
     Sample Bias in Decompositions ..." gave the second paper the first one's
     R&R. In the HTML each is a list item. A status is dropped (with its venue)
     when the title's own li/p/tr block states no decision and the block just
-    before it is another entry that ends in one. A status line of its own
-    above the title is kept, and so is a title found in several places. So is
+    before it, which holds another of the page's titles, ends in one. A
+    paper's own line above its title ("Journal of Labor Economics, Volume 42,
+    2024 (forthcoming)") names no other paper and is kept, and so is a title found in several places. So is
     a decision on one of the lines below the title ("Tariffs and Retaliation"
     / authors / "IMF Economic Review, forthcoming"), and a journal the entry
     above does not name.
@@ -256,6 +257,8 @@ def drop_neighbour_decisions(pubs: list[dict], raw_html: str | None, url: str = 
         i = at[0]
         own = re.sub(re.escape(pub["title"]), " ", texts[i], flags=re.IGNORECASE)
         if blocks[i - 1].parent is not blocks[i].parent or _own_decision(own):
+            continue
+        if not any(t != needle and t in norms[i - 1] for t in titles):
             continue
         rest = []
         for j in range(i + 1, min(i + 1 + _ENTRY_BLOCKS, len(texts))):

@@ -840,18 +840,24 @@ def _full_personal_name(given: str, last: str, known: bool = False) -> bool:
             and first[0] not in _NAME_PARTICLES and surname[-1] not in _NAME_PARTICLES)
 
 
+_HYPHENS = re.compile("[-\u2010\u2011]")
+
+
 def _whole_name_on_page(words: list[str], page: _PageText) -> bool:
     """The page gives these words as one name: side by side, surname first
     ("Perez Garcia, Juan Carlos", "Perez Garcia J. C."), or with the given
-    names as initials ("J. C. Perez Garcia")."""
-    if _stands_on_page(' '.join(words), page):
+    names as initials ("J. C. Perez Garcia"). A hyphen counts as a space
+    ("P. Garcia-Lopez Ruiz")."""
+    raw = _HYPHENS.sub(' ', page.raw)
+    words = _HYPHENS.sub(' ', ' '.join(words)).split()
+    if re.search(rf"(?<!\w){re.escape(' '.join(words).casefold())}(?!\w)", raw):
         return True
     for k in range(1, len(words)):
         given, last = words[:k], re.escape(' '.join(words[k:]).casefold())
         full = re.escape(' '.join(given).casefold())
         initials = r'[\s.-]*'.join(re.escape(w[0].casefold()) for w in given)
-        if (re.search(rf'(?<!\w){last},?\s+(?:{full}|{initials})(?!\w)', page.raw)
-                or re.search(rf'(?<!\w){initials}\.?\s*{last}(?!\w)', page.raw)):
+        if (re.search(rf'(?<!\w){last},?\s+(?:{full}|{initials})(?!\w)', raw)
+                or re.search(rf'(?<!\w){initials}\.?\s*{last}(?!\w)', raw)):
             return True
     return False
 

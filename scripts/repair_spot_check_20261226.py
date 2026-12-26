@@ -171,6 +171,17 @@ NON_PAPERS = [
     62227, 70249, 80576,            # "Published papers", "Working papers", "Example paper"
 ]
 FALSE_EVENTS = {19639: 729334}      # a discussion announced as a new paper
+# event: paper. What relisted_events found on the full page history of 26 Dec,
+# before old page versions were trimmed (#408); the rule alone finds fewer since.
+RELISTED_EVENTS = {
+    14653: 429666, 14654: 429667, 14655: 429668, 14870: 430184, 14871: 430185, 14872: 430186, 14873: 430189,
+    15731: 433025, 15732: 433026, 15947: 435894, 15948: 435895, 16657: 495618, 16658: 495619, 16804: 496693,
+    16943: 501876, 17038: 505090, 17241: 526542, 17426: 529402, 17679: 548257, 18861: 672874, 18862: 672875,
+    18935: 674169, 18951: 674668, 19082: 690350, 19141: 692013, 19142: 692015, 19143: 692041, 19289: 698921,
+    19291: 698923, 19292: 698924, 19363: 566637, 19364: 704255, 19365: 704256, 19366: 704257, 19876: 735668,
+    19988: 742460, 19993: 744763, 19994: 744764, 19995: 744765, 19996: 744766, 19997: 744767, 19998: 744768,
+    19999: 744769,
+}
 
 # A blog about other people's results: {url id: (researcher, papers of his own to keep)}
 BLOG_PAGES = {47258: (6747, (678268, 678269, 678270, 678271))}
@@ -695,6 +706,11 @@ def relisted_events(days: int = 45) -> dict:
                           if at < e["created_at"] - timedelta(hours=12)]
                 if True in before and False in before[before.index(True):]:
                     todo.append({k: e[k] for k in ("id", "paper_id", "title", "created_at", "url")})
+    found = {e["id"] for e in todo}
+    saved = fetch_all(f"""SELECT fe.id, fe.paper_id, p.title, fe.created_at, fe.event_source_url AS url
+                          FROM feed_events fe JOIN papers p ON p.id = fe.paper_id
+                          WHERE fe.event_type = 'new_paper' AND fe.id IN ({_ph(RELISTED_EVENTS)})""", tuple(RELISTED_EVENTS))
+    todo += [e for e in saved if e["id"] not in found and e["paper_id"] == RELISTED_EVENTS[e["id"]]]
     _sample("relisted_events", todo, lambda e: f"delete event {e['id']} ({str(e['created_at'])[:10]}, paper "
                                                f"{e['paper_id']} {e['title'][:70]!r}) [{e['url']}]")
     for e in todo:

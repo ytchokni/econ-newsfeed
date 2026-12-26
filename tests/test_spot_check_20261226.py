@@ -259,11 +259,16 @@ def test_a_decision_in_the_entry_above_is_not_this_papers():  # 317017
     "<p>Sample Bias in Decompositions</p><p>N. Najjar and K. Andrew</p><p>Canadian Journal of Economics, forthcoming</p></div>",
     # The entry above names another journal
     "<ul><li>Hedging and Global Cycles of Trade, Journal of Monetary Economics, forthcoming</li><li>Sample Bias in Decompositions</li></ul>",
+    # The paper's own line above its title, venue first
+    "<p>Hedging and Global Cycles of Trade</p><p>Canadian Journal of Economics, Volume 42, 2024 (forthcoming)</p>"
+    "<p>Sample Bias in Decompositions</p><p>with Nouri Najjar</p>",
+    "<p>Accepted at the leading journal of our field in Canada, conditionally accepted</p><p>Sample Bias in Decompositions</p>",
     # One block for the whole list: cannot tell
     "<p>Geography and the Technique Effect with Kevin Andrew (R&amp;R)<br>Sample Bias in Decompositions</p>",
 ])
 def test_a_papers_own_decision_is_kept(html):
-    assert drop_neighbour_decisions([_claim("Sample Bias in Decompositions")], html)[0]["status"] == "revise_and_resubmit"
+    others = [{"title": t, "status": None} for t in ("Geography and the Technique Effect", "Hedging and Global Cycles of Trade")]
+    assert drop_neighbour_decisions([_claim("Sample Bias in Decompositions"), *others], html)[0]["status"] == "revise_and_resubmit"
 
 
 # ── Saving ──────────────────────────────────────────────────────────────────

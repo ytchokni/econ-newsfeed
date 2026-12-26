@@ -98,6 +98,10 @@ def test_dry_run_apply_and_undo(db, tmp_path, monkeypatch):  # noqa: F811
     event = _event(columns, url=relist)
     fresh = _paper("An Entirely New Study of Pension Funds", relist, [ann])
     fresh_event = _event(fresh, url=relist)
+    # Found before old page versions were trimmed; the second entry's paper differs
+    trade = _paper("Trade Unions and Regional Wages", relist, [ann])
+    listed = _event(trade, url=relist)
+    monkeypatch.setattr(repair, "RELISTED_EVENTS", {listed: trade, fresh_event: fresh + 1000})
 
     policy = _paper("Policy - 2014 Reforming Local Taxes in France", "https://p.example", [ann])
     column = _paper("A Newspaper Column", relist, [ann])
@@ -160,13 +164,13 @@ def test_dry_run_apply_and_undo(db, tmp_path, monkeypatch):  # noqa: F811
     assert people[chan] == "Marc K. Chan" and marc not in people and (his, chan) in authors
     new = next(i for i, n in people.items() if n == "K. Chan")
     assert (other, new) in authors and (other, chan) not in authors
-    assert event not in events and fresh_event in events
+    assert not {event, listed} & events and fresh_event in events
     assert column not in papers
     assert (colleague, ann) in authors and (colleague, rupayan) not in authors
     assert urls["https://twitter.com/annother"]["deactivation_reason"] == "not_personal_page"
     assert urls["https://twitter.com/annother"]["id"] == twitter
     assert urls["https://old.example/"]["is_active"] == 0 and urls["https://new.example/"]["researcher_id"] == ann
-    assert summary["relisted_events"]["deleted"] == 1
+    assert summary["relisted_events"]["deleted"] == 2
     assert not {vasiliki, anastasia} & set(people)
     assert {r for p, r in authors if p == hers} == {vicky, dinas}
     assert next(r for r in after["researchers"] if r["id"] == vicky)["openalex_author_id"] == "A5045475903"
