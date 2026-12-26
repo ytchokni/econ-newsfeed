@@ -15,6 +15,11 @@ RUN pip install --no-cache-dir poetry && \
 COPY pyproject.toml poetry.lock ./
 RUN poetry install --only main --no-interaction --no-ansi
 
+# The fetcher retries an ordinary 403 with curl (html_fetcher._fetch_with_curl).
+# After the dependencies, so adding it reuses their cached layers.
+RUN apt-get update && apt-get install -y --no-install-recommends curl && \
+    rm -rf /var/lib/apt/lists/*
+
 COPY . .
 
 USER appuser
