@@ -109,8 +109,8 @@ describe("author list on a card", () => {
     const coauthors = makeAuthors(12).map((a) => ({ display_name: `Co ${a.last_name}`, openalex_author_id: null }));
     show(<PublicationCard publication={paper({ authors: makeAuthors(2), coauthors })} />);
     expect(screen.queryByText("Co Name6")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "and 7 more authors" }));
-    expect(screen.getByText("Co Name6")).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "and 9 more authors" }));
+    expect(screen.getByText("Co Name4")).toHaveFocus();
     expect(screen.getByText("Co Name12")).toBeInTheDocument();
   });
 });

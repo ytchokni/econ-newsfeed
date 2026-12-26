@@ -41,7 +41,8 @@ def _authors(n):
 
 
 def _coauthors(n):
-    return [{"display_name": f"A N{i}", "openalex_author_id": None} for i in range(1, n + 1)]
+    """Authors only OpenAlex names."""
+    return [{"display_name": f"Cora Extra{i}", "openalex_author_id": None} for i in range(1, n + 1)]
 
 
 def _paper(pid, venue="Nature"):
@@ -82,6 +83,14 @@ def test_researcher_page_sends_ordinary_lists_whole(client):
     [pub] = _researcher_page(client, [_paper(1)], {1: _authors(n)}, {1: _coauthors(n)})
     assert len(pub["authors"]) == pub["author_count"] == n
     assert len(pub["coauthors"]) == pub["coauthor_count"] == n
+
+
+def test_names_already_in_the_byline_are_not_repeated(client):
+    openalex = _coauthors(60) + [{"display_name": f"A {a['last_name']}", "openalex_author_id": None}
+                                 for a in _authors(920)]
+    [pub] = _researcher_page(client, [_paper(1)], {1: _authors(920)}, {1: openalex})
+    assert pub["coauthor_count"] == 60
+    assert pub["coauthors"] == openalex[:10]
 
 
 def test_researcher_page_gives_each_journal_its_repec_rank(client):

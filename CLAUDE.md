@@ -218,8 +218,16 @@ names in full and cuts longer ones to 5 plus "and N more" (a button that opens t
 rest in place); the page's researcher, up to 3 followed authors and up to 3 search
 matches stay visible. `/api/researchers/{id}` sends only the first 10 names and
 that researcher for papers with over 50 authors, with `author_count` and
-`coauthor_count`; opening such a list loads `/api/publications/{id}`. The Atom
+`coauthor_count`; opening such a list loads `/api/publications/{id}`. `coauthors` holds only
+OpenAlex names missing from the byline (`names_beyond_byline` in `identity.py`:
+accents, transliteration, hyphens, initials, word order, one misspelled given
+name); they follow the byline in the same list, unlinked. The Atom
 feed names 10 authors, JSON-LD and page tags 50.
+
+**Paper look:** every list of papers and the paper page use
+`app/src/components/PaperStanding.tsx` (title class, then one line with status,
+journal and year). For accepted and R&R papers the year reads "2024 paper", since
+it is the draft's, not the decision's.
 
 **Search engines:** the canonical host is `https://www.econnewsfeed.org`
 (`SITE_URL` in the frontend's environment overrides it). `next.config.mjs` 308-redirects pages on

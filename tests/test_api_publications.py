@@ -313,7 +313,8 @@ class TestPublicationOpenAlexFields:
         coauthors_map = {
             1: [
                 {"display_name": "Max Steinhardt", "openalex_author_id": "A111"},
-                {"display_name": "Jane Doe", "openalex_author_id": "A222"},
+                {"display_name": "Doe, Jane", "openalex_author_id": "A222"},
+                {"display_name": "Ana Third", "openalex_author_id": "A333"},
             ],
         }
         with (
@@ -327,14 +328,14 @@ class TestPublicationOpenAlexFields:
         assert response.status_code == 200
         item = response.json()["items"][0]
         assert item["doi"] == "10.1257/aer.20181234"
-        assert len(item["coauthors"]) == 2
-        assert item["coauthors"][0]["display_name"] == "Max Steinhardt"
+        # Only the author who is not in the byline already.
+        assert [c["display_name"] for c in item["coauthors"]] == ["Ana Third"]
 
     def test_single_publication_includes_doi(self, client):
         """GET /api/publications/{id} returns doi and coauthors."""
         pub_with_doi = {**SAMPLE_PUB_DETAIL, "doi": "10.1257/aer.20181234"}
         coauthors_map = {
-            1: [{"display_name": "Max Steinhardt", "openalex_author_id": "A111"}],
+            1: [{"display_name": "Ana Third", "openalex_author_id": "A333"}],
         }
         with (
             patch("backend.api.get_paper_detail", return_value=pub_with_doi),
@@ -347,7 +348,7 @@ class TestPublicationOpenAlexFields:
         assert response.status_code == 200
         body = response.json()
         assert body["doi"] == "10.1257/aer.20181234"
-        assert body["coauthors"][0]["display_name"] == "Max Steinhardt"
+        assert body["coauthors"][0]["display_name"] == "Ana Third"
 
 
 # ---------------------------------------------------------------------------

@@ -25,6 +25,7 @@ from slowapi.errors import RateLimitExceeded
 
 from backend.institutions import split_institution_list
 from backend.database.journal_names import display_venue
+from backend.database.identity import names_beyond_byline
 from backend.database.repec_top50 import repec_rank
 from backend.database.connection import as_worker
 from backend.database import (
@@ -547,8 +548,17 @@ def _utc_day(dt: datetime | None) -> str | None:
     return dt.strftime("%Y-%m-%d") if dt else None
 
 
+def _coauthors_beyond(authors: list[dict], coauthors: list[dict] | None) -> list[dict]:
+    if not coauthors:
+        return []
+    return [coauthors[n] for n in names_beyond_byline(authors, [c["display_name"] for c in coauthors])]
+
+
 def _format_publication(row: dict, authors: list[dict], coauthors: list[dict] | None = None, links: list[dict] | None = None) -> dict:
-    """Format a publication DB row + authors into the API response shape."""
+    """Format a publication DB row + authors into the API response shape.
+
+    ``coauthors`` keeps only the OpenAlex names missing from ``authors``.
+    """
     return {
         "id": row['id'],
         "title": row['title'],
@@ -562,7 +572,7 @@ def _format_publication(row: dict, authors: list[dict], coauthors: list[dict] | 
         "abstract": row.get('abstract'),
         "draft_url_status": row.get('draft_url_status'),
         "doi": row.get('doi'),
-        "coauthors": coauthors or [],
+        "coauthors": _coauthors_beyond(authors, coauthors),
         "links": links or [],
     }
 
@@ -579,13 +589,14 @@ def _format_researcher_publication(
     row: dict, researcher_id: int, authors: list[dict], coauthors: list[dict], links: list[dict],
 ) -> dict:
     """A paper on a researcher's page: long author lists cut, journal rank added."""
+    result = _format_publication(row, authors, coauthors, links)
+    coauthors = result["coauthors"]
     author_count, coauthor_count = len(authors), len(coauthors)
     if author_count > LONG_AUTHOR_LIST:
-        authors = [a for i, a in enumerate(authors)
-                   if i < AUTHORS_IN_LONG_LIST or a["id"] == researcher_id]
+        result["authors"] = [a for i, a in enumerate(authors)
+                             if i < AUTHORS_IN_LONG_LIST or a["id"] == researcher_id]
     if coauthor_count > LONG_AUTHOR_LIST:
-        coauthors = coauthors[:AUTHORS_IN_LONG_LIST]
-    result = _format_publication(row, authors, coauthors, links)
+        result["coauthors"] = coauthors[:AUTHORS_IN_LONG_LIST]
     result.update({
         "author_count": author_count,
         "coauthor_count": coauthor_count,

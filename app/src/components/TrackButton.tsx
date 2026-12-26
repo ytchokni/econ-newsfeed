@@ -68,10 +68,12 @@ export default function TrackButton({
   paperId,
   status,
   size = "sm",
+  className = "",
 }: {
   paperId: number;
   status?: PublicationStatus | null;
   size?: "sm" | "md";
+  className?: string;
 }) {
   const { isAuthenticated, userId } = useAuth();
   const { openLoginModal } = useLoginModal();
@@ -145,7 +147,7 @@ export default function TrackButton({
     : "Track this paper: get its updates in your weekly digest and Tracked papers feed";
 
   return (
-    <span className="inline-flex items-center gap-2">
+    <span className={`inline-flex items-center gap-2 ${className}`}>
       <button
         type="button"
         onClick={handleClick}

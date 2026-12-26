@@ -93,7 +93,8 @@ describe("PaperDetailContent", () => {
     expect(sourceLink).toHaveAttribute("target", "_blank");
     expect(sourceLink).toHaveAttribute("rel", "noopener noreferrer");
     expect(screen.getByRole("link", { name: "DOI" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Draft" })).toBeInTheDocument();
+    // The draft is the SSRN link: one address, shown once.
+    expect(screen.queryByRole("link", { name: "DRAFT" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "SSRN" })).toBeInTheDocument();
   });
 

@@ -52,7 +52,7 @@ describe("PublicationCard journal button", () => {
 
     expect(onJournalClick).toHaveBeenCalledWith("Journal of Labor Economics");
     // The year stays next to it as text.
-    expect(screen.getByText(", 2024")).toBeInTheDocument();
+    expect(screen.getByText("2024").closest("button")).toBeNull();
   });
 
   it("filters to the venue shown on a status change", async () => {
