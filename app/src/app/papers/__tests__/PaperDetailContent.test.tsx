@@ -116,8 +116,11 @@ describe("PaperDetailContent", () => {
       ...basePublication,
       feed_events: [{ id: 5, event_type: "status_change", old_status: "working_paper", new_status: "published", created_at: "2026-03-20T12:00:00Z" }],
       discovered_at: "2026-03-15T14:30:00Z",
+      event_date: "2026-03-20",
     } as PublicationDetail;
-    render(<PaperDetailContent id={1} />);
+    const { container } = render(<PaperDetailContent id={1} />);
+    expect(container.querySelector("time")).toBeNull();
+    expect(container.innerHTML).not.toMatch(/2026|20 Mar/);
     expect(screen.getByText("Published")).toBeInTheDocument();
     expect(screen.queryByText(/History/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Discovered/)).not.toBeInTheDocument();

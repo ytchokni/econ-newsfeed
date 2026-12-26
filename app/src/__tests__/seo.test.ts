@@ -188,6 +188,11 @@ describe("researcher JSON-LD", () => {
   });
 });
 
+it("a paper page's tags and JSON-LD never carry an event's date", () => {
+  const dated = paper({ event_date: "2026-11-24", event_type: "status_change" });
+  expect(JSON.stringify([paperMetadata(dated), paperJsonLd(dated)])).not.toMatch(/2026-11-24|24 Nov/);
+});
+
 describe("paper metadata", () => {
   it("adds short author names to the title", () => {
     expect(authorsShort([{ first_name: "A", last_name: "One" }])).toBe("A One");

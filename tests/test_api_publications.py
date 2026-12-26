@@ -184,7 +184,7 @@ class TestListPublications:
         assert kwargs.get("since") is None and kwargs.get("until") is None
 
     def test_publication_item_shape(self, client):
-        """Each item has id, title, authors, year, venue, source_url; no history."""
+        """Each item has id, title, authors, year, venue, source_url, event day; no history."""
         with (
             patch("backend.api.search_feed_events", return_value=([SAMPLE_PUBLICATIONS[0]], 1)),
             patch("backend.api.get_authors_for_papers", return_value=AUTHORS_MAP_PUB1),
@@ -199,7 +199,7 @@ class TestListPublications:
         assert item["year"] == "2024"
         assert item["venue"] == "JLE"
         assert item["source_url"] == "https://example.com/pub"
-        for private in ("discovered_at", "event_date", "old_status", "old_title", "new_title"):
+        for private in ("discovered_at", "created_at", "old_status", "old_title", "new_title"):
             assert private not in item
         assert item["status"] == "working_paper"
         assert item["draft_url"] == "https://ssrn.com/abstract=1"

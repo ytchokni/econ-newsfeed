@@ -125,11 +125,28 @@ afterEach(() => {
 });
 
 describe("NewsfeedContent", () => {
-  it("offers no date filter and shows no day headings", async () => {
+  it("puts items under the day of their event, in feed order", async () => {
+    const [first, second] = page1.items;
+    mockFetch({
+      ...page1,
+      items: [
+        { ...first, id: 11, event_id: 11, title: "Paper A", event_date: "2026-11-24" },
+        { ...second, id: 12, event_id: 12, title: "Paper B", event_date: "2026-11-24" },
+        { ...first, id: 13, event_id: 13, title: "Paper C", event_date: "2026-11-09" },
+      ],
+    });
+    renderWithSWR(<NewsfeedContent />);
+    await screen.findByText("Paper A");
+    const days = screen.getAllByRole("heading", { level: 2 });
+    expect(days.map((d) => d.textContent)).toEqual(["24 Nov 2026", "9 Nov 2026"]);
+    expect(within(days[0].closest("section")!).getAllByRole("heading", { level: 3 })).toHaveLength(2);
+    expect(days[1].querySelector("time")).toHaveAttribute("datetime", "2026-11-09");
+  });
+
+  it("offers no date filter", async () => {
     mockFetch(page1);
     renderWithSWR(<NewsfeedContent />);
     await screen.findByText("Immigration and Wages");
-    expect(screen.queryByText("Today")).not.toBeInTheDocument();
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Filters (1)" }));
     expect(screen.getByRole("dialog", { name: "Filters" })).toBeInTheDocument();

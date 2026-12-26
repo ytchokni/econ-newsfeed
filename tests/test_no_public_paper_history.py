@@ -1,15 +1,19 @@
 """A paper's history is not published.
 
-When we found a paper, its earlier statuses and when it changed status (an
-R&R, say) stay in the database for the pipeline and admin views, but no
-public answer carries them: the Atom feed and the paper sitemap included.
+When we found a paper, its earlier statuses and its earlier events stay in the
+database for the pipeline and admin views. A feed item gives the day of the
+one event it shows; no other public answer carries a date: not the paper and
+researcher pages, the Atom feed or the paper sitemap.
 """
+import json
 import re
 import sqlite3
 from datetime import datetime
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
+from fastapi.testclient import TestClient
 
 from backend.api import _build_atom_feed, _format_feed_event
 
@@ -31,10 +35,80 @@ def _row(**overrides):
 
 def test_feed_item_carries_only_the_current_state():
     item = _format_feed_event(_row(), [])
-    for private in ("discovered_at", "event_date", "old_status", "old_title", "new_title"):
+    for private in ("discovered_at", "created_at", "old_status", "old_title", "new_title"):
         assert private not in item
+    assert "2025-01-02" not in str(item)  # when we found the paper
+    assert item["event_date"] == "2026-03-20"  # the day, without the time
     assert item["new_status"] == "revise_and_resubmit"
     assert item["event_venue"] == "Econometrica"
+
+
+@contextmanager
+def _scope():
+    yield None
+
+
+@pytest.fixture
+def client():
+    from backend import api
+
+    with (
+        patch("backend.api.create_tables"),
+        patch("backend.api.start_scheduler"),
+        patch("backend.api.shutdown_scheduler"),
+        patch("backend.api.connection_scope", _scope),
+        patch("backend.api.get_authors_for_papers", return_value={}),
+        patch("backend.api.get_coauthors_for_papers", return_value={}),
+        patch("backend.api.get_links_for_papers", return_value={}),
+        TestClient(api.app) as c,
+    ):
+        for cache in (api._publication_detail_cache, api._researcher_detail_cache):
+            cache.clear()
+        yield c
+        for cache in (api._publication_detail_cache, api._researcher_detail_cache):
+            cache.clear()
+
+
+def _assert_no_dates_or_events(payload: dict):
+    """No event keys anywhere, and nothing that looks like a day or a time."""
+    text = json.dumps(payload)
+    assert not re.search(r"\d{4}-\d{2}-\d{2}", text), text
+    for key in ("event", "history", "snapshot", "discovered", "created_at", "recorded_at", "old_status"):
+        assert key not in text.lower(), key
+
+
+def test_feed_items_have_the_day_of_their_one_event(client):
+    with patch("backend.api.search_feed_events", return_value=([_row()], 1)):
+        [item] = client.get("/api/publications").json()["items"]
+    assert item["event_date"] == "2026-03-20"
+    assert "12:00" not in json.dumps(item) and "2025-01-02" not in json.dumps(item)
+
+
+@pytest.mark.parametrize("query", ["", "?include_history=true"])
+def test_paper_endpoint_has_no_event_dates_or_event_list(client, query):
+    # Even if the row carried them, the answer must not.
+    row = {**_row(), "id": 3, "openalex_id": "W1"}
+    with patch("backend.api.get_paper_detail", return_value=row):
+        response = client.get(f"/api/publications/3{query}")
+    assert response.status_code == 200
+    _assert_no_dates_or_events(response.json())
+
+
+def test_researcher_endpoint_has_no_event_dates_or_event_list(client):
+    person = {"id": 1, "first_name": "Ran", "last_name": "Abramitzky", "position": None,
+              "affiliation": None, "description": None}
+    with (
+        patch("backend.api.get_researcher_detail", return_value=person),
+        patch("backend.api.get_urls_for_researchers", return_value={}),
+        patch("backend.api.get_pub_counts_for_researchers", return_value={}),
+        patch("backend.api.get_fields_for_researchers", return_value={}),
+        patch("backend.api.get_jel_codes_for_researcher", return_value=[]),
+        patch("backend.api.get_bio_quote_sources", return_value={}),
+        patch("backend.api.get_researcher_papers", return_value=[{**_row(), "id": 3}]),
+    ):
+        response = client.get("/api/researchers/1")
+    assert len(response.json()["publications"]) == 1
+    _assert_no_dates_or_events(response.json())
 
 
 def test_atom_entries_have_no_event_time_and_no_earlier_status():
