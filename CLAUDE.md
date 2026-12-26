@@ -153,7 +153,8 @@ publishes no event dates; its query is pinned to
 Claude to fix it with an `@claude` comment (handled by `claude.yml`). The
 repository owner is only mentioned, which is what sends the alert email, when
 the checks still fail at the next daily run (the fix did not work or was not
-merged); the issue closes itself on recovery. The `@claude` comment is posted
+merged), and again every third daily run while they keep failing
+(`REMIND_AFTER_HOURS`); the issue closes itself on recovery. The `@claude` comment is posted
 with the `MONITOR_GH_TOKEN` secret (a personal access token with Issues
 read/write), because GitHub starts no workflow for comments made with the
 workflow's own token; without that secret, or if it is rejected, the monitor

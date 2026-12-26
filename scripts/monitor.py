@@ -13,7 +13,8 @@ Modes:
 
 Alerting goes through one GitHub issue. A new failure first asks Claude to fix
 it with an @claude comment; the owner is only mentioned (which is what sends
-the email) when the checks still fail at the next daily run.
+the email) when the checks still fail at the next daily run, and again every
+few days for as long as they keep failing.
 """
 from __future__ import annotations
 
@@ -111,6 +112,11 @@ API_POOL_EXHAUSTED_PER_DAY = 20   # requests that found no free DB connection (5
 # Claude gets until the next daily run; a same-day manual rerun must not
 # escalate before a fix could have been merged and deployed.
 ESCALATE_AFTER_HOURS = 20
+# An alert the owner has seen once is repeated on every third daily run while
+# the checks keep failing. The scheduled run drifts by hours, hence 68 and not
+# 72. Without this the alert of 17 Dec 2026 about skipped backups was the only
+# one: every night until 26 Dec was skipped too, and nothing said so.
+REMIND_AFTER_HOURS = 68
 CLAUDE_REQUEST = (
     "@claude The production monitor found the failing checks listed in this issue. "
     "Find the cause and, if a change to this repository can fix it, make the fix on a "
@@ -327,6 +333,17 @@ def disk_check(path: str = "/") -> dict:
                  f"{path} is {percent:.0f}% full ({free_gb:.1f} GB free)")
 
 
+def last_backup_error(log: Path) -> str:
+    """The last ERROR line of the most recent backup run, "" if it had none."""
+    if not log.exists():
+        return ""
+    lines = log.read_text(errors="replace").splitlines()[-200:]
+    starts = [i for i, line in enumerate(lines) if "Starting backup" in line]
+    last_run = lines[starts[-1]:] if starts else lines
+    errors = [line for line in last_run if "ERROR" in line]
+    return errors[-1][:200] if errors else ""
+
+
 def backup_check(backup_dir: Path = BACKUP_DIR, now: float | None = None) -> dict:
     now = now or time.time()
     dumps = sorted((p for ext in ("gz", "zst") for p in backup_dir.glob(f"econ_newsfeed_*.sql.{ext}")),
@@ -336,18 +353,15 @@ def backup_check(backup_dir: Path = BACKUP_DIR, now: float | None = None) -> dic
     newest = dumps[-1]
     age_hours = (now - newest.stat().st_mtime) / 3600
     size = newest.stat().st_size
+    error = last_backup_error(backup_dir / "backup.log")
+    logged = f"last backup run logged: {error}" if error else ""
     if age_hours > BACKUP_MAX_AGE_HOURS:
-        return check("backup", False, f"newest backup is {age_hours:.0f}h old")
+        return check("backup", False, f"newest backup is {age_hours:.0f}h old"
+                     + (f"; {logged}" if logged else ""))
     if size < BACKUP_MIN_BYTES:
         return check("backup", False, f"newest backup is only {size / 1024 ** 2:.0f} MB")
-    log = backup_dir / "backup.log"
-    if log.exists():
-        lines = log.read_text(errors="replace").splitlines()[-200:]
-        starts = [i for i, line in enumerate(lines) if "Starting backup" in line]
-        last_run = lines[starts[-1]:] if starts else lines
-        errors = [line for line in last_run if "ERROR" in line]
-        if errors:
-            return check("backup", False, f"last backup run logged: {errors[-1][:200]}")
+    if logged:
+        return check("backup", False, logged)
     return check("backup", True, f"newest backup is {age_hours:.0f}h old, {size / 1024 ** 3:.1f} GB")
 
 
@@ -596,7 +610,7 @@ def load_results(paths: list[str]) -> list[dict]:
 
 
 def read_state(issue_body: str) -> dict:
-    """State the monitor recorded in the issue: failing names, stage, asked_at."""
+    """State the monitor recorded in the issue: failing names, stage, asked_at, alerted_at."""
     match = re.search(r"<!-- monitor-state: (.*?) -->", issue_body or "")
     try:
         state = json.loads(match.group(1)) if match else {}
@@ -624,6 +638,8 @@ def plan_issue_action(failing: list[str], open_issue: dict | None,
                 a new issue)
     alert_new   the same, when Claude cannot be asked: alert the owner now
     escalate    still failing a day after asking Claude: alert the owner
+    remind      owner alerted REMIND_AFTER_HOURS ago and checks still fail:
+                alert the owner again
     update      owner already alerted and checks only recovered: quiet note
     close       everything passes again
 
@@ -642,6 +658,8 @@ def plan_issue_action(failing: list[str], open_issue: dict | None,
         return "escalate" if waited >= ESCALATE_AFTER_HOURS else "none"
     if new_failures(failing, state):
         return "reask" if can_ask_claude else "alert_new"
+    if hours_since(state.get("alerted_at"), now) >= REMIND_AFTER_HOURS:
+        return "remind"
     return "none" if set(state.get("failing", [])) == set(failing) else "update"
 
 
@@ -662,11 +680,13 @@ def mention(notify: str) -> str:
 
 
 def issue_body(results: list[dict], now: datetime, run_url: str, stage: str,
-               asked_at: str | None = None, notify: str = "") -> str:
+               asked_at: str | None = None, notify: str = "",
+               alerted_at: str | None = None) -> str:
     """Render the issue. `notify` puts the owner mention in the body (new issues only)."""
     failing = [r for r in results if not r["ok"]]
     passing = [r["name"] for r in results if r["ok"]]
-    state = {"failing": [r["name"] for r in failing], "stage": stage, "asked_at": asked_at}
+    state = {"failing": [r["name"] for r in failing], "stage": stage, "asked_at": asked_at,
+             "alerted_at": alerted_at}
     lines = [
         f"{mention(notify)}Production monitoring found {len(failing)} failing check(s) "
         f"at {now:%Y-%m-%d %H:%M} UTC.",
@@ -721,13 +741,14 @@ def report(paths: list[str], dry_run: bool) -> int:
     notify = os.environ.get("MONITOR_NOTIFY", "")
     run_url = os.environ.get("MONITOR_RUN_URL", "")
     title = issue_title(failing)
-    alerted_body = issue_body(results, now, run_url, "alerted")
+    alerted_body = issue_body(results, now, run_url, "alerted", alerted_at=now.isoformat())
     names = ", ".join(failing)
     newly = ", ".join(new_failures(failing, read_state(open_issue.get("body", "")))) if open_issue else ""
 
     if action == "open":
         gh("issue", "create", "--title", title, "--label", ALERT_LABEL,
-           "--body", issue_body(results, now, run_url, "alerted", notify=notify))
+           "--body", issue_body(results, now, run_url, "alerted", notify=notify,
+                                alerted_at=now.isoformat()))
     elif action == "ask_claude":
         url = gh("issue", "create", "--title", title, "--label", ALERT_LABEL,
                  "--body", issue_body(results, now, run_url, "claude", asked_at=now.isoformat()))
@@ -767,8 +788,16 @@ def report(paths: list[str], dry_run: bool) -> int:
             gh("issue", "comment", number, "--body",
                f"{mention(notify)}New failing checks at {now:%Y-%m-%d %H:%M} UTC: {newly}. "
                f"Failing: {names}")
-        elif action == "update":
+        elif action == "remind":
             gh("issue", "edit", number, "--title", title, "--body", alerted_body)
+            details = "\n".join(f"- `{r['name']}`: {r['detail']}" for r in results if not r["ok"])
+            gh("issue", "comment", number, "--body",
+               f"{mention(notify)}Still failing at {now:%Y-%m-%d %H:%M} UTC:\n\n{details}")
+        elif action == "update":
+            # Not an alert, so the reminder clock keeps running from the last one.
+            alerted_at = read_state(open_issue.get("body", "")).get("alerted_at")
+            gh("issue", "edit", number, "--title", title, "--body",
+               issue_body(results, now, run_url, "alerted", alerted_at=alerted_at))
             gh("issue", "comment", number, "--body",
                f"Failing checks changed at {now:%Y-%m-%d %H:%M} UTC: {names}")
         else:

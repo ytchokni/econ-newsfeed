@@ -355,6 +355,14 @@ class TestBackupCheck:
         result = monitor.backup_check(tmp_path, now=self.NOW)
         assert not result["ok"] and "not enough free space" in result["detail"]
 
+    def test_stale_backup_says_why_the_last_run_was_skipped(self, tmp_path):
+        self._dump(tmp_path, age_hours=250)
+        (tmp_path / "backup.log").write_text(
+            "2026-12-26T03:00:01Z Starting backup\nERROR: only 6654MB free in /backups\n"
+        )
+        detail = monitor.backup_check(tmp_path, now=self.NOW)["detail"]
+        assert "250h old" in detail and "only 6654MB free" in detail
+
     def test_error_from_an_earlier_run_is_ignored(self, tmp_path):
         self._dump(tmp_path, age_hours=2)
         (tmp_path / "backup.log").write_text(
@@ -383,11 +391,11 @@ class TestLoadResults:
 class TestAlertIssue:
     NOW = datetime(2026, 11, 17, 7, 17, tzinfo=timezone.utc)
 
-    def _issue(self, *failing, stage="alerted", asked_hours_ago=None):
-        asked = None
-        if asked_hours_ago is not None:
-            asked = (self.NOW - timedelta(hours=asked_hours_ago)).isoformat()
-        state = {"failing": list(failing), "stage": stage, "asked_at": asked}
+    def _issue(self, *failing, stage="alerted", asked_hours_ago=None, alerted_hours_ago=23.5):
+        def ago(hours):
+            return None if hours is None else (self.NOW - timedelta(hours=hours)).isoformat()
+        state = {"failing": list(failing), "stage": stage, "asked_at": ago(asked_hours_ago),
+                 "alerted_at": ago(alerted_hours_ago)}
         return {"number": 7, "body": f"text\n<!-- monitor-state: {json.dumps(state)} -->"}
 
     def _plan(self, failing, issue, can_ask=True):
@@ -418,8 +426,21 @@ class TestAlertIssue:
         issue = self._issue("backup", stage="claude", asked_hours_ago=24)
         assert self._plan([], issue) == "close"
 
-    def test_same_failures_do_not_notify_again_once_alerted(self):
-        assert self._plan(["backup", "disk_space"], self._issue("disk_space", "backup")) == "none"
+    @pytest.mark.parametrize("hours", [23.5, 49])
+    def test_same_failures_stay_quiet_for_the_next_two_runs(self, hours):
+        issue = self._issue("disk_space", "backup", alerted_hours_ago=hours)
+        assert self._plan(["backup", "disk_space"], issue) == "none"
+
+    def test_same_failures_remind_the_owner_on_the_third_day(self):
+        """17-26 Dec 2026: backups were skipped every night after a single alert."""
+        assert self._plan(["backup"], self._issue("backup", alerted_hours_ago=70)) == "remind"
+
+    def test_reminder_is_not_put_off_by_another_check_recovering(self):
+        issue = self._issue("backup", "llm_provider", alerted_hours_ago=70)
+        assert self._plan(["backup"], issue) == "remind"
+
+    def test_issue_opened_before_alert_times_were_recorded_reminds(self):
+        assert self._plan(["backup"], self._issue("backup", alerted_hours_ago=None)) == "remind"
 
     def test_recovered_checks_update_an_alerted_issue_quietly(self):
         assert self._plan(["backup"], self._issue("backup", "llm_provider")) == "update"
@@ -461,6 +482,7 @@ class TestAlertIssue:
         assert "Passing: frontend" in body
         assert monitor.read_state(body) == {
             "failing": ["backup"], "stage": "claude", "asked_at": self.NOW.isoformat(),
+            "alerted_at": None,
         }
 
     def test_direct_alert_body_mentions_the_owner(self):
@@ -550,6 +572,35 @@ class TestReportFlow:
         edit, comment = self._run(tmp_path, monkeypatch, failing=True, open_issue=issue, ask_token="")
         assert comment[1] is None and self._body(comment).startswith("@octocat New failing checks")
         assert "backup" in self._body(comment)
+
+    def _alerted_issue(self, *failing, alerted_at):
+        state = {"failing": list(failing), "stage": "alerted", "asked_at": None, "alerted_at": alerted_at}
+        return {"number": 7, "body": f"<!-- monitor-state: {json.dumps(state)} -->"}
+
+    def test_reminder_mentions_the_owner_and_restarts_the_clock(self, tmp_path, monkeypatch):
+        old = "2020-01-01T00:00:00+00:00"
+        edit, comment = self._run(tmp_path, monkeypatch, failing=True,
+                                  open_issue=self._alerted_issue("backup", alerted_at=old))
+        assert monitor.hours_since(monitor.read_state(self._body(edit))["alerted_at"],
+                                   datetime.now(timezone.utc)) < 1
+        assert comment[1] is None, "a mention posted with the owner's own token sends no email"
+        assert self._body(comment).startswith("@octocat Still failing")
+        assert "`backup`: detail" in self._body(comment)
+        assert "@claude" not in self._body(comment)
+
+    def test_quiet_update_keeps_the_reminder_clock(self, tmp_path, monkeypatch):
+        alerted = (datetime.now(timezone.utc) - timedelta(hours=30)).isoformat()
+        edit, comment = self._run(tmp_path, monkeypatch, failing=True,
+                                  open_issue=self._alerted_issue("backup", "tls_certificate",
+                                                                 alerted_at=alerted))
+        assert monitor.read_state(self._body(edit))["alerted_at"] == alerted
+        assert "@" not in self._body(comment)
+
+    @pytest.mark.parametrize("token,stage", [("", "alerted"), ("pat", "claude")])
+    def test_only_an_alert_starts_the_reminder_clock(self, tmp_path, monkeypatch, token, stage):
+        create = self._run(tmp_path, monkeypatch, failing=True, ask_token=token)[0]
+        state = monitor.read_state(self._body(create))
+        assert state["stage"] == stage and bool(state["alerted_at"]) == (stage == "alerted")
 
     def test_recovery_closes_with_a_single_call(self, tmp_path, monkeypatch):
         issue = {"number": 7, "body": '<!-- monitor-state: {"failing": ["backup"], "stage": "alerted"} -->'}
