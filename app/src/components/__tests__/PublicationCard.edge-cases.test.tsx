@@ -181,14 +181,14 @@ describe("PublicationCard status change events", () => {
           event_type: "status_change",
           new_status: "accepted",
           // An older API answer could still carry it; the card ignores it.
-          ...({ old_status: "working_paper", event_date: "2026-03-20T12:00:00Z" } as object),
+          ...({ old_status: "working_paper", event_date: "2026-03-20" } as object),
         }}
       />
     );
     expect(screen.getByText("Accepted")).toBeInTheDocument();
     expect(screen.queryByText("Working Paper")).not.toBeInTheDocument();
     expect(screen.queryByText("→")).not.toBeInTheDocument();
-    expect(screen.queryByText(/2026-03-20|Mar 20/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/2026-03-20|20 Mar/)).not.toBeInTheDocument();
   });
 
   it("does not render status change transition for new_paper events", () => {

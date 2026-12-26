@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useSearchParams, usePathname } from "next/navigation";
 import { usePublications, useJelCodes, useFilterOptions, useResearcherOptions, useFollowing, useTrackedPapers } from "@/lib/api";
 import { useAuth, useLoginModal } from "@/lib/auth";
+import { formatDay, groupByDay } from "@/lib/feed-days";
 import type { FeedFilters } from "@/lib/types";
 import { joinInstitutions, splitInstitutions } from "@/lib/institution-list";
 import { searchTerms } from "@/lib/highlight";
@@ -61,6 +62,21 @@ function viewQueryFromUrl(params: URLSearchParams): string {
   return filtersToParams(
     filtersFromParams(params), parseTab(params.get("tab")), parsePage(params), parseFeedView(params),
   ).toString();
+}
+
+/**
+ * The day we noticed the items below it. It stands apart from the cards, whose
+ * year is the paper's own, and says nothing about when a journal decided.
+ */
+function DayHeading({ day }: { day: string }) {
+  return (
+    <div className="flex items-center gap-[14px] mb-1.5">
+      <h2 className="m-0 text-xs font-bold tracking-[0.08em] uppercase text-[var(--ink)] whitespace-nowrap">
+        <time dateTime={day}>{formatDay(day)}</time>
+      </h2>
+      <span aria-hidden="true" className="flex-1 h-px bg-[var(--line2)]" />
+    </div>
+  );
 }
 
 /* ---------- constants ---------- */
@@ -698,18 +714,19 @@ export default function NewsfeedContent() {
 
         {data && data.items.length > 0 && (
           <div className={isValidating && !isLoading ? "opacity-60 transition-opacity duration-200" : "transition-opacity duration-200"}>
-            {/* No day headings: when a paper appeared or changed status is not
-                published. The list is still newest first. */}
-            <section className="mt-[34px]">
-              {data.items.map((pub) => (
-                <PublicationCard
-                  key={pub.event_id ?? pub.id}
-                  publication={pub}
-                  highlight={highlightTerms}
-                  onJournalClick={handleJournalClick}
-                />
-              ))}
-            </section>
+            {groupByDay(data.items).map(({ day, items }) => (
+              <section key={items[0].event_id ?? items[0].id} className="mt-[34px]">
+                {day && <DayHeading day={day} />}
+                {items.map((pub) => (
+                  <PublicationCard
+                    key={pub.event_id ?? pub.id}
+                    publication={pub}
+                    highlight={highlightTerms}
+                    onJournalClick={handleJournalClick}
+                  />
+                ))}
+              </section>
+            ))}
           </div>
         )}
         {data && (data.pages > 1 || page > 1) && (

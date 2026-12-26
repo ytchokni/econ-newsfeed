@@ -15,7 +15,6 @@ jest.mock("next/navigation", () => ({
   usePathname: () => "/",
 }));
 
-const now = new Date().toISOString();
 
 const feed: PaginatedResponse<Publication> = {
   items: [
@@ -42,21 +41,16 @@ const feed: PaginatedResponse<Publication> = {
   pages: 62,
 };
 
-it("server-renders the pre-filled default feed with no dates", () => {
+it("server-renders the pre-filled default feed under its day", () => {
   global.fetch = jest.fn(() => new Promise(() => {})) as unknown as typeof fetch;
-  const withDate = { ...feed, items: feed.items.map((i) => ({ ...i, event_date: now })) };
+  const withDate = { ...feed, items: feed.items.map((i) => ({ ...i, event_date: "2026-11-24" })) };
   const html = renderToString(
     <SWRConfig value={{ provider: () => new Map(), fallback: { [defaultFeedUrl()]: withDate } }}>
       <NewsfeedContent />
     </SWRConfig>,
   );
   expect(html).toContain("Immigration and Wages");
-  // No day headings: when a paper appeared or changed status is not shown.
-  expect(html).not.toContain("Today");
-  const utcDay = new Date(now).toLocaleDateString("en-GB", {
-    weekday: "long", day: "numeric", month: "long", timeZone: "UTC",
-  });
-  expect(html).not.toContain(utcDay);
+  expect(html).toContain('<time dateTime="2026-11-24">24 Nov 2026</time>');
   // Locale-independent number formatting.
   expect(html).toContain("1,234");
 });

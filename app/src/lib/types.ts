@@ -56,8 +56,10 @@ export interface Publication {
   links: PaperLink[];
   event_id?: number;
   event_type?: EventType;
-  /** The paper's status as of this event. The API never sends an earlier
-   *  status or the event's date: a paper's history is not published. */
+  /** The day (UTC, "2026-11-24") we noticed this event; feed items only. Paper
+   *  and researcher pages never get one: a paper's history is not published. */
+  event_date?: string | null;
+  /** The paper's status as of this event. The API never sends an earlier one. */
   new_status?: PublicationStatus | null;
   event_venue?: string | null;
   event_source_url?: string | null;
