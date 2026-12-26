@@ -25,6 +25,7 @@ from slowapi.errors import RateLimitExceeded
 
 from backend.institutions import split_institution_list
 from backend.database.journal_names import display_venue
+from backend.database.repec_top50 import repec_rank
 from backend.database.connection import as_worker
 from backend.database import (
     connection_scope,
@@ -557,6 +558,34 @@ def _format_publication(row: dict, authors: list[dict], coauthors: list[dict] | 
         "coauthors": coauthors or [],
         "links": links or [],
     }
+
+
+# Large collaborations list hundreds of authors (paper 53042 has 920). A
+# researcher's page holds up to all their papers, so above LONG_AUTHOR_LIST
+# names it gets the first few, the researcher, and the full counts; the paper's
+# own endpoint has everyone.
+LONG_AUTHOR_LIST = 50
+AUTHORS_IN_LONG_LIST = 10
+
+
+def _format_researcher_publication(
+    row: dict, researcher_id: int, authors: list[dict], coauthors: list[dict], links: list[dict],
+) -> dict:
+    """A paper on a researcher's page: long author lists cut, journal rank added."""
+    author_count, coauthor_count = len(authors), len(coauthors)
+    if author_count > LONG_AUTHOR_LIST:
+        authors = [a for i, a in enumerate(authors)
+                   if i < AUTHORS_IN_LONG_LIST or a["id"] == researcher_id]
+    if coauthor_count > LONG_AUTHOR_LIST:
+        coauthors = coauthors[:AUTHORS_IN_LONG_LIST]
+    result = _format_publication(row, authors, coauthors, links)
+    result.update({
+        "author_count": author_count,
+        "coauthor_count": coauthor_count,
+        # RePEc rank of the journal shown; None outside the ranking.
+        "journal_rank": repec_rank(result["venue"]),
+    })
+    return result
 
 
 def _format_feed_event(row: dict, authors: list[dict], coauthors: list[dict] | None = None, links: list[dict] | None = None) -> dict:
@@ -1462,6 +1491,7 @@ def get_publication(request: Request, publication_id: int):
 
 ATOM_NS = "http://www.w3.org/2005/Atom"
 ET.register_namespace("", ATOM_NS)
+ATOM_MAX_AUTHORS = 10
 
 
 def _build_atom_feed(items: list[dict], self_url: str) -> str:
@@ -1492,7 +1522,10 @@ def _build_atom_feed(items: list[dict], self_url: str) -> str:
         author_names = [f"{a['first_name']} {a['last_name']}" for a in item.get("authors", [])]
         if author_names:
             author_el = ET.SubElement(entry, "author")
-            ET.SubElement(author_el, "name").text = ", ".join(author_names)
+            more = len(author_names) - ATOM_MAX_AUTHORS
+            ET.SubElement(author_el, "name").text = (
+                f"{', '.join(author_names[:ATOM_MAX_AUTHORS])} and {more} more"
+                if more > 0 else ", ".join(author_names))
 
         parts = []
         # What the paper is now, never what it was before.
@@ -1756,9 +1789,9 @@ def _build_researcher_detail(researcher_id: int) -> dict | None:
         bio_quotes = get_bio_quote_sources([researcher_id]).get(researcher_id, {})
 
     publications = [
-        _format_publication(pr, authors_by_pub.get(pr['id'], []),
-                           coauthors_by_pub.get(pr['id'], []),
-                           links_by_pub.get(pr['id'], []))
+        _format_researcher_publication(pr, researcher_id, authors_by_pub.get(pr['id'], []),
+                                       coauthors_by_pub.get(pr['id'], []),
+                                       links_by_pub.get(pr['id'], []))
         for pr in pub_rows
     ]
 

@@ -53,6 +53,8 @@ jest.mock("@/lib/api", () => ({
     error: undefined,
     isLoading: false,
   }),
+  useFollowing: () => ({ data: undefined }),
+  useAllAuthors: () => ({ data: undefined }),
 }));
 
 describe("PaperDetailContent", () => {

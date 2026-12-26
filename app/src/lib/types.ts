@@ -35,6 +35,9 @@ export interface Publication {
   id: number;
   title: string;
   authors: Author[];
+  /** Set on a researcher's page, where ``authors`` of a very long list holds
+   *  only the first few and that researcher. */
+  author_count?: number;
   year: string | null;
   venue: string | null;
   source_url: string | null;
@@ -45,6 +48,11 @@ export interface Publication {
   draft_available: boolean;
   doi: string | null;
   coauthors: OpenAlexCoAuthor[];
+  /** As ``author_count``, for ``coauthors``. */
+  coauthor_count?: number;
+  /** RePEc rank of the journal (1 is best), on a researcher's page; null
+   *  outside the ranking. The list lives in backend/database/repec_top50.py. */
+  journal_rank?: number | null;
   links: PaperLink[];
   event_id?: number;
   event_type?: EventType;

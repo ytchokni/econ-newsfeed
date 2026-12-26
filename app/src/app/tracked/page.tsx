@@ -11,7 +11,8 @@ import {
   useNotificationPrefs,
   useTrackedPaperDetails,
 } from "@/lib/api";
-import { formatAuthor, statusPillConfig } from "@/lib/publication-utils";
+import { statusPillConfig } from "@/lib/publication-utils";
+import AuthorList from "@/components/AuthorList";
 import BibImport from "@/components/BibImport";
 import type { PublicationStatus, TrackedPaper } from "@/lib/types";
 
@@ -54,7 +55,6 @@ function CurrentState({ paper }: { paper: TrackedPaper }) {
 
 function TrackedRow({ paper, onUntrack }: { paper: TrackedPaper; onUntrack: (id: number) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
-  const authors = paper.authors.map(formatAuthor);
   return (
     <li className="py-4 border-b border-[var(--line)] flex items-start gap-4">
       <div className="flex-1 min-w-0">
@@ -63,16 +63,9 @@ function TrackedRow({ paper, onUntrack }: { paper: TrackedPaper; onUntrack: (id:
             {paper.title}
           </Link>
         </h2>
-        {authors.length > 0 && (
+        {paper.authors.length > 0 && (
           <p className="mt-1 m-0 text-sm text-[var(--ink2)]">
-            {authors.map((a, i) => (
-              <span key={a.id}>
-                {i > 0 && <span className="text-[var(--muted)]">{" · "}</span>}
-                <Link href={`/researchers/${a.id}`} prefetch={false} className="hover:underline">
-                  {a.display}
-                </Link>
-              </span>
-            ))}
+            <AuthorList paperId={paper.id} authors={paper.authors} />
           </p>
         )}
         <CurrentState paper={paper} />

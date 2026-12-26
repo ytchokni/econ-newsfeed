@@ -174,7 +174,11 @@ The feed's default view (no URL parameters) is the `repec_top50` preset:
 journal ranking (ranks 1-54 minus three Fed "Proceedings" and the defunct
 Journal of Business) and matches whole journal names with the Top-5 matcher's
 normalization, so it always includes the Top-5. Its source and date are in the
-module; refresh it by editing that list. Clicking a journal on a feed card filters
+module; refresh it by editing that list. `repec_rank(venue)` reads the same list:
+`/api/researchers/{id}` sends it per paper as `journal_rank`, and a researcher's
+Publications tab is ordered by it (then newest first; `?sort=year` orders by year
+only). The frontend has no journal list of its own. Papers there are never
+ordered by discovery date, which is private. Clicking a journal on a feed card filters
 to that one journal (`journal` parameter, `top_presets.journal_key`), which
 replaces any journal-list preset.
 
@@ -208,6 +212,14 @@ streamed and only candidate papers/researchers are kept (~100 MB instead of
 ~1 GB; same numbers). About 30 Crossref and 60 anonymous OpenAlex requests a
 run; page views never call Crossref. Keep the page's description of the method
 in sync with the matcher.
+
+**Long author lists:** `app/src/components/AuthorList.tsx` shows lists of up to 10
+names in full and cuts longer ones to 5 plus "and N more" (a button that opens the
+rest in place); the page's researcher, up to 3 followed authors and up to 3 search
+matches stay visible. `/api/researchers/{id}` sends only the first 10 names and
+that researcher for papers with over 50 authors, with `author_count` and
+`coauthor_count`; opening such a list loads `/api/publications/{id}`. The Atom
+feed names 10 authors, JSON-LD and page tags 50.
 
 **Search engines:** the canonical host is `https://www.econnewsfeed.org`
 (`SITE_URL` in the frontend's environment overrides it). `next.config.mjs` 308-redirects pages on

@@ -239,13 +239,15 @@ class TestGetResearcherPapers:
         assert "a.researcher_id = %s" in sql
         assert params == (5,)
 
-    def test_sql_orders_by_discovered_at_desc(self):
+    def test_sql_orders_by_year_never_by_discovery(self):
         with patch("backend.database.researchers.fetch_all", return_value=[]) as mock_fetch:
             from backend.database.researchers import get_researcher_papers
             get_researcher_papers(5)
 
         sql, _ = mock_fetch.call_args[0]
-        assert "ORDER BY p.discovered_at DESC" in sql
+        # The API publishes this order; when a paper was found is private.
+        order = sql.split("ORDER BY")[1]
+        assert "p.year" in order and "discovered_at" not in order
 
     def test_sql_selects_expected_columns(self):
         with patch("backend.database.researchers.fetch_all", return_value=[]) as mock_fetch:

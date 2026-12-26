@@ -17,14 +17,20 @@ Finance: Insights and Perspectives, European Journal of Political Economy).
 Abbreviations shared by two journals (JAE, JLE, EJ, RES) are not aliases. The
 five core journals use the Top-5 preset's own pattern, so every Top-5 item is
 also a Top 50 item.
+
+``repec_rank`` gives a venue's rank in the same list; researcher pages order
+publications by it.
 """
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
+from functools import lru_cache
 
 from backend.database.top_presets import (
     _KEY_TAIL,
     _PREFIX,
+    TOP5_JOURNAL_PATTERNS,
     TOP5_JOURNALS,
     TOP5_VENUE_PATTERN,
     normalize_text,
@@ -147,10 +153,11 @@ _SHARED_ABBREVIATIONS = {
 }
 
 
-def _others_regex() -> str:
+def _others_regex(journals: Iterable[str] | None = None) -> str:
+    """The names of ``journals`` (default: all beyond the Top-5) as one group."""
     names = []
     for _, journal, aliases in REPEC_TOP50:
-        if journal in _TOP5_NAMES:
+        if journal in _TOP5_NAMES or (journals is not None and journal not in journals):
             continue
         names.extend(_with_abbreviation(aliases))
         if journal in _SHARED_ABBREVIATIONS:
@@ -162,18 +169,41 @@ def _others_regex() -> str:
 
 # The 45 journals beyond the Top-5, with the Top-5 pattern's surroundings but
 # whole-month tails only ("Management Science" must not lose "marketing").
-REPEC_TOP50_OTHERS_PATTERN = (
-    f"(^|;) *{_PREFIX}*(the )?{_others_regex()}{_KEY_TAIL}* *(;|$)"
-)
+def _others_pattern(names: str) -> str:
+    return f"(^|;) *{_PREFIX}*(the )?{names}{_KEY_TAIL}* *(;|$)"
+
+
+REPEC_TOP50_OTHERS_PATTERN = _others_pattern(_others_regex())
 
 _TOP5_RE = re.compile(TOP5_VENUE_PATTERN)
 _OTHERS_RE = re.compile(REPEC_TOP50_OTHERS_PATTERN)
+# Best rank first, each journal with the preset's own pattern, so a venue has a
+# rank exactly when the preset matches it.
+_RANKED_RES = tuple(
+    (rank, re.compile(
+        TOP5_JOURNAL_PATTERNS[journal] if journal in _TOP5_NAMES
+        else _others_pattern(_others_regex([journal]))
+    ))
+    for rank, journal, _ in sorted(REPEC_TOP50)
+)
 
 
 def is_repec_top50_venue(venue: str | None) -> bool:
     """True when the venue names one of the RePEc Top 50 journals."""
     text = normalize_text(venue)
     return bool(_TOP5_RE.search(text) or _OTHERS_RE.search(text))
+
+
+@lru_cache(maxsize=4096)
+def repec_rank(venue: str | None) -> int | None:
+    """The venue's RePEc rank (1 is best), or None outside the Top 50 list.
+
+    A venue naming several journals takes the best rank among them.
+    """
+    if not is_repec_top50_venue(venue):
+        return None
+    text = normalize_text(venue)
+    return next((rank for rank, pattern in _RANKED_RES if pattern.search(text)), None)
 
 
 def repec_top50_venue_clause(col: str = "p.venue") -> tuple[str, list[str]]:
