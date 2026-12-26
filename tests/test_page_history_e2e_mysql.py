@@ -143,6 +143,13 @@ def test_prune_sweep_matches_the_extraction_rule(db):
         _fetch(url_id, owner, OLD + [NEW] + [f"Another Paper Number {n}"], when)
     with patch.object(sweep, "datetime") as clock:
         clock.now.return_value = datetime(2027, 3, 1, tzinfo=timezone.utc)
+        # Never extracted, then changed since its extraction: both still need
+        # their old versions, so the sweep leaves them alone.
+        for extracted in ("NULL", "'an older version'"):
+            _exec(f"UPDATE html_content SET extracted_hash = {extracted}")
+            assert sweep.main(["--apply", "--pause", "0"]) == 0
+            assert len(_q("SELECT id FROM html_snapshots")) == 3
+        _exec("UPDATE html_content SET extracted_hash = content_hash")
         assert sweep.main([]) == 0
         assert len(_q("SELECT id FROM html_snapshots")) == 3      # dry run
         pages = sweep.prunable(datetime(2027, 1, 30), with_bytes=True)
