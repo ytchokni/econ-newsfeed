@@ -12,6 +12,7 @@ from backend.database.identity import assign_openalex_author_id
 from backend.database.enrichment_budget import has_budget_remaining, reserve_request
 from backend.database.papers import has_title_identity, normalize_title
 from backend.database.researchers import matches_author_name
+from backend.publication_rules import is_preprint_doi
 from backend.enrichment.doi_resolver import is_component_doi, normalize_doi
 
 logger = logging.getLogger(__name__)
@@ -265,7 +266,8 @@ def _parse_work(work: dict) -> dict:
     }
 
 
-def enrich_publication(paper_id, title, author_name, existing_abstract=None, doi=None, doi_candidates=None):
+def enrich_publication(paper_id, title, author_name, existing_abstract=None, doi=None, doi_candidates=None,
+                       status=None):
     """Enrich a single publication with OpenAlex data.
 
     Validate candidate DOI works against the paper, then fall back to search.
@@ -292,6 +294,12 @@ def enrich_publication(paper_id, title, author_name, existing_abstract=None, doi
     if not result or not work_matches_paper(result, title, author_name):
         return False
 
+    # The preprint's year ("SSRN 2023") beside the journal that accepted the
+    # paper reads as the year of the article (papers 55441, 11561).
+    year = result.get("year")
+    if status in _JOURNAL_YEAR_STATUSES and (result.get("type") == "preprint" or is_preprint_doi(result["doi"])):
+        year = None
+
     # Only use OpenAlex abstract as fallback
     abstract = result["abstract"] if not existing_abstract else None
 
@@ -301,7 +309,7 @@ def enrich_publication(paper_id, title, author_name, existing_abstract=None, doi
         openalex_id=result["openalex_id"],
         coauthors=result["coauthors"],
         abstract=abstract,
-        year=result.get("year"),
+        year=year,
     )
 
     # Topics come with the work at no extra cost; they feed JEL classification.
@@ -315,6 +323,11 @@ def enrich_publication(paper_id, title, author_name, existing_abstract=None, doi
     _backfill_researcher_openalex_ids(paper_id, result["coauthors"])
 
     return True
+
+
+# Statuses whose venue is the journal, so the year shown beside it must be the
+# journal's.
+_JOURNAL_YEAR_STATUSES = frozenset({"revise_and_resubmit", "reject_and_resubmit", "accepted", "published"})
 
 
 def _backfill_researcher_openalex_ids(paper_id, coauthors):
@@ -377,6 +390,7 @@ def enrich_new_publications(limit=50):
             existing_abstract=paper.get("abstract"),
             doi=doi,
             doi_candidates=doi_candidates,
+            status=paper.get("status"),
         )
         if success:
             enriched += 1

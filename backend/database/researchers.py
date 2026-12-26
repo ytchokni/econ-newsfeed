@@ -309,7 +309,9 @@ def matches_author_name(first_name: str, last_name: str, display_name: str) -> b
 # "Nan" is a real given name and surname, so it is not listed. A byline the
 # page does not give is sometimes written as "Unknown" ("Zhiwei Unknown",
 # "Author Unknown", Dec 2026) or "Anonymous"; neither is anyone's surname.
-_NULL_NAMES = frozenset({"null", "none", "undefined", "n/a", "unknown", "anonymous"})
+_NULL_NAMES = frozenset({"null", "none", "undefined", "n/a", "unknown", "anonymous",
+                         # The field's own label, for an author the page names by surname only.
+                         "first name", "last name", "firstname", "lastname", "first_name", "last_name", "given name"})
 
 
 def is_null_name(value) -> bool:
@@ -375,7 +377,7 @@ NOT_A_PERSON_RE = re.compile(
     r"|universi|institut|\bteam\b|\bgroup\b|consult|\bgbr\b|\binc\b|\bltd\b|council|committee"
     r"|ministry|department|\bcent(?:er|re)\s+(?:for|of)\b|\bresearch\s+cent(?:er|re)\b"
     r"|associa|asociaci|federa(?:tion|ci)|foundation|consortium|collaborative|commission"
-    r"|\b(?:company|corporation|agency|organi[sz]ation)\b"
+    r"|\b(?:company|corporation|agency|organi[sz]ation)\b|\bwork\s*streams?\b"
     r"|\b(?:world|central|national|development|reserve)\s+bank\b|\bbank\s+(?:group|of)\b",
     re.IGNORECASE)
 
@@ -855,6 +857,18 @@ def update_researcher_bio(researcher_id: int, bio: str) -> None:
     )
 
 
+_SOCIAL_MEDIA_HOSTS = ("twitter.com", "x.com", "facebook.com", "instagram.com", "linkedin.com",
+                       "youtube.com", "tiktok.com", "threads.net", "bsky.app")
+
+
+def is_social_media_url(url: str | None) -> bool:
+    """A profile or post on a social network, never a researcher's own page
+    (twitter.com/... rows were crawled as home pages until Dec 2026)."""
+    m = re.match(r'^(?:https?:)?//([^/?#:]+)', (url or '').strip().casefold())
+    host = m.group(1) if m else ''
+    return any(host == h or host.endswith('.' + h) for h in _SOCIAL_MEDIA_HOSTS)
+
+
 def add_researcher_url(researcher_id: int, page_type: str, url: str) -> None:
     """Insert a new URL for a researcher into the researcher_urls table.
 
@@ -864,6 +878,9 @@ def add_researcher_url(researcher_id: int, page_type: str, url: str) -> None:
     """
     if researcher_id is None or fetch_one(*url_optout_query(url)):
         logging.info("Skipping URL that belongs to an opted-out researcher or no researcher")
+        return
+    if is_social_media_url(url):
+        logging.info("Skipping %s: a social-media profile lists no papers", url)
         return
     if url_tracked_for_someone_else(researcher_id, url):
         logging.warning("Not adding %s for researcher %s: tracked for another researcher",

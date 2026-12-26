@@ -97,7 +97,9 @@ def test_sparse_progression_retains_fields_and_new_link_resets_validation(metada
     paper = dict(metadata_db.execute('SELECT * FROM papers').fetchone())
     assert result.status_changed
     assert result.venue == 'The Review of Economic Studies'
-    assert (paper['year'], paper['abstract']) == ('2025', 'Known abstract')
+    # The R&R's 2025 is the working paper's year, not the journal's: it leaves
+    # the paper, but the event check still sees it.
+    assert (paper['year'], paper['abstract'], result.year) == (None, 'Known abstract', '2025')
     assert paper['draft_url'] == 'https://author.test/new.pdf'
     assert (paper['draft_url_status'], paper['draft_url_checked_at']) == ('unchecked', None)
 

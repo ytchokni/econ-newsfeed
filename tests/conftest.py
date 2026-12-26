@@ -105,6 +105,19 @@ def client():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_saver_maps():
+    """The saver's name cache and its map of merged researchers are
+    process-wide: a merge of 7 into 6 in one test's database would turn
+    another test's researcher 7 into 6."""
+    from backend.pipeline import paper_saver
+    paper_saver._author_id_cache.clear()
+    paper_saver._merged_into.clear()
+    yield
+    paper_saver._author_id_cache.clear()
+    paper_saver._merged_into.clear()
+
+
+@pytest.fixture(autouse=True)
 def _fresh_researcher_index():
     """The researcher search index is process-wide; each test builds its own."""
     from backend.database import researcher_index

@@ -142,7 +142,13 @@ _NICKNAME_GROUPS = [
     "susan suzanne susanne susanna sue susie suzy", "abigail abby abbie",
     "margaret margarete meg maggie peggy", "douglas doug", "donald don donnie",
     "kenneth ken kenny", "raymond ray", "charles charlie chuck chas", "carl karl",
-    "carlos carlo", "victoria vicky tori", "rebecca becky becca",
+    "carlos carlo", "victoria vicky tori",
+    # Greek formal and everyday forms ("Vasiliki" / "Vicky" Fouka)
+    "vasiliki vassiliki vasso vicky", "konstantinos constantinos costas kostas dinos",
+    "ioannis yannis yiannis giannis", "georgios giorgos yiorgos yorgos", "dimitrios dimitris",
+    "emmanouil manolis manos", "panagiotis panos takis", "athanasios thanasis thanos", "evangelos vangelis",
+    "theodoros thodoris", "efstathios stathis", "aikaterini katerina", "spyridon spyros", "anastasios tasos",
+    "stylianos stelios", "michail michalis", "charalampos babis", "rebecca becky becca",
     "deborah debra deb debbie", "pamela pam", "jessica jess jessie",
     "stephanie stefanie steph", "albert al bert", "alfred alf fred", "harold harry hal",
     "henry harry hank hal", "heinrich heinz", "leonard leo len lenny", "leonardo leo",
@@ -161,6 +167,12 @@ _NICKNAMES: dict[str, set[int]] = {}
 for _i, _group in enumerate(_NICKNAME_GROUPS):
     for _name in _group.split():
         _NICKNAMES.setdefault(_name, set()).add(_i)
+
+
+def nickname_forms(name: str) -> set[str]:
+    """Other forms of one normalized given name: "vasiliki" -> {"vicky", ...}."""
+    groups = _NICKNAMES.get(name, set())
+    return {n for i in groups for n in _NICKNAME_GROUPS[i].split()} - {name}
 
 
 def _dl1(a: str, b: str) -> bool:
@@ -231,6 +243,17 @@ def _surname_match(sa: list[str], sb: list[str], *, strong: bool) -> bool:
             and (longer[-len(shorter):] == shorter or longer[:len(shorter)] == shorter))
 
 
+_QUOTED_NICKNAME = re.compile(r'^(.*?)["“”]\s*([^\W\d_][^"“”]*?)\s*["“”](.*)$')
+
+
+def _nickname_forms(first_name: str) -> list[str]:
+    """'Bernard J. "Jim"' goes by either name: ['Bernard J.', 'Jim']."""
+    m = _QUOTED_NICKNAME.match(first_name or "")
+    if not m or not (m.group(1) + m.group(3)).strip():
+        return [first_name]
+    return [" ".join((m.group(1) + " " + m.group(3)).split()), m.group(2)]
+
+
 def same_person(first_a: str, last_a: str, first_b: str, last_b: str, *, strong: bool = False) -> bool:
     """True if two stored names plausibly belong to one person.
 
@@ -239,6 +262,9 @@ def same_person(first_a: str, last_a: str, first_b: str, last_b: str, *, strong:
     "M." Perez Alaniz, "Maia" Guell/Güell, "Xuan S." Tam / "Xuan" S. Tam.
     Never: "Marcel"/"Quinn" Fafchamps, "Stephen A."/"Stephen L." Ross, "Erik"/"F. C." Stam.
     """
+    forms_a, forms_b = _nickname_forms(first_a), _nickname_forms(first_b)
+    if len(forms_a) > 1 or len(forms_b) > 1:
+        return any(same_person(a, last_a, b, last_b, strong=strong) for a in forms_a for b in forms_b)
     ga, sa = split_name(first_a, last_a)
     gb, sb = split_name(first_b, last_b)
     if not sa or not sb:

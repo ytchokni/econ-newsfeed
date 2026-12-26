@@ -101,7 +101,53 @@ def _title_in_previous_snapshot(title: str, prev_html_normalized: str | None) ->
     """
     if not prev_html_normalized or not has_title_identity(title):
         return False
-    return _normalize_for_matching(title) in prev_html_normalized
+    norm = _normalize_for_matching(title)
+    if norm in prev_html_normalized:
+        return True
+    # A title whose word the markup split ("Large E lections" in the page
+    # text, saved as "Large Elections", backend.pipeline.split_words).
+    letters = norm.replace(" ", "")
+    return len(letters) >= 20 and letters in prev_html_normalized.replace(" ", "")
+
+
+def _titles_on_earlier_versions(cursor, url: str, titles: list[str]) -> set[str]:
+    """Those titles that a version older than the last extracted one listed.
+
+    A page can lose its list and get it back: camontenegro's publications
+    page was cut to one entry for a day (24 Dec 2026) and restored, and two
+    2024 items it had listed for weeks were announced as new. Versions
+    fetched since the last extraction are not looked at: what first appears
+    there is new.
+    """
+    wanted = {t: _normalize_for_matching(t) for t in titles if has_title_identity(t)}
+    if not wanted:
+        return set()
+    cursor.execute(
+        """SELECT hs.raw_html_compressed, hs.text_compressed
+           FROM html_snapshots hs
+           JOIN researcher_urls ru ON ru.id = hs.url_id
+           JOIN html_content hc ON hc.url_id = hs.url_id
+           WHERE ru.url = %s
+             AND hs.id < (SELECT MAX(last.id) FROM html_snapshots last
+                          WHERE last.url_id = hc.url_id AND last.text_content_hash = hc.extracted_hash)
+           ORDER BY hs.id DESC LIMIT 20""",
+        (url,),
+    )
+    found: set[str] = set()
+    for raw_compressed, text_compressed in cursor.fetchall() or []:
+        try:
+            if text_compressed:
+                page = _normalize_for_matching(zlib.decompress(text_compressed).decode("utf-8", errors="replace"))
+            elif raw_compressed:
+                page = _normalize_html_for_matching(zlib.decompress(raw_compressed).decode("utf-8", errors="replace"))
+            else:
+                continue
+        except Exception:
+            continue
+        found |= {t for t, norm in wanted.items() if norm in page}
+        if len(found) == len(wanted):
+            break
+    return found
 
 
 def _load_paper_facts(cursor, paper_id: int) -> dict | None:
@@ -161,6 +207,7 @@ class FeedEventEmitter:
                 has_baseline = _url_has_baseline(cursor, url)
                 prev_html_normalized = _get_previous_snapshot_html(cursor, url)
                 cursor.close()
+            relisted: set[str] | None = None  # read only when an event is about to be written
 
             for r in results:
                 dating = first_seen if first_seen is not None else history
@@ -196,6 +243,14 @@ class FeedEventEmitter:
                     logging.info("Suppressed new_paper event for '%s': %s", r.title, reason)
                     cursor.close()
                     continue
+                if first_seen is None:
+                    if relisted is None:
+                        relisted = _titles_on_earlier_versions(cursor, url, [x.title for x in results])
+                    if r.title in relisted:
+                        logging.info("Suppressed new_paper event for '%s': an earlier version of the page listed it",
+                                     r.title)
+                        cursor.close()
+                        continue
 
                 cursor.execute(
                     """INSERT INTO feed_events
