@@ -227,6 +227,8 @@ class PublicationResponse(BaseModel):
     coauthors: list[CoAuthorResponse] = []
     event_id: int | None = None
     event_type: str | None = None
+    # Day (UTC, YYYY-MM-DD) of this event; feed items only.
+    event_date: str | None = None
     new_status: str | None = None
     event_venue: str | None = None
     event_source_url: str | None = None
@@ -540,6 +542,11 @@ def _iso_z(dt: datetime | str | None) -> str | None:
 
 
 
+def _utc_day(dt: datetime | None) -> str | None:
+    """The day of a stored (naive UTC) time, without the time of day."""
+    return dt.strftime("%Y-%m-%d") if dt else None
+
+
 def _format_publication(row: dict, authors: list[dict], coauthors: list[dict] | None = None, links: list[dict] | None = None) -> dict:
     """Format a publication DB row + authors into the API response shape."""
     return {
@@ -591,9 +598,10 @@ def _format_researcher_publication(
 def _format_feed_event(row: dict, authors: list[dict], coauthors: list[dict] | None = None, links: list[dict] | None = None) -> dict:
     """Format a feed_events + papers joined row into the API response shape.
 
-    A paper's history stays private: no event date, no earlier status or
-    title. The feed is ordered by event time, but items carry only what the
-    paper is now (new_status, event_venue).
+    A paper's history stays private: no earlier status or title, no discovery
+    date. The item carries what the paper is now (new_status, event_venue) and
+    the day of this one event, the time the feed is ordered by. Paper and
+    researcher pages use _format_publication, which has no date at all.
     """
     # Remap column names to match _format_publication expectations
     pub_row = {**row, "id": row["paper_id"]}
@@ -602,6 +610,7 @@ def _format_feed_event(row: dict, authors: list[dict], coauthors: list[dict] | N
         "id": row['paper_id'],
         "event_id": row['event_id'],
         "event_type": row['event_type'],
+        "event_date": _utc_day(row.get('created_at')),
         "new_status": row.get('new_status'),
         "event_venue": display_venue(row.get('event_venue', row.get('venue'))),
         "event_source_url": row.get('event_source_url', row.get('source_url')),

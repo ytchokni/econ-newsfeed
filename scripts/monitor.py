@@ -245,9 +245,9 @@ def evaluate_default_view(newest: str | None, now: datetime | None = None) -> di
 def event_time(event_id: int) -> str | None:
     """A feed event's created_at (UTC, ISO), read from the database.
 
-    The public feed carries no event dates (a paper's history is not
-    published), so the check takes the event's id from the site and its time
-    from the database: it runs on the server.
+    The public feed gives only an event's day, too coarse for a limit in
+    hours, so the check takes the event's id from the site and its time from
+    the database: it runs on the server.
     """
     sql = ("SELECT DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%sZ') "
            f"FROM feed_events WHERE id = {int(event_id)};\n")

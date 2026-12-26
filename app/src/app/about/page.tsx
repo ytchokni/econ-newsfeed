@@ -234,7 +234,8 @@ export default async function AboutPage() {
             We follow the websites where economists list their own research, such as home pages and
             research pages, and download each page {interval}. When a page changes, a language model
             reads it and lists the papers on it, which tells us when a new paper appears or an existing
-            one is accepted or published. Papers are then matched with{" "}
+            one is accepted or published. Dates in the feed are the days (UTC) we noticed a change, not
+            the days journals took their decisions. Papers are then matched with{" "}
             <a href="https://openalex.org/" className={link} rel="noopener">OpenAlex</a>, an open
             catalogue of scholarly works, for DOIs, abstracts and co-authors. To correct an entry or
             opt out, see <a href="#contact" className={link}>corrections and removal</a> below.
