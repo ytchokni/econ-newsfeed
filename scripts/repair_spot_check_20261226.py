@@ -87,6 +87,7 @@ _BATCH = 20000
 # record as it is stored, so a reused or renamed id is skipped, not written.
 
 RESEARCHER_MERGES = [
+    (128880, 159052, "Schlaepfer", "Schläpfer"),        # Alain, both only as Fouka's co-author
     (73119, 235295, "Eshaghnia", "Eshaghnia"),          # S. M. Sadegh / Sadegh S. M.
     (73119, 237716, "Eshaghnia", "Eshaghnia"),          # Sadegh, same co-author Heckman
     (38773, 187104, "Ferrero", "Ferrero"),              # Giuseppe / Guiseppe, paper 41850
@@ -143,11 +144,17 @@ PAPER_MERGES = [
     (70157, 97001, None, None),                 # "our LinkedOut Paper": a link's label
     (53042, 118088, None, None),                # "... with the SCORE collaboration"
     (358466, 11561, None, None),                # "... in Germany"
-    (54530, 681503, None, None),                # "Consumer Behavior" / "Behavior"
 ]
 # One person's records, a step of its own: (kept, duplicates, records holding
 # her name run together with co-authors', all papers from her own pages)
 FOUKA = (32498, (236289, 236278, 236277), tuple(range(230202, 230215)))
+# The run-together records also matched papers with fewer co-authors; her page
+# lists only the others there (checked 26 Dec 2026).
+FOUKA_CHECKED = {681508, 681513, 681516, 681517, 681522}
+FOUKA_PAPER_MERGE = (54530, 681503, "Collective Remembrance and Private Choice: German-Greek Conflict and Behavior "
+                                    "in Times of Crisis")   # a co-author's page says "Consumer Behavior"
+FOUKA_TITLE = (681528, "Nationalist Education at the Country of Or igin and Im migrant Assimilation at the Destination",
+               "Nationalist Education at the Country of Origin and Immigrant Assimilation at the Destination")
 PAPER_FIELDS = {
     701811: {"year": ("2022", "2015"), "status": ("working_paper", "published"),
              "venue": (None, "Journal of the Association of Environmental and Resource Economists")},
@@ -337,7 +344,7 @@ def fouka() -> dict:
         rest = _norm_text(_name(who)).replace("vasiliki fouka", " ")
         for o in others:
             rest = _without_name(rest, o)
-        (held if rest.strip() or keep not in {o["id"] for o in others} else unlinks).append(
+        (held if (rest.strip() and r["p"] not in FOUKA_CHECKED) or keep not in {o["id"] for o in others} else unlinks).append(
             {"paper": r["p"], "drop": r["r"], "name": _name(who), "left": rest.strip()})
     _sample("fouka", [{"dup": d, "name": _name(people[d])} for d in merges], lambda m: f"merge {m['dup']} {m['name']!r} -> {keep}")
     _sample("fouka_unlinks", unlinks, lambda t: f"paper {t['paper']}: drop {t['drop']} {t['name']!r}")
@@ -347,7 +354,24 @@ def fouka() -> dict:
                    lambda cur, t=t: _delete_authorship(cur, t["paper"], t["drop"]))
     for d in merges:
         rri._write(f"merge {d} -> {keep}", lambda cur, d=d: rri._merge_with_backup(cur, keep, d))
-    return {"merges": len(merges), "unlinked": len(unlinks), "held": len(held)}
+    kept, dup, title = FOUKA_PAPER_MERGE
+    pid, broken, whole = FOUKA_TITLE
+    rows = {r["id"]: r for r in fetch_all("SELECT id, title, title_hash FROM papers WHERE id IN (%s, %s, %s)",
+                                          (kept, dup, pid))}
+    done = {"papers_merged": 0, "titles": 0}
+    if {kept, dup} <= set(rows):
+        log.info("    merge paper %d -> %d as %r", dup, kept, title)
+        rri._write(f"papers {dup} -> {kept}", lambda cur: rsc19._merge_papers(cur, kept, dup, title, None))
+        done["papers_merged"] = 1
+    if rows.get(pid, {}).get("title") == broken:
+        log.info("    paper %d: %r", pid, whole)
+
+        def retitle(cur):
+            _set(cur, "papers", "title", pid, broken, whole)
+            _set(cur, "papers", "title_hash", pid, rows[pid]["title_hash"], compute_title_hash(whole))
+        rri._write(f"title of {pid}", retitle)
+        done["titles"] = 1
+    return {"merges": len(merges), "unlinked": len(unlinks), "held": len(held), **done}
 
 
 def _without_name(text: str, person: dict) -> str:
@@ -436,7 +460,7 @@ def reversed_bylines() -> dict:
 
 def article_variants() -> dict:
     """One journal article under two titles (paper_merge._same_article)."""
-    explicit = {x for k, d, *_ in PAPER_MERGES for x in (k, d)}
+    explicit = {x for k, d, *_ in [*PAPER_MERGES, FOUKA_PAPER_MERGE] for x in (k, d)}
     groups = [g for g in find_article_variant_groups() if not explicit & set(g)]
     rows = {}
     for chunk in rri._chunks([x for g in groups for x in g]):
