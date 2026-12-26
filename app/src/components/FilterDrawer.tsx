@@ -10,6 +10,10 @@ interface FilterDrawerProps {
   presets: { value: string; label: string }[];
   activePreset: string | undefined;
   onPresetClick: (value: string) => void;
+  /** Narrower stages of the current feed section (New papers), if it has any. */
+  stages?: { value: string; label: string }[];
+  activeStage?: string;
+  onStageClick?: (value: string) => void;
   institutionOptions: { label: string; value: string }[];
   selectedInstitutions: string[];
   onInstitutionChange: (selected: string[]) => void;
@@ -28,6 +32,9 @@ export default function FilterDrawer({
   presets,
   activePreset,
   onPresetClick,
+  stages = [],
+  activeStage,
+  onStageClick,
   institutionOptions,
   selectedInstitutions,
   onInstitutionChange,
@@ -88,7 +95,7 @@ export default function FilterDrawer({
   if (!open) return null;
 
   const hasActiveFilters = !!(
-    activePreset || selectedInstitutions.length > 0 ||
+    activePreset || activeStage || selectedInstitutions.length > 0 ||
     selectedJelCodes.length > 0 || selectedResearchers.length > 0
   );
 
@@ -144,6 +151,31 @@ export default function FilterDrawer({
                     }`}
                   >
                     {p.label}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Paper stage: New papers narrowed to working papers or work in progress */}
+          {stages.length > 0 && (
+            <section>
+              <h3 className="text-[10px] font-bold tracking-[0.16em] uppercase text-[var(--muted)] mb-3">
+                Paper stage
+              </h3>
+              <div className="flex flex-wrap gap-2">
+                {stages.map((st) => (
+                  <button
+                    key={st.value}
+                    aria-pressed={activeStage === st.value}
+                    onClick={() => onStageClick?.(st.value)}
+                    className={`text-xs font-medium px-[13px] py-[7px] rounded-sm cursor-pointer border transition-colors ${
+                      activeStage === st.value
+                        ? "bg-[var(--accent)] text-white border-[var(--accent)]"
+                        : "bg-transparent text-[var(--ink2)] border-[var(--line2)] hover:border-[var(--muted)]"
+                    }`}
+                  >
+                    {st.label}
                   </button>
                 ))}
               </div>

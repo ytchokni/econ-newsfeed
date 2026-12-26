@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { SWRConfig } from "swr";
 import NewsfeedContent from "../NewsfeedContent";
@@ -199,24 +199,21 @@ describe("NewsfeedContent", () => {
     });
   });
 
-  it("renders All as the last tab", async () => {
+  it("shows the kind of update as a switch: Journal news, New papers, All updates", async () => {
     mockFetch(page1);
 
     renderWithSWR(<NewsfeedContent />);
 
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: /^all$/i })).toBeInTheDocument();
-    });
-    expect(screen.getByRole("button", { name: /work in progress/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /working papers/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /publications/i })).toBeInTheDocument();
-    expect(
-      screen.getAllByRole("button", { name: /^(All|Work in Progress|Working Papers|Publications)$/i })
-        .map((button) => button.textContent)
-    ).toEqual(["Work in Progress", "Working Papers", "Publications", "All"]);
+    const group = await screen.findByRole("group", { name: "Show" });
+    const buttons = Array.from(group.querySelectorAll("button"));
+    expect(buttons.map((b) => b.textContent)).toEqual(["Journal news", "New papers", "All updates"]);
+    expect(buttons.map((b) => b.getAttribute("aria-pressed"))).toEqual(["true", "false", "false"]);
+    // The old tab names are gone.
+    expect(screen.queryByRole("button", { name: /^(All|Work in Progress|Working Papers|Publications)$/i }))
+      .not.toBeInTheDocument();
   });
 
-  it("defaults to Publications filtered to the RePEc Top-50 journals", async () => {
+  it("defaults to Journal news filtered to the RePEc Top-50 journals", async () => {
     mockFetch(page1);
 
     renderWithSWR(<NewsfeedContent />);
@@ -236,7 +233,7 @@ describe("NewsfeedContent", () => {
     expect(screen.getByRole("button", { name: "Remove RePEc Top-50 Journals (default)" })).toBeInTheDocument();
   });
 
-  it("switches from All to Publications", async () => {
+  it("switches from All updates to Journal news", async () => {
     setUrl("?tab=all");
     mockFetch(page1);
 
@@ -247,7 +244,7 @@ describe("NewsfeedContent", () => {
     });
 
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Publications" }));
+    await user.click(screen.getByRole("button", { name: "Journal news" }));
 
     await waitFor(() => {
       expect(global.fetch).toHaveBeenCalledWith(
@@ -388,32 +385,76 @@ describe("NewsfeedContent", () => {
     });
   });
 
-  it("writes the All tab explicitly so it survives reopening the URL", async () => {
+  it("writes All updates explicitly so it survives reopening the URL", async () => {
     mockFetch(page1);
     const user = userEvent.setup();
     renderWithSWR(<NewsfeedContent />);
 
-    await user.click(screen.getByRole("button", { name: "All" }));
+    await user.click(screen.getByRole("button", { name: "All updates" }));
 
     expect(mockReplace).toHaveBeenLastCalledWith(
       "/?tab=all&preset=repec_top50");
   });
 
-  it.each([
-    ["Working Papers", "working_paper"],
-    ["Work in Progress", "work_in_progress"],
-  ])("removes the landing journal restriction when switching to %s", async (label, status) => {
+  it("shows working papers and work in progress under New papers, without the landing journal list", async () => {
     mockFetch(page1);
     const user = userEvent.setup();
     renderWithSWR(<NewsfeedContent />);
 
-    await user.click(screen.getByRole("button", { name: label }));
+    await user.click(screen.getByRole("button", { name: "New papers" }));
+
+    await waitFor(() => {
+      expect(global.fetch).toHaveBeenCalledWith(
+        "/api/publications?page=1&per_page=20&status=working_paper%2Cwork_in_progress&event_type=new_paper"
+      );
+    });
+    expect(screen.getByRole("button", { name: "New papers" })).toHaveAttribute("aria-pressed", "true");
+    expect(mockReplace).toHaveBeenLastCalledWith("/?tab=new_papers");
+  });
+
+  it.each([
+    ["working_papers", "working_paper", "Working papers only"],
+    ["work_in_progress", "work_in_progress", "Work in progress only"],
+  ])("opens old ?tab=%s links on New papers, narrowed by a removable chip", async (tab, status, chip) => {
+    setUrl(`?tab=${tab}`);
+    mockFetch(page1);
+    const user = userEvent.setup();
+    renderWithSWR(<NewsfeedContent />);
 
     await waitFor(() => {
       expect(global.fetch).toHaveBeenCalledWith(
         `/api/publications?page=1&per_page=20&status=${status}&event_type=new_paper`
       );
     });
+    expect(screen.getByRole("button", { name: "New papers" })).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(screen.getByRole("button", { name: `Remove ${chip}` }));
+    await waitFor(() => {
+      expect(global.fetch).toHaveBeenCalledWith(
+        "/api/publications?page=1&per_page=20&status=working_paper%2Cwork_in_progress&event_type=new_paper"
+      );
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/?tab=new_papers");
+  });
+
+  it("narrows New papers to one stage from the filter drawer", async () => {
+    setUrl("?tab=new_papers");
+    mockFetch(page1);
+    const user = userEvent.setup();
+    renderWithSWR(<NewsfeedContent />);
+
+    await user.click(await screen.findByRole("button", { name: "Filters" }));
+    const drawer = screen.getByRole("dialog");
+    await user.click(within(drawer).getByRole("button", { name: "Working papers" }));
+
+    await waitFor(() => {
+      expect(global.fetch).toHaveBeenCalledWith(
+        "/api/publications?page=1&per_page=20&status=working_paper&event_type=new_paper"
+      );
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/?tab=working_papers");
+    expect(within(drawer).getByRole("button", { name: "Working papers" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Remove Working papers only" })).toBeInTheDocument();
   });
 
   it("reads ?tab=publications from URL and activates that tab", async () => {

@@ -1,10 +1,14 @@
 import {
   buildPublicationsUrl,
   defaultFeedUrl,
+  FEED_SECTIONS,
+  FEED_VIEWS,
   feedRequestFilters,
+  feedSection,
   filtersFromParams,
   MAX_SEARCH_CHARS,
   mergeTabFilters,
+  NEW_PAPER_STAGES,
   parseFeedView,
   parseTab,
   setFilterParams,
@@ -55,12 +59,74 @@ it("matches the homepage view the production monitor watches", () => {
   });
 });
 
-describe("For You / Following view", () => {
-  it("defaults to For You and reads feed=following", () => {
-    expect(parseFeedView(new URLSearchParams())).toBe("for_you");
+describe("feed labels", () => {
+  it("name whose papers in the tabs: Everyone, Following, Tracked papers", () => {
+    expect(FEED_VIEWS.map((v) => [v.key, v.label])).toEqual([
+      ["everyone", "Everyone"],
+      ["following", "Following"],
+      ["tracked", "Tracked papers"],
+    ]);
+  });
+
+  it("name the kind of update in the switch, with a single All", () => {
+    expect(FEED_SECTIONS.map((s) => [s.key, s.label])).toEqual([
+      ["publications", "Journal news"],
+      ["new_papers", "New papers"],
+      ["all", "All updates"],
+    ]);
+    const labels = [...FEED_VIEWS, ...FEED_SECTIONS].map((x) => x.label);
+    expect(labels.filter((l) => /^all\b/i.test(l))).toEqual(["All updates"]);
+  });
+
+  it("name the narrower stages with the words on the cards' status pills", () => {
+    expect(NEW_PAPER_STAGES).toEqual([
+      { tab: "working_papers", label: "Working papers", chip: "Working papers only" },
+      { tab: "work_in_progress", label: "Work in progress", chip: "Work in progress only" },
+    ]);
+  });
+});
+
+describe("kind of update (?tab=)", () => {
+  it("maps each switch choice to the API's event type and statuses", () => {
+    expect(mergeTabFilters({}, "publications")).toEqual({
+      event_type: "status_change", status: "revise_and_resubmit,accepted,published",
+    });
+    expect(mergeTabFilters({}, "new_papers")).toEqual({
+      event_type: "new_paper", status: "working_paper,work_in_progress",
+    });
+    expect(mergeTabFilters({}, "all")).toEqual({});
+  });
+
+  it("opens old Working Papers and Work in Progress links as New papers, narrowed as before", () => {
+    expect(parseTab("working_papers")).toBe("working_papers");
+    expect(parseTab("work_in_progress")).toBe("work_in_progress");
+    expect(feedSection("working_papers")).toBe("new_papers");
+    expect(feedSection("work_in_progress")).toBe("new_papers");
+    expect(mergeTabFilters({}, "working_papers")).toEqual({ event_type: "new_paper", status: "working_paper" });
+    expect(mergeTabFilters({}, "work_in_progress")).toEqual({ event_type: "new_paper", status: "work_in_progress" });
+  });
+
+  it("keeps Journal news (tab=publications) the default and unknown tabs on it", () => {
+    expect(parseTab(null)).toBe("publications");
+    expect(parseTab("nonsense")).toBe("publications");
+    expect(feedSection("publications")).toBe("publications");
+    expect(feedSection("all")).toBe("all");
+  });
+});
+
+describe("whose papers (?feed=)", () => {
+  it("defaults to Everyone and reads feed=following", () => {
+    expect(parseFeedView(new URLSearchParams())).toBe("everyone");
     expect(parseFeedView(new URLSearchParams("tab=all&feed=following"))).toBe("following");
-    expect(parseFeedView(new URLSearchParams("feed=nonsense"))).toBe("for_you");
-    expect(parseFeedView(new URLSearchParams("tab=all&feed=all"))).toBe("all");
+    expect(parseFeedView(new URLSearchParams("feed=nonsense"))).toBe("everyone");
+  });
+
+  it("opens old All links (feed=all) as Everyone without a preset, as All showed", () => {
+    const params = new URLSearchParams("tab=all&feed=all&preset=top20&q=trade");
+    expect(parseFeedView(params)).toBe("everyone");
+    expect(filtersFromParams(params)).toEqual({ search: "trade" });
+    // A bare feed=all link was every update, not the default Top-50 list.
+    expect(filtersFromParams(new URLSearchParams("feed=all"))).toEqual({});
   });
 
   it("maps old My Feed links (preset=following) to Following without keeping the preset", () => {
@@ -69,14 +135,15 @@ describe("For You / Following view", () => {
     expect(filtersFromParams(params)).toEqual({});
   });
 
-  it("keeps For You requests identical to the default feed", () => {
+  it("keeps Everyone requests identical to the default feed", () => {
     const params = new URLSearchParams();
-    const url = buildPublicationsUrl(1, 20, feedRequestFilters(filtersFromParams(params), parseTab(null), "for_you"));
+    const url = buildPublicationsUrl(1, 20, feedRequestFilters(filtersFromParams(params), parseTab(null), "everyone"));
     expect(url).toBe(defaultFeedUrl());
   });
 
-  it("drops the user's preset on All", () => {
-    expect(feedRequestFilters({ preset: "top5_and_field", search: "trade" }, "all", "all")).toEqual({
+  it("keeps the user's preset on Everyone", () => {
+    expect(feedRequestFilters({ preset: "top5_and_field", search: "trade" }, "all", "everyone")).toEqual({
+      preset: "top5_and_field",
       search: "trade",
     });
   });

@@ -73,7 +73,7 @@ function mockFetch({
     if (url.includes("/api/me/tracked-papers")) return json({ paper_ids: tracked, max: 500 });
     if (url.includes("preset=following")) return json(feed(followingItems));
     if (url.includes("preset=tracked")) return json(feed(trackedItems));
-    return json(feed([pub(1, "For You Paper")]));
+    return json(feed([pub(1, "Everyone Paper")]));
   });
 }
 
@@ -109,13 +109,13 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-describe("For You / Following tabs", () => {
+describe("Everyone / Following / Tracked papers tabs", () => {
   it("are hidden for signed-out visitors, whose feed is the default view", async () => {
     signedOut();
     mockFetch();
     renderFeed();
 
-    await screen.findByText("For You Paper");
+    await screen.findByText("Everyone Paper");
     expect(screen.queryByRole("tablist", { name: "Feed" })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Following" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /my feed/i })).not.toBeInTheDocument();
@@ -129,8 +129,8 @@ describe("For You / Following tabs", () => {
     mockFetch();
     renderFeed();
 
-    // They see For You under the prompt; nothing asks for the following preset.
-    await screen.findByText("For You Paper");
+    // They see Everyone under the prompt; nothing asks for the following preset.
+    await screen.findByText("Everyone Paper");
     expect(screen.getByText("Sign in to see updates from researchers you follow.")).toBeInTheDocument();
     expect(publicationCalls().every((c) => !c.url.includes("preset=following"))).toBe(true);
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
@@ -140,7 +140,7 @@ describe("For You / Following tabs", () => {
     expect(mockOpenLoginModal).toHaveBeenCalledTimes(1);
 
     // feed=following stays in the URL so Google's redirect comes back to it.
-    await user.click(screen.getByRole("button", { name: "All" }));
+    await user.click(screen.getByRole("button", { name: "All updates" }));
     await waitFor(() => expect(lastUrl().get("tab")).toBe("all"));
     expect(lastUrl().get("feed")).toBe("following");
   });
@@ -177,7 +177,7 @@ describe("For You / Following tabs", () => {
     expect(screen.queryByText(/sign in to see updates/i)).not.toBeInTheDocument();
     await waitFor(() => expect(mockReplace).toHaveBeenCalled());
     expect(lastUrl().has("feed")).toBe(false);
-    await user.click(screen.getByRole("button", { name: "All" }));
+    await user.click(screen.getByRole("button", { name: "All updates" }));
     await waitFor(() => expect(lastUrl().get("tab")).toBe("all"));
     expect(lastUrl().has("feed")).toBe(false);
   });
@@ -199,63 +199,58 @@ describe("For You / Following tabs", () => {
     signedIn();
     mockFetch();
     renderFeed();
-    await screen.findByText("For You Paper");
+    await screen.findByText("Everyone Paper");
 
-    const forYou = screen.getByRole("tab", { name: "For You" });
+    const everyone = screen.getByRole("tab", { name: "Everyone" });
     const followingTab = screen.getByRole("tab", { name: "Following" });
-    expect(forYou).toHaveAttribute("tabindex", "0");
+    expect(everyone).toHaveAttribute("tabindex", "0");
     expect(followingTab).toHaveAttribute("tabindex", "-1");
-    expect(forYou).toHaveAttribute("aria-controls", "feed-panel");
-    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", forYou.id);
+    expect(everyone).toHaveAttribute("aria-controls", "feed-panel");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", everyone.id);
 
     const user = userEvent.setup();
-    forYou.focus();
+    everyone.focus();
     await user.keyboard("{ArrowRight}");
     expect(followingTab).toHaveFocus();
     expect(followingTab).toHaveAttribute("aria-selected", "true");
     expect(followingTab).toHaveAttribute("tabindex", "0");
-    expect(forYou).toHaveAttribute("tabindex", "-1");
+    expect(everyone).toHaveAttribute("tabindex", "-1");
     expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", followingTab.id);
     await screen.findByText("Followed Paper");
 
-    const trackedTab = screen.getByRole("tab", { name: "Tracked" });
+    const trackedTab = screen.getByRole("tab", { name: "Tracked papers" });
     await user.keyboard("{ArrowRight}");
     expect(trackedTab).toHaveFocus();
     expect(trackedTab).toHaveAttribute("aria-selected", "true");
-
-    const allTab = screen.getByRole("tab", { name: "All" });
     await user.keyboard("{ArrowRight}");
-    expect(allTab).toHaveFocus();
-    expect(allTab).toHaveAttribute("aria-selected", "true");
-    await user.keyboard("{ArrowRight}");
-    expect(forYou).toHaveFocus();
-    expect(forYou).toHaveAttribute("aria-selected", "true");
+    expect(everyone).toHaveFocus();
+    expect(everyone).toHaveAttribute("aria-selected", "true");
     await user.keyboard("{ArrowLeft}");
-    expect(allTab).toHaveFocus();
+    expect(trackedTab).toHaveFocus();
     await user.keyboard("{Home}");
-    expect(forYou).toHaveFocus();
+    expect(everyone).toHaveFocus();
     await user.keyboard("{End}");
-    expect(allTab).toHaveFocus();
-    expect(allTab).toHaveAttribute("aria-selected", "true");
+    expect(trackedTab).toHaveFocus();
+    expect(trackedTab).toHaveAttribute("aria-selected", "true");
   });
 
   it("leave arrow keys with Alt, Ctrl or Meta to the browser", async () => {
     signedIn();
     mockFetch();
     renderFeed();
-    await screen.findByText("For You Paper");
+    await screen.findByText("Everyone Paper");
 
-    const forYou = screen.getByRole("tab", { name: "For You" });
-    forYou.focus();
+    const everyone = screen.getByRole("tab", { name: "Everyone" });
+    everyone.focus();
     for (const modifier of ["altKey", "ctrlKey", "metaKey"] as const) {
       for (const key of ["ArrowRight", "ArrowLeft", "Home", "End"]) {
         const event = new KeyboardEvent("keydown", { key, [modifier]: true, bubbles: true, cancelable: true });
-        forYou.dispatchEvent(event);
+        everyone.dispatchEvent(event);
         expect(event.defaultPrevented).toBe(false);
       }
     }
-    expect(forYou).toHaveFocus();
-    expect(forYou).toHaveAttribute("aria-selected", "true");
+    expect(everyone).toHaveFocus();
+    expect(everyone).toHaveAttribute("aria-selected", "true");
 
     // Without a modifier the same key still moves.
     const user = userEvent.setup();
@@ -267,17 +262,17 @@ describe("For You / Following tabs", () => {
     signedOut();
     mockFetch();
     renderFeed();
-    await screen.findByText("For You Paper");
+    await screen.findByText("Everyone Paper");
     expect(screen.queryByRole("tabpanel")).not.toBeInTheDocument();
   });
 
-  it("open on For You, the default view, for signed-in users", async () => {
+  it("open on Everyone, the default view, for signed-in users", async () => {
     signedIn();
     mockFetch();
     renderFeed();
 
-    await screen.findByText("For You Paper");
-    expect(screen.getByRole("tab", { name: "For You" })).toHaveAttribute("aria-selected", "true");
+    await screen.findByText("Everyone Paper");
+    expect(screen.getByRole("tab", { name: "Everyone" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("tab", { name: "Following" })).toHaveAttribute("aria-selected", "false");
     expect(screen.queryByRole("button", { name: /my feed/i })).not.toBeInTheDocument();
     expect(publicationCalls().map((c) => c.url)).toEqual([defaultFeedUrl()]);
@@ -288,7 +283,7 @@ describe("For You / Following tabs", () => {
     signedIn();
     mockFetch();
     renderFeed();
-    await screen.findByText("For You Paper");
+    await screen.findByText("Everyone Paper");
 
     const user = userEvent.setup();
     await user.click(screen.getByRole("tab", { name: "Following" }));
@@ -301,70 +296,57 @@ describe("For You / Following tabs", () => {
     expect(followingCall?.auth).toBeUndefined();
     // The user's own preset does not apply here, so its chip is hidden...
     expect(screen.queryByRole("button", { name: "Remove RePEc Top-50 Journals (default)" })).not.toBeInTheDocument();
-    // ...but it stays in the URL for when they go back to For You.
+    // ...but it stays in the URL for when they go back to Everyone.
     const url = new URLSearchParams((mockReplace.mock.calls.at(-1)![0] as string).split("?")[1]);
     expect(url.get("feed")).toBe("following");
     expect(url.get("preset")).toBe("repec_top50");
 
-    await user.click(screen.getByRole("tab", { name: "For You" }));
-    await screen.findByText("For You Paper");
+    await user.click(screen.getByRole("tab", { name: "Everyone" }));
+    await screen.findByText("Everyone Paper");
     const back = new URLSearchParams((mockReplace.mock.calls.at(-1)![0] as string).split("?")[1]);
     expect(back.has("feed")).toBe(false);
     expect(screen.getByRole("button", { name: "Remove RePEc Top-50 Journals (default)" })).toBeInTheDocument();
   });
 
-  it("show every update without a preset on All, and keep the preset for For You", async () => {
+  it("name whose papers the feed shows, with no All among them", async () => {
     signedIn();
     mockFetch();
     renderFeed();
-    await screen.findByText("For You Paper");
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["For You", "Following", "Tracked", "All"]);
-
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("tab", { name: "All" }));
-    await waitFor(() => {
-      expect(screen.getByRole("tab", { name: "All" })).toHaveAttribute("aria-selected", "true");
-      const last = publicationCalls().at(-1)!;
-      expect(last.url).toBe(
-        "/api/publications?page=1&per_page=20&status=revise_and_resubmit%2Caccepted%2Cpublished&event_type=status_change",
-      );
-    });
-    expect(publicationCalls().at(-1)!.auth).toBeUndefined();
-    expect(screen.queryByRole("button", { name: "Remove RePEc Top-50 Journals (default)" })).not.toBeInTheDocument();
-    const url = new URLSearchParams((mockReplace.mock.calls.at(-1)![0] as string).split("?")[1]);
-    expect(url.get("feed")).toBe("all");
-    expect(url.get("preset")).toBe("repec_top50");
-
-    await user.click(screen.getByRole("tab", { name: "For You" }));
-    expect(await screen.findByRole("button", { name: "Remove RePEc Top-50 Journals (default)" })).toBeInTheDocument();
-    const back = new URLSearchParams((mockReplace.mock.calls.at(-1)![0] as string).split("?")[1]);
-    expect(back.has("feed")).toBe(false);
+    await screen.findByText("Everyone Paper");
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Everyone", "Following", "Tracked papers"]);
   });
 
-  it("restore All from the URL after a refresh", async () => {
+  it("open old All links (feed=all) on Everyone without the preset, and drop feed=all", async () => {
     signedIn();
     setUrl("/?tab=all&feed=all&preset=top20");
     mockFetch();
     renderFeed();
 
-    await screen.findByText("For You Paper");
-    expect(screen.getByRole("tab", { name: "All" })).toHaveAttribute("aria-selected", "true");
+    await screen.findByText("Everyone Paper");
+    expect(screen.getByRole("tab", { name: "Everyone" })).toHaveAttribute("aria-selected", "true");
     expect(publicationCalls().map((c) => c.url)).toEqual(["/api/publications?page=1&per_page=20"]);
+    expect(screen.queryByRole("button", { name: /^Remove Top-20/ })).not.toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Journal news" }));
+    await waitFor(() => expect(lastUrl().get("tab")).toBe("publications"));
+    expect(lastUrl().has("feed")).toBe(false);
+    expect(lastUrl().has("preset")).toBe(false);
   });
 
-  it("fall back to For You on an All link for signed-out visitors", async () => {
+  it("open old All links on Everyone for signed-out visitors too", async () => {
     signedOut();
     setUrl("/?tab=publications&feed=all");
     mockFetch();
     renderFeed();
 
-    await screen.findByText("For You Paper");
+    await screen.findByText("Everyone Paper");
     expect(publicationCalls().map((c) => c.url)).toEqual([
       "/api/publications?page=1&per_page=20&status=revise_and_resubmit%2Caccepted%2Cpublished&event_type=status_change",
     ]);
-    expect(screen.queryByRole("tab", { name: "All" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "All" }));
+    await user.click(screen.getByRole("button", { name: "All updates" }));
     await waitFor(() => expect(mockReplace).toHaveBeenCalled());
     for (const [next] of mockReplace.mock.calls as [string][]) {
       expect(next).not.toContain("feed=");
@@ -434,7 +416,7 @@ describe("For You / Following tabs", () => {
   });
 });
 
-describe("Tracked tab", () => {
+describe("Tracked papers tab", () => {
   it("shows updates on tracked papers through the signed-in proxy", async () => {
     signedIn();
     setUrl("/?tab=all&feed=tracked");
@@ -442,7 +424,7 @@ describe("Tracked tab", () => {
     renderFeed();
 
     await screen.findByText("Tracked Paper");
-    expect(screen.getByRole("tab", { name: "Tracked" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Tracked papers" })).toHaveAttribute("aria-selected", "true");
     const calls = publicationCalls();
     expect(calls.every((c) => c.url.includes("preset=tracked"))).toBe(true);
     expect(calls.every((c) => c.url.startsWith("/api/me/feed?"))).toBe(true);
@@ -455,7 +437,7 @@ describe("Tracked tab", () => {
     mockFetch();
     renderFeed();
 
-    await screen.findByText("For You Paper");
+    await screen.findByText("Everyone Paper");
     expect(screen.getByText("Sign in to see updates on papers you track.")).toBeInTheDocument();
     expect(publicationCalls().every((c) => !c.url.includes("preset=tracked"))).toBe(true);
   });

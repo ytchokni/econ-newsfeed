@@ -60,7 +60,7 @@ function BookmarkIcon({ filled }: { filled: boolean }) {
 
 /**
  * Track one paper: its updates (status, title, new links) go into the weekly
- * digest and the Tracked feed. Track / Tracking, like Follow / Following
+ * digest and the Tracked papers feed. Track / Tracking, like Follow / Following
  * for researchers. Published papers have nothing left to track, so the button
  * shows there only to untrack.
  */
@@ -142,7 +142,7 @@ export default function TrackButton({
   const sizeClasses = size === "md" ? "px-3.5 py-1.5 text-sm" : "px-2.5 py-0.5 text-xs";
   const hint = isTracking
     ? "Stop tracking this paper"
-    : "Track this paper: get its updates in your weekly digest and Tracked feed";
+    : "Track this paper: get its updates in your weekly digest and Tracked papers feed";
 
   return (
     <span className="inline-flex items-center gap-2">
