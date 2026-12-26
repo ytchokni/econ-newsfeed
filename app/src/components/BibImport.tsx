@@ -3,6 +3,7 @@
 import { useCallback, useId, useRef, useState } from "react";
 import type { DragEvent } from "react";
 import { previewBibImport, trackPapers } from "@/lib/api";
+import { namesText } from "@/lib/author-list";
 import { slimBibtex } from "@/lib/bibtex-slim";
 import { statusPillConfig } from "@/lib/publication-utils";
 import type { BibImportMatch, BibImportPreview } from "@/lib/types";
@@ -294,7 +295,7 @@ function PreviewList({
                       </span>
                     )}
                     {m.paper.authors.length > 0 && (
-                      <span>{m.paper.authors.map((a) => a.last_name).join(", ")}</span>
+                      <span>{namesText(m.paper.authors.map((a) => a.last_name))}</span>
                     )}
                     {m.match === "similar_title" && <span className="italic">similar title</span>}
                     {m.review && <span className="italic">same title, no authors in the file to confirm</span>}

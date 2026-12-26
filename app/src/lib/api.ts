@@ -144,6 +144,18 @@ export function usePublication(id: number, fallbackData?: PublicationDetail) {
   );
 }
 
+/**
+ * The paper with its full author lists, for a list that was sent in part.
+ * Null (nothing to load yet) sends no request.
+ */
+export function useAllAuthors(paperId: number | null) {
+  return useSWR<PublicationDetail>(
+    paperId === null ? null : `/api/publications/${paperId}`,
+    fetchJson,
+    { revalidateOnFocus: false, revalidateOnReconnect: false, shouldRetryOnError: false },
+  );
+}
+
 function buildResearchersUrl(filters?: ResearcherFilters, page?: number) {
   // The API caps anonymous pages at 50 (API_MAX_PER_PAGE); ask for no more.
   const params = new URLSearchParams({ per_page: "50" });

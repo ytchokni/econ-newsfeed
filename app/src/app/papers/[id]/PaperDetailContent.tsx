@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { usePublication } from "@/lib/api";
-import { statusPillConfig, formatAuthor, safeHttpUrl } from "@/lib/publication-utils";
+import { statusPillConfig, safeHttpUrl } from "@/lib/publication-utils";
+import AuthorList, { CoauthorNames } from "@/components/AuthorList";
 import ErrorMessage from "@/components/ErrorMessage";
 import TrackButton from "@/components/TrackButton";
 import type { PublicationDetail } from "@/lib/types";
@@ -40,7 +41,6 @@ export default function PaperDetailContent({ id, initialData }: { id: number; in
     );
   }
 
-  const authors = publication.authors.map(formatAuthor);
   const venueYear = [publication.venue, publication.year].filter(Boolean).join(", ");
   const sourceUrl = safeHttpUrl(publication.source_url);
 
@@ -69,18 +69,12 @@ export default function PaperDetailContent({ id, initialData }: { id: number; in
       </h1>
 
       <p className="font-sans text-sm font-medium mb-1">
-        {authors.map((a, i) => (
-          <span key={a.id}>
-            {i > 0 && ", "}
-            <Link
-              href={`/researchers/${a.id}`}
-              prefetch={false}
-              className="text-[var(--link)] hover:underline"
-            >
-              {a.display}
-            </Link>
-          </span>
-        ))}
+        <AuthorList
+          paperId={publication.id}
+          authors={publication.authors}
+          separator=", "
+          linkClassName="text-[var(--link)] hover:underline"
+        />
       </p>
 
       {venueYear && (
@@ -159,7 +153,7 @@ export default function PaperDetailContent({ id, initialData }: { id: number; in
             All Authors
           </h2>
           <p className="font-sans text-sm text-[var(--text-secondary)]">
-            {publication.coauthors.map((ca) => ca.display_name).join(", ")}
+            <CoauthorNames paperId={publication.id} coauthors={publication.coauthors} />
           </p>
         </div>
       )}

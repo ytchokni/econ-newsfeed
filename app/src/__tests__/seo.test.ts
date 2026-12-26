@@ -272,3 +272,14 @@ describe("JSON-LD serialisation", () => {
     expect(websiteJsonLd(ORIGIN)).toMatchObject({ "@type": "WebSite", name: "Econ Newsfeed", url: `${ORIGIN}/` });
   });
 });
+
+describe("papers with hundreds of authors", () => {
+  it("names at most 50 of them in tags and JSON-LD", () => {
+    const authors = Array.from({ length: 920 }, (_, i) => ({
+      id: i + 1, first_name: "Ann", last_name: `Name${i + 1}`, affiliation: null,
+    }));
+    const big = paper({ authors });
+    expect((paperMetadata(big).openGraph as { authors: string[] }).authors).toHaveLength(50);
+    expect(paperJsonLd(big).author).toHaveLength(50);
+  });
+});

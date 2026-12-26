@@ -19,6 +19,7 @@ unchanged.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 # Exactly five journals count. Sister journals (AER: Insights, AER/AEA Papers
 # and Proceedings, JPE Micro/Macro, the AEJs) and look-alikes (Scottish /
@@ -90,9 +91,10 @@ def _alias_regex(alias: str) -> str:
     return " ".join(_split_tolerant(w) for w in alias.split())
 
 
-def _top5_names_regex() -> str:
+def _top5_names_regex(journals: Iterable[str] = tuple(TOP5_JOURNALS)) -> str:
     names: list[str] = []
-    for journal, aliases in TOP5_JOURNALS.items():
+    for journal in journals:
+        aliases = TOP5_JOURNALS[journal]
         full = aliases[0]
         abbr = _TOP5_ABBREVIATIONS[journal]
         variants = [*aliases, f"{full} {abbr}", f"{abbr} {full}"]
@@ -104,9 +106,15 @@ def _top5_names_regex() -> str:
 
 # A venue string may list several venues separated by semicolons
 # ("CEPR Discussion Paper 15539; The Review of Economic Studies").
-TOP5_VENUE_PATTERN = (
-    f"(^|;) *{_PREFIX}*(the )?{_top5_names_regex()}{_TAIL}* *(;|$)"
-)
+def _top5_venue_pattern(names: str) -> str:
+    return f"(^|;) *{_PREFIX}*(the )?{names}{_TAIL}* *(;|$)"
+
+
+TOP5_VENUE_PATTERN = _top5_venue_pattern(_top5_names_regex())
+# One pattern per journal, for telling the five apart (the journal rank).
+TOP5_JOURNAL_PATTERNS = {
+    journal: _top5_venue_pattern(_top5_names_regex([journal])) for journal in TOP5_JOURNALS
+}
 
 _NON_ALNUM = re.compile(r"[^a-z0-9;]+")
 _TOP5_RE = re.compile(TOP5_VENUE_PATTERN)

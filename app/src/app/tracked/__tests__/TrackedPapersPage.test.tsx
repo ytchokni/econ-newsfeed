@@ -18,6 +18,8 @@ jest.mock("@/lib/api", () => ({
   useCapabilities: jest.fn(),
   useNotificationPrefs: jest.fn(),
   useTrackedPaperDetails: jest.fn(),
+  useFollowing: () => ({ data: undefined }),
+  useAllAuthors: () => ({ data: undefined }),
 }));
 
 const rr: TrackedPaper = {

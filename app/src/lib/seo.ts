@@ -194,6 +194,9 @@ export function researcherJsonLd(r: ResearcherDetail, origin = getCanonicalOrigi
 
 // --- Papers ----------------------------------------------------------------
 
+/** Authors named in a page's tags and JSON-LD: a large collaboration has hundreds. */
+const MAX_LISTED_AUTHORS = 50;
+
 export function authorsShort(authors: Pick<Author, "first_name" | "last_name">[]): string {
   if (authors.length === 0) return "";
   if (authors.length === 1) return researcherName(authors[0]);
@@ -234,7 +237,7 @@ export function paperMetadata(p: PublicationDetail): Metadata {
       url: path,
       title: p.title,
       description,
-      authors: p.authors.map(researcherName),
+      authors: p.authors.slice(0, MAX_LISTED_AUTHORS).map(researcherName),
     }),
     twitter: twitterFor(p.title, description),
   };
@@ -253,7 +256,7 @@ export function paperJsonLd(p: PublicationDetail, origin = getCanonicalOrigin())
     mainEntityOfPage: url,
     name: p.title,
     headline: truncate(p.title, 110),
-    author: (p.authors ?? []).map((a) => ({
+    author: (p.authors ?? []).slice(0, MAX_LISTED_AUTHORS).map((a) => ({
       "@type": "Person",
       name: researcherName(a),
       url: absoluteUrl(`/researchers/${a.id}`, origin),

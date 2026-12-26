@@ -5,11 +5,13 @@ from unittest.mock import patch
 
 import pytest
 
+from backend.database.journal_names import display_venue
 from backend.database.repec_top50 import (
     REPEC_TOP50,
     REPEC_TOP50_RETRIEVED,
     REPEC_TOP50_SOURCE,
     is_repec_top50_venue,
+    repec_rank,
     repec_top50_venue_clause,
 )
 from backend.database.top_presets import TOP5_JOURNALS
@@ -196,3 +198,26 @@ def test_publications_endpoint_accepts_the_preset(client):
 
     assert response.status_code == 200
     assert search.call_args.kwargs["preset"] == "repec_top50"
+
+
+# --- repec_rank ---------------------------------------------------------------
+
+@pytest.mark.parametrize("rank, journal, aliases", REPEC_TOP50)
+def test_rank_follows_the_list_for_every_name_of_a_journal(rank, journal, aliases):
+    for name in (journal, *aliases, f"Forthcoming in the {journal}", f"{journal}, vol. 79(2), April 2024"):
+        assert repec_rank(name) == rank, name
+        assert repec_rank(display_venue(name)) == rank, name
+
+
+@pytest.mark.parametrize("venue, rank", [
+    ("CEPR Discussion Paper 15539; The Review of Economic Studies", 12),
+    ("Journal of Finance; Econometrica", 1),
+    ("Nature", None),
+    ("Journal of Political Economy Microeconomics", None),
+    ("Scottish Journal of Political Economy", None),
+    ("", None),
+    (None, None),
+])
+def test_rank_of_other_venues(venue, rank):
+    assert repec_rank(venue) == rank
+    assert is_repec_top50_venue(venue) == (rank is not None)

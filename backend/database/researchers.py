@@ -1342,7 +1342,10 @@ def get_bio_quote_sources(researcher_ids) -> dict[int, dict[str, str | None]]:
 
 
 def get_researcher_papers(researcher_id: int) -> list[dict]:
-    """Fetch papers for a researcher via papers JOIN authorship, ordered by discovered_at DESC.
+    """Fetch papers for a researcher via papers JOIN authorship, newest year first.
+
+    Papers without a year come last; ties go by title. Never by discovery
+    date: the API publishes this order, and when a paper was found is private.
 
     Returns list of dicts with keys:
     id, title, year, venue, source_url, discovered_at, status, draft_url,
@@ -1355,7 +1358,7 @@ def get_researcher_papers(researcher_id: int) -> list[dict]:
         FROM papers p
         JOIN authorship a ON a.publication_id = p.id
         WHERE a.researcher_id = %s
-        ORDER BY p.discovered_at DESC
+        ORDER BY NULLIF(p.year, '') DESC, p.title, p.id
         """,
         (researcher_id,),
     )

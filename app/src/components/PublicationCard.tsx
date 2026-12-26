@@ -3,7 +3,8 @@
 import { useState } from "react";
 import Link from "next/link";
 import type { Publication } from "@/lib/types";
-import { statusPillConfig, chipForStatus, formatAuthor } from "@/lib/publication-utils";
+import { statusPillConfig, chipForStatus } from "@/lib/publication-utils";
+import AuthorList, { CoauthorNames } from "./AuthorList";
 import Highlight from "./Highlight";
 import TrackButton from "./TrackButton";
 
@@ -48,7 +49,6 @@ export default function PublicationCard({
   highlight?: string[];
 }) {
   const [abstractOpen, setAbstractOpen] = useState(false);
-  const authors = publication.authors.map(formatAuthor);
 
   const isStatusChange = publication.event_type === "status_change";
   const paperVenue = publication.venue?.trim();
@@ -108,24 +108,14 @@ export default function PublicationCard({
 
       {/* Authors and venue */}
       <p className="mt-[7px] m-0 text-sm leading-normal text-[var(--ink2)]">
-        {authors.map((a, i) => (
-          <span key={a.id}>
-            {i > 0 && <span className="text-[var(--muted)]">{" · "}</span>}
-            <Link
-              href={`/researchers/${a.id}`}
-              prefetch={false}
-              className={primaryAuthorId != null && a.id === primaryAuthorId
-                ? "text-[var(--ink)] font-semibold hover:underline"
-                : "hover:underline"
-              }
-            >
-              <Highlight text={a.display} terms={highlight} />
-            </Link>
-            {a.affiliation && (
-              <span className="text-[var(--muted)]">{` (${a.affiliation})`}</span>
-            )}
-          </span>
-        ))}
+        <AuthorList
+          paperId={publication.id}
+          authors={publication.authors}
+          total={publication.author_count}
+          primaryAuthorId={primaryAuthorId}
+          highlight={highlight}
+          showAffiliation
+        />
         {!isStatusChange && venueYear && (
           <>
             <span className="text-[var(--muted)]">{"  ·  "}</span>
@@ -206,7 +196,12 @@ export default function PublicationCard({
       {publication.coauthors && publication.coauthors.length > 0 && (
         <p className="mt-1.5 text-xs text-[var(--muted)]">
           <span className="font-medium">All authors:</span>{" "}
-          <Highlight text={publication.coauthors.map((ca) => ca.display_name).join(", ")} terms={highlight} />
+          <CoauthorNames
+            paperId={publication.id}
+            coauthors={publication.coauthors}
+            total={publication.coauthor_count}
+            highlight={highlight}
+          />
         </p>
       )}
 
