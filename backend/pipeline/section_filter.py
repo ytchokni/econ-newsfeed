@@ -21,6 +21,13 @@ from backend.database.papers import normalize_title
 _HEADING_TAGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 _SKIP_TAGS = frozenset({"script", "style", "noscript", "template"})
 
+# "Conference and Seminar Presentations", "Paper discussions": talks given and
+# papers discussed, not papers written.
+_TALKS = (r"(?:(?:selected|recent|upcoming|invited|past)\s+)*(?:conferences?|seminars?|workshops?)"
+          r"(?:\s*(?:&|and|/|,)\s*(?:conferences?|seminars?|workshops?))*\s+(?:presentations?|talks?)"
+          r"|(?:upcoming|invited)\s+(?:presentations?|talks?)|(?:papers?|conference)\s+discussions?")
+_TALKS_LABEL_RE = re.compile(_TALKS, re.IGNORECASE)
+
 # Press coverage, interviews, op-eds and blog posts. Not "News": personal
 # pages announce their new papers there ("News: new working paper ...").
 MEDIA_HEADING_RE = re.compile(
@@ -30,10 +37,12 @@ MEDIA_HEADING_RE = re.compile(
     r"|news\s*(?:&|and)\s*media|media\s*(?:&|and)\s*(?:news|press)"
     # Swedish, Norwegian, Danish, Finnish, German, French, Spanish, Italian, Dutch
     r"|i\s+media(?:n|et)?|medier|mediassa|presse(?:mitteilungen)?|medien|in\s+den\s+medien"
-    r"|dans\s+les\s+m[ée]dias|en\s+los\s+medios|prensa|stampa|in\s+de\s+media|pers"
+    r"|columnas?\s+de\s+opini[óo]n|dans\s+les\s+m[ée]dias|en\s+los\s+medios|prensa|stampa|in\s+de\s+media|pers"
     # Cristin profiles (uib.no and other Norwegian universities) list talks
     # and outreach under these category headings next to "Academic article".
     r"|media\s+feature\s+articles?|(?:conference\s+)?lectures?|conference\s+posters?|other\s+presentations?"
+    # Talks and discussions of other people's papers on personal pages.
+    r"|" + _TALKS +
     r"|popular\s+scien(?:ce|tific)\s+articles?|editorial\s*/\s*leader\s+articles?"
     r"|letters?\s+to\s+the\s+editor|journal\s+reviews?|master[\'’]?s\s+thes[ie]s"
     # Course lists ("Teaching: Dynamic Optimization workshops (PhD)").
@@ -81,12 +90,15 @@ def _page_sections(raw_html: str) -> tuple[str, list[tuple[int, str, str]]]:
 
     Boundaries are h1-h6 headings outside site chrome, and standalone
     publication labels (a bold or paragraph element holding only
-    "Working Papers"), which end a media section the way a heading does.
+    "Working Papers"), which end a media section the way a heading does. A
+    bold "Conference Presentations" line also opens a talks section; the next
+    bold line of any kind closes it.
     """
     soup = BeautifulSoup(raw_html, "html.parser")
     parts: list[str] = []
     bounds: list[tuple[int, str, str]] = []
     length = 0
+    in_talks = False  # inside a talks section opened by a bold label
     seen_headings: set[int] = set()
     for node in soup.find_all(string=True):
         if node.parent is None:
@@ -104,12 +116,22 @@ def _page_sections(raw_html: str) -> tuple[str, list[tuple[int, str, str]]]:
                     kind = ("media" if _is_media_heading(label)
                             else "publications" if _is_publications_label(label) else "other")
                     bounds.append((length, label, kind))
+                    in_talks = False
             continue
         raw = str(node).strip()
         if (not in_chrome and raw and len(raw) <= _LABEL_MAX_CHARS
-                and _clean_label(node.parent.get_text(" ", strip=True)) == _clean_label(raw)
-                and _is_publications_label(raw)):
-            bounds.append((length, raw, "publications"))
+                and _clean_label(node.parent.get_text(" ", strip=True)) == _clean_label(raw)):
+            bold = any(p.name in ("b", "strong") for p in node.parents)
+            if _is_publications_label(raw):
+                bounds.append((length, raw, "publications"))
+                in_talks = False
+            elif bold and _TALKS_LABEL_RE.fullmatch(_clean_label(raw)):
+                bounds.append((length, raw, "media"))
+                in_talks = True
+            elif bold and in_talks:
+                # Any other bold line may head the next section.
+                bounds.append((length, raw, "other"))
+                in_talks = False
         text = normalize_title(str(node))
         if text:
             parts.append(text)
@@ -159,3 +181,63 @@ def drop_media_items(pubs: list[dict], raw_html: str | None, url: str = "") -> l
             continue
         kept.append(pub)
     return kept
+
+
+_BLOCK_TAGS = ("li", "p", "tr", "dd", "dt")
+_EDITORIAL_STATUSES = frozenset({"accepted", "revise_and_resubmit", "reject_and_resubmit"})
+_DECISION_RE = re.compile(
+    r"\br\s*&\s*r\b|\b(?:revis(?:e|ed|ion)|reject(?:ed|ion)?)\s*(?:and|&)\s*resubmi\w*"
+    r"|\brevisions?\s+requested\b|\bconditional(?:ly)?\s+accept\w*|\b(?:accepted|forthcoming|in\s+press)\b",
+    re.IGNORECASE)
+# Words before a decision that make its block an entry of its own; a status
+# line above a title ("Revise and resubmit, Journal of X") has none.
+_ENTRY_WORDS = 5
+
+
+def drop_neighbour_decisions(pubs: list[dict], raw_html: str | None, url: str = "") -> list[dict]:
+    """pubs with an editorial status taken from the entry above cleared.
+
+    The flattened text runs entries together: "Geography and the Technique
+    Effect ... Download (revise and resubmit, Canadian Journal of Economics)
+    Sample Bias in Decompositions ..." gave the second paper the first one's
+    R&R. In the HTML each is a list item. A status is dropped (with its venue)
+    when the title's own li/p/tr block states no decision and the block just
+    before it is another entry that ends in one. A status line of its own
+    above the title is kept, and so is a title found in several places.
+    """
+    claimed = [p for p in pubs if p.get("status") in _EDITORIAL_STATUSES and p.get("title")]
+    if not claimed or not raw_html:
+        return pubs
+    try:
+        soup = BeautifulSoup(raw_html, "html.parser")
+        blocks = [b for b in soup.find_all(_BLOCK_TAGS) if not b.find(_BLOCK_TAGS)]
+        texts = [" ".join(b.get_text(" ", strip=True).split()) for b in blocks]
+        norms = [normalize_title(t) for t in texts]
+    except Exception as e:  # a filter: never block saving the page
+        logging.warning("Could not read entries of %s: %s", url, e)
+        return pubs
+    cleared = set()
+    for pub in claimed:
+        needle = normalize_title(pub["title"])
+        at = [i for i, n in enumerate(norms) if needle and needle in n]
+        if len(at) != 1 or at[0] == 0:
+            continue
+        i = at[0]
+        own = re.sub(re.escape(pub["title"]), " ", texts[i], flags=re.IGNORECASE)
+        if blocks[i - 1].parent is not blocks[i].parent or _DECISION_RE.search(own):
+            continue
+        # A decision on a line of its own below the title belongs to it.
+        if i + 1 < len(texts) and _starts_with_decision(texts[i + 1]):
+            continue
+        found = list(_DECISION_RE.finditer(texts[i - 1]))
+        if found and len(texts[i - 1][:found[-1].start()].split()) >= _ENTRY_WORDS:
+            logging.info("Cleared %s of %r on %s: the decision is the entry above's", pub["status"], pub["title"], url)
+            cleared.add(id(pub))
+    if not cleared:
+        return pubs
+    return [dict(p, status=None, venue=None) if id(p) in cleared else p for p in pubs]
+
+
+def _starts_with_decision(text: str) -> bool:
+    m = _DECISION_RE.search(text)
+    return m is not None and len(text[:m.start()].split()) < _ENTRY_WORDS

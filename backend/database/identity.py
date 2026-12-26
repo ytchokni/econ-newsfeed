@@ -231,6 +231,17 @@ def _surname_match(sa: list[str], sb: list[str], *, strong: bool) -> bool:
             and (longer[-len(shorter):] == shorter or longer[:len(shorter)] == shorter))
 
 
+_QUOTED_NICKNAME = re.compile(r'^(.*?)["“”]\s*([^\W\d_][^"“”]*?)\s*["“”](.*)$')
+
+
+def _nickname_forms(first_name: str) -> list[str]:
+    """'Bernard J. "Jim"' goes by either name: ['Bernard J.', 'Jim']."""
+    m = _QUOTED_NICKNAME.match(first_name or "")
+    if not m or not (m.group(1) + m.group(3)).strip():
+        return [first_name]
+    return [" ".join((m.group(1) + " " + m.group(3)).split()), m.group(2)]
+
+
 def same_person(first_a: str, last_a: str, first_b: str, last_b: str, *, strong: bool = False) -> bool:
     """True if two stored names plausibly belong to one person.
 
@@ -239,6 +250,9 @@ def same_person(first_a: str, last_a: str, first_b: str, last_b: str, *, strong:
     "M." Perez Alaniz, "Maia" Guell/Güell, "Xuan S." Tam / "Xuan" S. Tam.
     Never: "Marcel"/"Quinn" Fafchamps, "Stephen A."/"Stephen L." Ross, "Erik"/"F. C." Stam.
     """
+    forms_a, forms_b = _nickname_forms(first_a), _nickname_forms(first_b)
+    if len(forms_a) > 1 or len(forms_b) > 1:
+        return any(same_person(a, last_a, b, last_b, strong=strong) for a in forms_a for b in forms_b)
     ga, sa = split_name(first_a, last_a)
     gb, sb = split_name(first_b, last_b)
     if not sa or not sb:

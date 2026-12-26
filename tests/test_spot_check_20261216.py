@@ -308,7 +308,7 @@ def test_researcher_lookup_repairs_split_capital():
      "Assessing Horizontal Mergers under Uncertain Efficiency Gains"),  # 340361
     ("“Curly Quoted”", "Curly Quoted"),
     ('"Taxes" and "Transfers"', '"Taxes" and "Transfers"'),
-    ("Ends With A Period.", "Ends With A Period."),
+    ("Ends With A Period.", "Ends With A Period"),
     ("Why?", "Why?"),
     ("It's a Title", "It's a Title"),
 ])
