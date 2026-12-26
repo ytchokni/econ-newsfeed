@@ -831,7 +831,18 @@ def _stands_on_page(name: str, page: _PageText) -> bool:
     return re.search(rf'(?<!\w){re.escape(" ".join(name.split()).casefold())}(?!\w)', page.raw) is not None
 
 
-def split_run_together(byline: list, owners: list[dict], page: _PageText) -> list:
+_NAME_PARTICLES = frozenset("van von der den de del della di da dos das du la le el al bin ibn ben ter ten zu zur af av".split())
+
+
+def _full_personal_name(given: str, last: str, known: bool = False) -> bool:
+    """A given name written out and a surname: not "L. van", "S. S." or "der
+    Werf". Initials ("N. Woessmann") only for a known author of the paper."""
+    first, surname = _norm_text(given).split(), _norm_text(last).split()
+    return (bool(first) and bool(surname) and (known or len(first[0]) >= 3) and len(surname[-1]) >= 3
+            and first[0] not in _NAME_PARTICLES and surname[-1] not in _NAME_PARTICLES)
+
+
+def split_run_together(byline: list, owners: list[dict], page: _PageText, others: list | None = None) -> list:
     """byline with several people read as one name taken apart.
 
     ["Vasiliki Fouka Elias Dinas", "Alain Schlaepfer"] from "(with Elias Dinas
@@ -840,27 +851,38 @@ def split_run_together(byline: list, owners: list[dict], page: _PageText) -> lis
     name and every word belongs to a shorter name the page does show, or to
     the owner's ("Vasiliki Fouka": any given name before the owner's surname,
     as the page itself does not name the owner in a "with ..." byline).
+
+    A page that writes "Rossel Flores, Luis Eduardo" also shows the two halves
+    of one name apart, so one part must be the owner or an author the paper
+    has separately (the rest of the byline, or others: (given, surname)
+    pairs), and every part a full personal name.
     """
+    known = {(_norm_text(b[0]), _norm_text(b[1])) for b in [*byline, *(others or [])] if b}
     out = []
     for b in byline:
         words = f"{b[0]} {b[1]}".split() if b else []
         if len(words) < 4 or not page.judged or _stands_on_page(' '.join(words), page):
             out.append(b)
             continue
-        people, at = [], 0
+        people, at, evidence = [], 0, False
         while at < len(words):
             owner = next((o for o in owners if at + 1 < len(words) and o.get('last_name')
                           and _norm_text(words[at + 1]) == _norm_text(o['last_name'])), None)
             if owner:
                 people.append((owner['first_name'], owner['last_name'], False))
+                evidence = True
                 at += 2
                 continue
             end = next((e for e in range(len(words), at + 1, -1) if _stands_on_page(' '.join(words[at:e]), page)), None)
             if end is None:
                 break
             people.append((' '.join(words[at:end - 1]), words[end - 1], False))
+            evidence = evidence or (_norm_text(people[-1][0]), _norm_text(people[-1][1])) in known
             at = end
-        if at < len(words) or len(people) < 2:
+        if (at < len(words) or not evidence or not all(
+                    _full_personal_name(p[0], p[1], (_norm_text(p[0]), _norm_text(p[1])) in known) for p in people)
+                or len({(_norm_text(p[0]), _norm_text(p[1])) for p in people}) < 2
+                or _stands_on_page(f"{b[1]}, {b[0]}", page) or _stands_on_page(f"{b[1]} {b[0]}", page)):
             out.append(b)
             continue
         logging.info("Split byline %r into %s", b[:2], [f"{p[0]} {p[1]}" for p in people])
@@ -1136,7 +1158,8 @@ class PaperSaver:
                     # Authors the paper already has, from this page or others:
                     # "C. Gibbs" here is the "Chris Gibbs" another page listed.
                     existing = [] if is_new else _paper_authors(cursor, publication_id)
-                    byline = split_run_together(_pub_byline(pub['authors']), owners, page)
+                    byline = split_run_together(_pub_byline(pub['authors']), owners, page,
+                                                [(e['first_name'], e['last_name']) for e in existing])
                     byline = unreverse_byline(byline, existing, page)
                     for idx, why in phantom_byline_positions(byline, owners, url).items():
                         rest = fused_remainder(byline, idx, owners) if why == 'fused' else None

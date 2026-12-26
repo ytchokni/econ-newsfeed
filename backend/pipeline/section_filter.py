@@ -192,6 +192,11 @@ _DECISION_RE = re.compile(
 # Words before a decision that make its block an entry of its own; a status
 # line above a title ("Revise and resubmit, Journal of X") has none.
 _ENTRY_WORDS = 5
+# Wording that gives an entry a decision of its own, compared without spaces
+# ("Revise and Resub mit, Review of ...", "Second revision submitted, Demography").
+_OWN_DECISION = re.compile(r"r&r|resubmi|revisions?(?:submitted|requested)|(?:minor|major)revision|accepted|forthcoming|inpress")
+# An entry's lines after its title that are read for its own decision.
+_ENTRY_BLOCKS = 4
 
 
 def drop_neighbour_decisions(pubs: list[dict], raw_html: str | None, url: str = "") -> list[dict]:
@@ -203,7 +208,10 @@ def drop_neighbour_decisions(pubs: list[dict], raw_html: str | None, url: str = 
     R&R. In the HTML each is a list item. A status is dropped (with its venue)
     when the title's own li/p/tr block states no decision and the block just
     before it is another entry that ends in one. A status line of its own
-    above the title is kept, and so is a title found in several places.
+    above the title is kept, and so is a title found in several places. So is
+    a decision on one of the lines below the title ("Tariffs and Retaliation"
+    / authors / "IMF Economic Review, forthcoming"), and a journal the entry
+    above does not name.
     """
     claimed = [p for p in pubs if p.get("status") in _EDITORIAL_STATUSES and p.get("title")]
     if not claimed or not raw_html:
@@ -217,6 +225,7 @@ def drop_neighbour_decisions(pubs: list[dict], raw_html: str | None, url: str = 
         logging.warning("Could not read entries of %s: %s", url, e)
         return pubs
     cleared = set()
+    titles = [t for t in (normalize_title(p.get("title") or "") for p in pubs) if len(t) >= 12]
     for pub in claimed:
         needle = normalize_title(pub["title"])
         at = [i for i, n in enumerate(norms) if needle and needle in n]
@@ -224,10 +233,17 @@ def drop_neighbour_decisions(pubs: list[dict], raw_html: str | None, url: str = 
             continue
         i = at[0]
         own = re.sub(re.escape(pub["title"]), " ", texts[i], flags=re.IGNORECASE)
-        if blocks[i - 1].parent is not blocks[i].parent or _DECISION_RE.search(own):
+        if blocks[i - 1].parent is not blocks[i].parent or _own_decision(own):
             continue
-        # A decision on a line of its own below the title belongs to it.
-        if i + 1 < len(texts) and _starts_with_decision(texts[i + 1]):
+        rest = []
+        for j in range(i + 1, min(i + 1 + _ENTRY_BLOCKS, len(texts))):
+            if any(t != needle and t in norms[j] for t in titles):
+                break
+            rest.append(texts[j])
+        if any(_own_decision(t) for t in rest):
+            continue
+        venue = normalize_title(pub.get("venue") or "")
+        if venue and venue not in norms[i - 1]:
             continue
         found = list(_DECISION_RE.finditer(texts[i - 1]))
         if found and len(texts[i - 1][:found[-1].start()].split()) >= _ENTRY_WORDS:
@@ -238,6 +254,5 @@ def drop_neighbour_decisions(pubs: list[dict], raw_html: str | None, url: str = 
     return [dict(p, status=None, venue=None) if id(p) in cleared else p for p in pubs]
 
 
-def _starts_with_decision(text: str) -> bool:
-    m = _DECISION_RE.search(text)
-    return m is not None and len(text[:m.start()].split()) < _ENTRY_WORDS
+def _own_decision(text: str) -> bool:
+    return _OWN_DECISION.search(re.sub(r"\s+", "", text).casefold()) is not None

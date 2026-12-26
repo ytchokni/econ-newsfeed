@@ -242,6 +242,13 @@ def test_a_decision_in_the_entry_above_is_not_this_papers():  # 317017
     # A status line of its own above or below the title
     "<p>Revise and resubmit, Canadian Journal of Economics</p><p>Sample Bias in Decompositions</p>",
     "<p>An older paper of mine with friends, forthcoming</p><p>Sample Bias in Decompositions</p><p>Revise and resubmit, CJE</p>",
+    # Read as the neighbour's by the first version of the rule (production dry run)
+    f"<ul>{GEOGRAPHY}<li>Sample Bias in Decompositions. January 2026. Revise and Resub mit, Canadian Journal of Economics</li></ul>",
+    f"<ul>{GEOGRAPHY}<li>Sample Bias in Decompositions. Second revision submitted, Canadian Journal of Economics</li></ul>",
+    "<div><p>Hedging and Global Cycles of Trade, Journal of Monetary Economics, forthcoming</p>"
+    "<p>Sample Bias in Decompositions</p><p>N. Najjar and K. Andrew</p><p>Canadian Journal of Economics, forthcoming</p></div>",
+    # The entry above names another journal
+    "<ul><li>Hedging and Global Cycles of Trade, Journal of Monetary Economics, forthcoming</li><li>Sample Bias in Decompositions</li></ul>",
     # One block for the whole list: cannot tell
     "<p>Geography and the Technique Effect with Kevin Andrew (R&amp;R)<br>Sample Bias in Decompositions</p>",
 ])

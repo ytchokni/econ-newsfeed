@@ -19,6 +19,9 @@ PAGE = ("Research Journal Articles Recognition of Collective Victimhood and Outg
         "Political Science Review. Nationalist Education (with Karmen Misiou and Harris Mylonas). Maria Garcia Lopez Ruiz.")
 
 
+FILLER = " Working papers and publications." * 8   # shorter pages are not judged
+
+
 def page(text):
     p = _PageText(None, "")
     p._text, p._raw, p._judged = _norm_text(text), " ".join(text.split()).casefold(), True
@@ -58,9 +61,40 @@ def test_a_long_name_stays_whole(first, last):
     assert split_run_together(byline, FOUKA, page(PAGE)) is byline
 
 
+@pytest.mark.parametrize("name, text", [
+    (("L.", "van der Werf"), "van der Werf, L. van (2020). der Werf"),
+    (("L. E.", "Rossel Flores"), "Rossel Flores L. E."),
+    (("Luis Eduardo", "Rossel Flores"), "Rossel Flores, Luis Eduardo"),
+    (("Thomas J.", "J. Holmes"), "Thomas J. and J. Holmes"),
+    (("Del Boca", "Del Boca"), "Del Boca, D."),
+    (("NCD Risk", "Factor Collaboration"), "NCD Risk. Factor Collaboration"),
+])
+def test_one_persons_long_name_is_not_two_people(name, text):
+    """All cut in two by the first version of the rule (production dry run)."""
+    byline = [(*name, False), ("Anna", "Smith", False)]
+    assert split_run_together(byline, FOUKA, page(text + FILLER), [name, ("Bo", "Lee")]) is byline
+
+
+def test_a_run_together_co_author_is_split_when_the_paper_has_one_of_them():
+    byline = [("Mina Cikara", "Marco Tabellini", False)]
+    text = page("with Mina Cikara and Marco Tabellini" + FILLER)
+    assert split_run_together(byline, [], text) is byline
+    assert names(split_run_together(byline, [], text, [("Marco", "Tabellini")])) == ["Mina Cikara", "Marco Tabellini"]
+
+
+def test_initials_are_split_only_into_known_authors():
+    byline = [("N. Woessmann", "S.O. Becker", False)]
+    text = page("Becker (with N. Woessmann, S.O. Becker)" + FILLER)
+    both = [("N.", "Woessmann"), ("S.O.", "Becker")]
+    assert names(split_run_together(byline, [], text, both)) == ["N. Woessmann", "S.O. Becker"]
+    assert split_run_together(byline, [], text, both[:1]) is byline
+
+
 def test_formal_and_everyday_greek_names_are_one_person():
     assert same_person("Vicky", "Fouka", "Vasiliki", "Fouka")
     assert not same_person("Anastasia", "Fouka", "Vasiliki", "Fouka")
+    # Two researchers, each with pages of their own
+    assert not same_person("George", "Georgiadis", "Georgios", "Georgiadis")
 
 
 def test_search_finds_a_researcher_under_either_form_of_the_name():

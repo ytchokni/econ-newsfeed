@@ -235,8 +235,11 @@ def _urls_of_papers(ids) -> dict[int, set[str]]:
 
 def invented_owner_names() -> dict:
     """paper_saver.invented_owner_positions over stored papers. A record is
-    judged on every page that lists the paper: one page that has the name, or
-    that is not stored, keeps it, and so does OpenAlex listing it."""
+    judged on every page the paper was read from: a page that has the name, is
+    not stored, or no longer lists the paper keeps it (Jihee Kim's page
+    dropped the papers with Juho Kim, so his name is missing for another
+    reason), and so does OpenAlex listing it or a second author with that
+    surname."""
     owners_of: dict[str, list[dict]] = collections.defaultdict(list)
     tracked = set()
     for r in fetch_all("""SELECT ru.url, r.id, r.first_name, r.last_name FROM researcher_urls ru
@@ -262,20 +265,42 @@ def invented_owner_names() -> dict:
                                        "owner_on_paper": any(x["id"] == same[0]["id"] for x in people)})
     texts = {u: _page_text(body) for u, body in _pages({u for c in candidates for u in c["urls"]}, "content")}
     openalex = rsc19._openalex_authors({c["paper"] for c in candidates})
-    todo, held = [], []
+    titles: dict[int, str] = {}
+    for chunk in rri._chunks(sorted({c["paper"] for c in candidates})):
+        titles.update({r["id"]: r["title"] for r in fetch_all(
+            f"SELECT id, title FROM papers WHERE id IN ({_ph(chunk)})", tuple(chunk))})
+    todo, held, unlisted = [], [], []
+    evidence: collections.Counter = collections.Counter()
     for c in candidates:
         byline = [(c["a"]["first_name"], c["a"]["last_name"], False)]
         if not all(u in texts and invented_owner_positions(byline, [c["o"]], u, texts[u]) for u in c["urls"]):
             continue
-        confirmed = any(rsc19._same_display_name(c["name"], n) for n in openalex.get(c["paper"], []))
-        (held if confirmed else todo).append({k: c[k] for k in ("paper", "drop", "name", "owner", "owner_name",
-                                                                "owner_on_paper")})
+        known = openalex.get(c["paper"], [])
+        surname = _norm_text(c["a"]["last_name"]).split()
+        namesakes = sum(1 for n in known if _norm_text(n).split()[-len(surname):] == surname)
+        confirmed = namesakes > 1 or any(rsc19._same_display_name(c["name"], n) for n in known)
+        title = " ".join(_norm_text(titles.get(c["paper"])).split())
+        listed = bool(title) and all(title in " ".join(texts[u].text.split()) for u in c["urls"])
+        evidence[("listed" if listed else "not listed",
+                  "OpenAlex has the name" if confirmed else "OpenAlex has one namesake" if namesakes == 1
+                  else "OpenAlex has none" if known else "no OpenAlex data")] += 1
+        row = {k: c[k] for k in ("paper", "drop", "name", "owner", "owner_name", "owner_on_paper")}
+        (held if confirmed else todo if listed else unlisted).append(dict(row, single=namesakes == 1))
+    # A real co-author of the owner on one paper is one on their others too.
+    real = {(t["drop"], t["owner"]) for t in held}
+    held += [t for t in todo if (t["drop"], t["owner"]) in real]
+    todo = [t for t in todo if (t["drop"], t["owner"]) not in real]
     people = _people({t["drop"] for t in todo})
     rows_of: dict[int, list[dict]] = collections.defaultdict(list)
     for t in todo:
         rows_of[t["drop"]].append(t)
-    merges, unlinks = [], []
+    merges, unlinks, review = [], [], []
     for rid, rows in rows_of.items():
+        # "Molly Lambert" on Peter Lambert's page may be a relative; a guess
+        # mostly keeps the initial. Without OpenAlex the record stays.
+        if not any(t["single"] for t in rows) and _norm_text(rows[0]["name"])[:1] != _norm_text(rows[0]["owner_name"])[:1]:
+            review += rows
+            continue
         if len({t["owner"] for t in rows}) == 1 and people[rid]["n_pubs"] == len({t["paper"] for t in rows}):
             merges.append({"keep": rows[0]["owner"], "dup": rid, "keep_name": rows[0]["owner_name"],
                            "dup_name": rows[0]["name"], "papers": len(rows)})
@@ -285,8 +310,14 @@ def invented_owner_names() -> dict:
                                                       f"{m['keep']} {m['keep_name']!r}")
     _sample("invented_owner_names_unlinked", unlinks,
             lambda t: f"paper {t['paper']}: drop {t['drop']} {t['name']!r} (owner {t['owner_name']!r})")
+    _sample("invented_owner_names_review", review, lambda t: f"paper {t['paper']}: keep {t['drop']} {t['name']!r}, another "
+                                                             f"initial and no OpenAlex data (owner {t['owner_name']!r})")
     _sample("invented_owner_names_held", held, lambda t: f"paper {t['paper']}: keep {t['drop']} {t['name']!r}, "
                                                          f"OpenAlex lists it (owner {t['owner_name']!r})")
+    _sample("invented_owner_names_unlisted", unlisted, lambda t: f"paper {t['paper']}: keep {t['drop']} {t['name']!r}, "
+                                                                 f"no longer on the page (owner {t['owner_name']!r})")
+    for key, n in sorted(evidence.items()):
+        log.info("    evidence: %s, %s: %d", *key, n)
     for m in merges:
         rri._write(f"merge {m['dup']} -> {m['keep']}",
                    lambda cur, m=m: rri._merge_with_backup(cur, m["keep"], m["dup"]))
@@ -294,7 +325,8 @@ def invented_owner_names() -> dict:
         rri._write(f"authorship {t['paper']}/{t['drop']}",
                    lambda cur, t=t: _delete_authorship(cur, t["paper"], t["drop"]))
     return {"checked": len(candidates), "merges": len(merges), "papers_merged": sum(m["papers"] for m in merges),
-            "unlinked": len(unlinks), "held_openalex": len(held)}
+            "unlinked": len(unlinks), "held_openalex": len(held), "held_unlisted": len(unlisted),
+            "held_initial": len(review)}
 
 
 def _retitle(key: str, wanted: list[dict]) -> dict:
@@ -396,6 +428,12 @@ def run_together_names() -> dict:
     for chunk in rri._chunks(sorted(records)):
         rows += fetch_all(f"SELECT publication_id AS p, researcher_id AS r FROM authorship WHERE researcher_id IN "
                           f"({_ph(chunk)})", tuple(chunk))
+    separately: dict[int, list[tuple[str, str]]] = collections.defaultdict(list)
+    for chunk in rri._chunks(sorted({r["p"] for r in rows})):
+        for a in fetch_all(f"""SELECT a.publication_id AS p, r.first_name, r.last_name FROM authorship a
+                               JOIN researchers r ON r.id = a.researcher_id
+                               WHERE a.publication_id IN ({_ph(chunk)})""", tuple(chunk)):
+            separately[a["p"]].append((a["first_name"], a["last_name"]))
     urls = _urls_of_papers({r["p"] for r in rows})
     owners: dict[str, list[dict]] = collections.defaultdict(list)
     for o in fetch_all("""SELECT ru.url, r.id, r.first_name, r.last_name FROM researcher_urls ru
@@ -411,7 +449,7 @@ def run_together_names() -> dict:
         for r in by_url[url]:
             who = records[r["r"]]
             byline = [(who["first_name"], who["last_name"], False)]
-            parts = split_run_together(byline, owners.get(url, []), page)
+            parts = split_run_together(byline, owners.get(url, []), page, separately[r["p"]])
             if parts is not byline:
                 split.setdefault((r["p"], r["r"]), parts)
     todo, held = [], []
@@ -484,9 +522,10 @@ def article_variants() -> dict:
 
 def preprint_years() -> dict:
     """Accepted and published papers whose identifier is a preprint's: the
-    year becomes the one a page gave with that status, else none. Papers
-    without a snapshot of that status are left alone (their year may be the
-    page's)."""
+    year becomes the later one a page gave with that status. A paper that is
+    only accepted loses a year from before it was first seen accepted; a
+    published one keeps its year (it may be the article's). Papers without a
+    snapshot of that status are left alone."""
     papers: dict[int, dict] = {}
     checked = 0
     for lo, hi in _batches("papers"):
@@ -495,9 +534,11 @@ def preprint_years() -> dict:
             if is_preprint_doi(r["doi"]) and is_journal_venue(r["venue"]):
                 papers[r["id"]] = r
     snaps: dict[int, list[str | None]] = collections.defaultdict(list)
+    first_seen: dict[int, int] = {}
     for chunk in rri._chunks(sorted(papers), 1000):
-        for r in fetch_all(f"""SELECT paper_id, year FROM paper_snapshots WHERE paper_id IN ({_ph(chunk)})
+        for r in fetch_all(f"""SELECT paper_id, year, scraped_at FROM paper_snapshots WHERE paper_id IN ({_ph(chunk)})
                                AND status IN ('accepted', 'published') ORDER BY scraped_at, id""", tuple(chunk)):
+            first_seen.setdefault(r["paper_id"], r["scraped_at"].year)
             snaps[r["paper_id"]].append(r["year"])
     todo = []
     for pid, p in sorted(papers.items()):
@@ -505,8 +546,15 @@ def preprint_years() -> dict:
         if pid not in snaps:
             continue
         years = [y for y in snaps[pid] if y]
-        new = years[-1] if years else None
-        if new != p["year"]:
+        old = str(p["year"])
+        if not re.fullmatch(r"\d{4}", old):
+            continue
+        if years:
+            new = years[-1]
+            change = re.fullmatch(r"\d{4}", str(new)) and str(new) > old
+        else:
+            new, change = None, p["status"] == "accepted" and int(old) < first_seen[pid]
+        if change:
             todo.append({"paper": pid, "old": p["year"], "new": new, "venue": p["venue"], "title": p["title"][:70]})
     _sample("preprint_years", todo, lambda t: f"paper {t['paper']} {t['title']!r} [{t['venue']}]: {t['old']} -> {t['new']}")
     for t in todo:
@@ -587,10 +635,17 @@ def neighbour_decisions() -> dict:
     by_url: dict[str, list[dict]] = collections.defaultdict(list)
     for e in events:
         by_url[e["url"]].append(e)
+    # The page's other titles end an entry
+    listed: dict[str, list[dict]] = collections.defaultdict(list)
+    for lo, hi in _batches("papers"):
+        for r in fetch_all("""SELECT pu.url, p.title FROM paper_urls pu JOIN papers p ON p.id = pu.paper_id
+                              WHERE pu.paper_id BETWEEN %s AND %s""", (lo, hi)):
+            if r["url"] in by_url:
+                listed[r["url"]].append({"title": r["title"], "status": None})
     todo = []
     for url, raw in _pages(by_url):
-        kept = drop_neighbour_decisions([dict(e, _e=e) for e in by_url[url]], raw, url)
-        todo += [k["_e"] for k in kept if k["status"] is None]
+        kept = drop_neighbour_decisions([*(dict(e, _e=e) for e in by_url[url]), *listed[url]], raw, url)
+        todo += [k["_e"] for k in kept if k["status"] is None and "_e" in k]
     _sample("neighbour_decisions", todo, lambda e: f"paper {e['paper_id']} {e['title'][:70]!r}: {e['status']} "
                                                    f"({e['venue']}) -> {e['old_status']}, delete event {e['id']} [{e['url']}]")
 
@@ -619,8 +674,15 @@ def relisted_events(days: int = 45) -> dict:
     todo = []
     for chunk in rri._chunks(sorted(by_url), 50):
         versions = collections.defaultdict(list)
+        # Two versions from before an event are needed; later ones say nothing.
+        latest = {u: max(e["created_at"] for e in by_url[u].values()) - timedelta(hours=12) for u in chunk}
+        older: dict[int, list[int]] = collections.defaultdict(list)
+        for r in fetch_all(f"SELECT id, url_id, snapshot_at FROM html_snapshots WHERE url_id IN ({_ph(chunk)})", tuple(chunk)):
+            if r["snapshot_at"] < latest[r["url_id"]]:
+                older[r["url_id"]].append(r["id"])
+        ids = [i for v in older.values() if len(v) > 1 for i in v]
         for r in fetch_all(f"""SELECT url_id, snapshot_at, text_compressed, raw_html_compressed FROM html_snapshots
-                               WHERE url_id IN ({_ph(chunk)}) ORDER BY snapshot_at, id""", tuple(chunk)):
+                               WHERE id IN ({_ph(ids)}) ORDER BY snapshot_at, id""", tuple(ids)) if ids else ():
             try:
                 text = HTMLFetcher.snapshot_text(r["text_compressed"], r["raw_html_compressed"])
             except Exception:

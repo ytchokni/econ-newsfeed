@@ -145,7 +145,7 @@ _NICKNAME_GROUPS = [
     "carlos carlo", "victoria vicky tori",
     # Greek formal and everyday forms ("Vasiliki" / "Vicky" Fouka)
     "vasiliki vassiliki vasso vicky", "konstantinos constantinos costas kostas dinos",
-    "ioannis yannis yiannis giannis", "georgios giorgos yiorgos yorgos george", "dimitrios dimitris",
+    "ioannis yannis yiannis giannis", "georgios giorgos yiorgos yorgos", "dimitrios dimitris",
     "emmanouil manolis manos", "panagiotis panos takis", "athanasios thanasis thanos", "evangelos vangelis",
     "theodoros thodoris", "efstathios stathis", "aikaterini katerina", "spyridon spyros", "anastasios tasos",
     "stylianos stelios", "michail michalis", "charalampos haris babis", "rebecca becky becca",
