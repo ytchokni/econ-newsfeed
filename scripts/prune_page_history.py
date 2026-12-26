@@ -5,7 +5,12 @@ Extraction prunes a page's history whenever it extracts the page
 snapshots, which the new_paper guard counts, and every snapshot seen in the
 last 30 days. Pages that do not change again keep their older rows, which
 before page history were raw HTML (about 24 KB each compressed). This sweep
-applies the same rule to every page once.
+applies the same rule once to every page that is not waiting for extraction.
+
+Waiting pages (never extracted, or changed since), inactive ones included
+because rechecks can reactivate them, are left alone: their extraction still
+compares with the version first fetched or the one last extracted, which can
+be older than the rule keeps. It prunes them itself afterwards.
 
 Run scripts/backfill_first_seen_events.py first: it reads the versions this
 deletes. Deleted rows are not recoverable except from the nightly backup;
@@ -37,11 +42,15 @@ from backend.pipeline.page_history import KEEP_DAYS, KEEP_SNAPSHOTS  # noqa: E40
 _RANKED = f"""(SELECT id, url_id, snapshot_at,
                  ROW_NUMBER() OVER (PARTITION BY url_id ORDER BY snapshot_at DESC, id DESC) AS rn
           FROM html_snapshots) ranked"""
-_PRUNABLE = f"ranked.rn > {KEEP_SNAPSHOTS} AND ranked.snapshot_at < %s"
+# <=> is NULL-safe equality: never extracted (NULL) counts as waiting.
+_PRUNABLE = f"""ranked.rn > {KEEP_SNAPSHOTS} AND ranked.snapshot_at < %s
+                AND EXISTS (SELECT 1 FROM html_content hc WHERE hc.url_id = ranked.url_id
+                            AND hc.content_hash IS NOT NULL
+                            AND hc.extracted_hash <=> hc.content_hash)"""
 
 
 def prunable(cutoff: datetime, with_bytes: bool) -> list[dict]:
-    """Pages with prunable rows: url_id, n (and bytes). The count reads the index only."""
+    """Extracted pages with prunable rows: url_id, n (and bytes). The count reads indexes only."""
     from backend.database import fetch_all
     if with_bytes:
         sql = f"""SELECT ranked.url_id, COUNT(*) AS n,
@@ -67,7 +76,7 @@ def main(argv=None) -> int:
     rows = sum(p["n"] for p in pages)
     size = f", {sum(int(p['bytes'] or 0) for p in pages) / 1048576:.0f} MB" if args.bytes else ""
     print(f"{rows} snapshots on {len(pages)} pages are prunable (older than {cutoff:%Y-%m-%d}, "
-          f"beyond the newest {KEEP_SNAPSHOTS}){size}")
+          f"beyond the newest {KEEP_SNAPSHOTS}, pages waiting for extraction left out){size}")
     if not args.apply:
         print("Dry run — pass --apply to delete them.")
         return 0

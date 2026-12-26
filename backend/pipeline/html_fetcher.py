@@ -162,7 +162,7 @@ _curl_path: str | None | bool = False  # False: not looked up yet
 
 
 def curl_available() -> bool:
-    """Whether the curl binary exists (the API/scraper image has none)."""
+    """Whether the curl binary exists (Dockerfile.api installs it)."""
     global _curl_path
     if _curl_path is False:
         _curl_path = shutil.which("curl")

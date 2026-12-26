@@ -426,7 +426,7 @@ _GARBAGE_PATTERNS = (
 
 
 _METADATA_KEYWORDS = (
-    r'job\s+market\s+paper'
+    r'job\s+marke[tr]\s+paper'
     r'|jmp'
     r'|working\s+paper'
     r'|work\s+in\s+progress'
@@ -453,10 +453,22 @@ _TITLE_BRACKET_SUFFIXES = re.compile(
 
 
 _QUOTE_PAIRS = {'"': '"', '“': '”', '„': '“', '«': '»', '‘': '’', "'": "'", '”': '”'}
-# Citation punctuation after a title ("Title," (2023) ...). A trailing period
-# is kept unless the model left a space before it ("Title ."), since many
-# stored titles end in one.
+# Citation punctuation after a title ("Title," (2023) ...).
 _TITLE_TRAILING_PUNCT = re.compile(r'(?:\s*[,;:]|\s+\.)+$')
+# The period that ends a citation's title ("Optimal Tariffs."), after a whole
+# word, a year or a closing bracket; an ellipsis, an acronym ("in the U.S.")
+# and an abbreviation keep theirs. The title hash ignores punctuation, so a
+# row stored with the period is found and healed when its page is next read.
+_TITLE_FINAL_PERIOD = re.compile(r'(?:(?<![\w.])(?P<word>[^\W\d_]{3,})|(?<=\d{4})|(?<=[)\]?!]))\.$')
+_ABBREVIATIONS = frozenset({
+    'inc', 'ltd', 'etc', 'corp', 'dept', 'vol', 'vols', 'esq', 'approx', 'misc', 'incl', 'est', 'univ',
+    'bros', 'assoc', 'ave', 'gov', 'govt', 'intl', 'natl', 'ser', 'pp', 'eds', 'cie', 'llc',
+})
+# A year archive that labels each entry with its kind (LSE staff pages:
+# heading "Policy - 2014" run into the title below it).
+_ARCHIVE_LABEL = re.compile(
+    r'^(?:policy|research|publications?|articles?|reports?|books?|working\s+papers?|discussion\s+papers?)'
+    r'\s*[-–—]\s*(?:19|20)\d{2}\s+(?=[^\W\d_])', re.IGNORECASE)
 
 
 def strip_title_wrapping(title: str) -> str:
@@ -475,6 +487,13 @@ def strip_title_wrapping(title: str) -> str:
             if inner is not None and title[0] not in inner and close not in inner:
                 title = inner.strip()
     return title
+
+
+def _strip_final_period(title: str) -> str:
+    m = _TITLE_FINAL_PERIOD.search(title)
+    if not m or (m.group('word') or '').casefold() in _ABBREVIATIONS:
+        return title
+    return title[:-1].rstrip()
 
 
 # Typographic ligatures (PDF copy-paste: "Justiﬁed") and invisible characters
@@ -534,7 +553,8 @@ def clean_title(title: str) -> str:
     title = normalize_title_characters(title)
     title = _TITLE_METADATA_SUFFIXES.sub('', title)
     title = _TITLE_BRACKET_SUFFIXES.sub('', title)
-    title = strip_title_wrapping(title)
+    title = _ARCHIVE_LABEL.sub('', title)
+    title = _strip_final_period(strip_title_wrapping(title))
     if title and title[0].islower():
         title = title[0].upper() + title[1:]
     return title
@@ -557,6 +577,14 @@ def is_editorial_title(title: str) -> bool:
     return bool(_EDITORIAL_TITLE.search(title)) and not _EDITORIAL_AS_NOUN.search(title)
 
 
+# A planned book listed under a placeholder name: "After a Decade: ...
+# (tentative book title)".
+_TENTATIVE_BOOK = re.compile(r'[(\[]\s*(?:tentative|working|provisional)\s+book\s+title\s*[)\]]', re.IGNORECASE)
+
+
+_LINK_LABEL = re.compile(r"[^\s:.?!]+[?!]?\s+paper|(?:published|working)\s+papers", re.IGNORECASE)
+
+
 def validate_publication(pub: dict) -> bool:
     """Return False for garbage extractions that should be silently dropped."""
     title = pub.get('title', '')
@@ -567,7 +595,12 @@ def validate_publication(pub: dict) -> bool:
     if not has_title_identity(title):
         return False
 
-    if is_editorial_title(title):
+    if is_editorial_title(title) or _TENTATIVE_BOOK.search(title):
+        return False
+
+    # A link's label, not a title: "our LinkedOut Paper (with ...)"
+    if (_LINK_LABEL.fullmatch(title.strip())
+            and not any(pub.get(k) for k in ('venue', 'status', 'year', 'abstract'))):
         return False
 
     # Reject empty or very short titles (< 5 chars) unless they have venue/status
@@ -855,7 +888,7 @@ For each publication, extract:
 {_EVIDENCE_INSTRUCTIONS}
 
 IMPORTANT: Extract titles VERBATIM from the page content. Do not use your knowledge of papers to add subtitles, correct titles, or fill in information not present on the page. If no publications are found, return an empty list.
-Items listed under a Media, Press, Interviews, Blog or Op-eds heading (in any language, e.g. "Presse", "I media") are press coverage, not publications: skip them. Talks, lectures, presentations, chairing or moderating a session, newspaper articles, magazine articles and op-eds, news posts or announcements about a paper ("Our paper on ... is now published"), editorials and introductions to a special issue, and courses and teaching are not publication entries either: skip them.
+Items listed under a Media, Press, Interviews, Blog or Op-eds heading (in any language, e.g. "Presse", "I media", "Columna de Opinión") are press coverage, not publications: skip them. Talks, lectures, presentations, papers by others the researcher discussed, chairing or moderating a session, newspaper articles, magazine articles and op-eds, news posts or announcements about a paper ("Our paper on ... is now published"), editorials and introductions to a special issue, and courses and teaching are not publication entries either: skip them.
 
 Content:
 {text_content[:CONTENT_MAX_CHARS]}"""

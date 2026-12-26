@@ -35,6 +35,18 @@ def is_working_paper_series(venue: str | None) -> bool:
     return _NAMED_SERIES.fullmatch(venue) is not None and not _SERIES_JOURNAL_WORD.search(venue)
 
 
+# DOIs of preprint servers and working-paper series. The year of such a record
+# is when the paper was posted, never the year of the journal article.
+_PREPRINT_DOI = re.compile(
+    r"^10\.(?:2139/ssrn|48550/|3386/[wth]\d|1920/wp|31222/|31219/|31234/|31235/|33774/|21203/rs|20944/preprints"
+    r"|1101/|5089/978|1596/1813-9450|1596/\d+$|24149/|17016/feds|17016/ifdp|26509/frbc-wp|20955/wp|24148/wp|21033/wp"
+    r"|29338/wp|21799/frbp\.wp|59576/sr|1787/\w+-en$|18235/)", re.IGNORECASE)
+
+
+def is_preprint_doi(doi: str | None) -> bool:
+    return bool(doi) and _PREPRINT_DOI.match(doi.strip()) is not None
+
+
 # ── Feed event plausibility ──
 #
 # Shared by the extraction pipeline (which decides whether to emit an event),

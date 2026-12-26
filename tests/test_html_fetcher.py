@@ -627,6 +627,13 @@ class TestForbiddenResponses:
         run.assert_not_called()
         assert "curl fallback unavailable (curl not installed)" in caplog.text
 
+    def test_image_installs_curl(self):
+        """Without the binary the fallback never runs (production, until Dec 2026)."""
+        import re
+        from pathlib import Path
+        dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile.api").read_text()
+        assert re.search(r"apt-get install [^\n]*\bcurl\b", dockerfile)
+
     def test_curl_fallback_success_logs_status(self, caplog):
         import logging
         caplog.set_level(logging.INFO)

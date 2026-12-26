@@ -59,6 +59,7 @@ poetry run python scripts/repair_researcher_identity.py  # Merge split researche
 poetry run python scripts/cleanup_spurious_feed_events.py  # Delete stale new_paper / bogus "published" events (dry-run; --apply backs up first; --undo RUN)
 poetry run python scripts/recheck_too_large_urls.py   # Queue response_too_large URLs for a recheck on the next scrape (dry-run; --apply)
 poetry run python scripts/backfill_lost_status_events.py  # Status changes the #283 long-page backfill swallowed (dry-run; --apply --backup F; --undo F)
+poetry run python scripts/repair_spot_check_20261226.py  # Rows behind the 20-26 Dec spot-check findings (dry-run; --steps X --apply --backup NEW_FILE; --undo F [--apply])
 poetry run python scripts/harmonize_institutions.py  # #354: point researchers at canonical institutions (dry-run; --apply --backup NEW_FILE; --undo F [--apply])
 
 # Docker
@@ -124,6 +125,21 @@ once the extraction backlog has cleared:
 
 The public site, API, Atom feed, sitemap and digest show each paper only as it is now: one feed item per paper (its latest visible event, `latest_visible_event_sql`), with no discovery dates and no earlier statuses. The one public date is a feed item's `event_date`, the UTC day of that event's `created_at` (the column the feed is ordered by: when the change showed on the page, up to weeks before `recorded_at` for pages re-read later), printed as day headings (`app/src/lib/feed-days.ts`). It is on `/api/publications` items only: paper and researcher pages and their API answers, the Atom feed, sitemap and digest carry no event dates, and there is no date filter. The rest of the history stays in the database and the admin views (`tests/test_no_public_paper_history.py`).
 
+**Saving what the page shows:** at save time (`persist_extraction`, `PaperSaver`), against the page's stored HTML: words the markup cut in two ("Large E lections") are rejoined as a browser shows them (`split_words.py`; the stored page text keeps the split, since changing it would change every content hash); a co-author with the page owner's surname and a first name the page does not have is the owner, misread by the LLM (`invented_owner_positions`); a decision that starts the *next* entry ("Accepted at ...") is not the status of the one above it (`drop_neighbour_decisions`); items under talk, discussion and opinion-column headings are dropped (`MEDIA_HEADING_RE`); and `new_paper` is not announced for a title an older version of the page already listed (`_titles_on_earlier_versions`). Titles lose a citation's final period and labels such as "(Job Market Paper)"; stored titles are corrected when their page is next read.
+A name of four or more words that the page only shows as separate people is split
+only when one part is the page owner or all parts are already authors of the paper
+(`split_run_together`; "Perez Garcia, Juan Carlos" is one person), and a byline read surname first is turned when at least three
+names say so (`unreverse_byline`).
+
+**Years beside a journal:** `papers.year` of an R&R, accepted or published paper is
+never taken from a preprint's OpenAlex record (`is_preprint_doi`), and a paper that
+moves to accepted/published without a year on the page loses the working paper's year
+(`append_paper_snapshot` still returns the old one for the event checks).
+`merge_duplicate_papers()` also merges one journal article stored under two titles
+(`_same_article`: same journal, years at most one apart, one author list inside the
+other, no page listing both). Search and byline matching share the nickname table in
+`identity.py` ("Vasiliki Fouka" finds Vicky Fouka).
+
 Feed event integrity is protected by `_title_in_previous_snapshot()` and the `_url_has_baseline()` check in `backend.pipeline.extraction.extract_one_url()`. The plausibility rules in `backend/publication_rules.py` also apply: `new_paper` only for papers new to the database (not seeds, not known for over a week, not dated more than 2 years before the event), and `accepted`/`published` only with a journal venue (a `published` item at most a year old). On the first full read of a page earlier extractions saw cut at 20k characters (the `_backfill_long_page` backfill and the changed-long-page read), a `status_change` also needs an earlier `paper_snapshots` row with the old status (`PaperSnapshotResult.old_status_observed`), so a legacy row stored as a working paper whose page said "forthcoming" all along just takes the new status (on the changed-long-page read only for entries in the never-extracted tail, listed more than once, or that the edit did not change, `_unchanged_entry_check`: an entry runs from its title to its last author surname, year or status word before the next extracted title, plus a status prefix on pages whose layout puts statuses before titles (at least 3 gap votes, 2:1); words compare with punctuation as spaces; the diff covers only what lies between the pages' common start and end, and above 20k words there each entry is compared in place with its old position); other paths keep the stored status as the baseline (diffs snapshot only changed entries, and many seeds have no snapshot). `scripts/cleanup_spurious_feed_events.py` applies the same rules to stored events (`--reason TEXT` limits a run to one rule; the unobserved-status rule is opt-in with `--unobserved-since DATE`, reviewed and applied with `--event-ids`).
 
 Deployment waits for `/api/ready`, which checks the database, versioned snapshot
@@ -153,7 +169,8 @@ publishes only the event's day; its query is pinned to
 Claude to fix it with an `@claude` comment (handled by `claude.yml`). The
 repository owner is only mentioned, which is what sends the alert email, when
 the checks still fail at the next daily run (the fix did not work or was not
-merged); the issue closes itself on recovery. The `@claude` comment is posted
+merged), and again every third daily run while they keep failing
+(`REMIND_AFTER_HOURS`); the issue closes itself on recovery. The `@claude` comment is posted
 with the `MONITOR_GH_TOKEN` secret (a personal access token with Issues
 read/write), because GitHub starts no workflow for comments made with the
 workflow's own token; without that secret, or if it is rejected, the monitor
