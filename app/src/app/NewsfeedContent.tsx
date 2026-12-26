@@ -11,9 +11,13 @@ import { joinInstitutions, splitInstitutions } from "@/lib/institution-list";
 import { searchTerms } from "@/lib/highlight";
 import {
   FEED_PAGE_SIZE,
+  FEED_SECTIONS,
+  FEED_VIEWS,
   FEED_VIEW_PARAM,
   MAX_SEARCH_CHARS,
+  NEW_PAPER_STAGES,
   feedRequestFilters,
+  feedSection,
   filtersFromParams,
   parseFeedView,
   isPersonalFeedView,
@@ -41,7 +45,7 @@ function filtersToParams(
 ): URLSearchParams {
   const params = new URLSearchParams();
   params.set("tab", tab);
-  if (view !== "for_you") params.set(FEED_VIEW_PARAM, view);
+  if (view !== "everyone") params.set(FEED_VIEW_PARAM, view);
   if (page > 1) params.set("page", String(page));
   setFilterParams(params, filters);
   return params;
@@ -79,23 +83,10 @@ const JOURNAL_SET_PRESETS = new Set([
   "repec_top50", "top5_and_field", "top5_journals", "top100_repec", "top5_rr_accepted",
 ]);
 
-/* ---------- types ---------- */
-
-
-
-const FEED_VIEW_DEFS: { key: FeedView; label: string }[] = [
-  { key: "for_you", label: "For You" },
-  { key: "following", label: "Following" },
-  { key: "tracked", label: "Tracked" },
-  { key: "all", label: "All" },
-];
-
-const TAB_DEFS: { key: TabValue; label: string }[] = [
-  { key: "work_in_progress", label: "Work in Progress" },
-  { key: "working_papers", label: "Working Papers" },
-  { key: "publications", label: "Publications" },
-  { key: "all", label: "All" },
-];
+/** Tabs whose drawer offers no journal lists (see drawerPresetsForTab). */
+function isNewPaperTab(tab: TabValue): boolean {
+  return feedSection(tab) === "new_papers";
+}
 
 
 /* ---------- drawer presets per tab ---------- */
@@ -130,21 +121,20 @@ export default function NewsfeedContent() {
   const [page, setPage] = useState(() => parsePage(searchParams));
   const [filters, setFilters] = useState<FeedFilters>(() => filtersFromParams(searchParams));
   const [feedView, setFeedView] = useState<FeedView>(() => parseFeedView(searchParams));
-  // Signed-out visitors have only For You. While the session loads we can't
-  // tell yet. An All link falls back to For You, also in the URL. A Following
-  // link (e.g. from the digest email) shows For You with a prompt to sign in
-  // and keeps feed=following in the URL, so signing in (an in-place email
-  // code, or Google's redirect back to this URL) lands on Following.
+  // Signed-out visitors have only Everyone. While the session loads we can't
+  // tell yet. A Following or Tracked papers link (e.g. from the digest email)
+  // shows Everyone with a prompt to sign in and keeps feed=following in the
+  // URL, so signing in (an in-place email code, or Google's redirect back to
+  // this URL) lands on Following.
   const signedOut = !isAuthenticated && !authLoading;
-  if (feedView === "all" && signedOut) {
-    setFeedView("for_you");
-  }
   const askToSignIn = isPersonalFeedView(feedView) && signedOut;
-  const view: FeedView = isAuthenticated ? feedView : "for_you";
+  const view: FeedView = isAuthenticated ? feedView : "everyone";
   const following = view === "following";
   const tracked = view === "tracked";
-  // Presets belong to For You; Following, Tracked and All set them aside (kept in the URL).
-  const presetsApply = view === "for_you";
+  // Presets belong to Everyone; Following and Tracked papers set them aside (kept in the URL).
+  const presetsApply = view === "everyone";
+  const section = feedSection(activeTab);
+  const narrowedStage = NEW_PAPER_STAGES.find((s) => s.tab === activeTab);
   const feedTabRefs = useRef<Partial<Record<FeedView, HTMLButtonElement | null>>>({});
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -202,8 +192,8 @@ export default function NewsfeedContent() {
     FEED_PAGE_SIZE,
     mergedFilters,
     userId,
-    // A Following or All link waits for the session instead of loading For You first.
-    !(feedView !== "for_you" && authLoading),
+    // A Following or Tracked papers link waits for the session instead of loading Everyone first.
+    !(isPersonalFeedView(feedView) && authLoading),
   );
   // A link may name the journal by abbreviation (?journal=JOLE); the chip shows
   // the full name the API resolved for that exact filter.
@@ -237,7 +227,7 @@ export default function NewsfeedContent() {
     (e: KeyboardEvent<HTMLDivElement>) => {
       // Leave shortcuts alone, e.g. Alt+Left/Right for the browser's back/forward.
       if (e.altKey || e.ctrlKey || e.metaKey) return;
-      const keys = FEED_VIEW_DEFS.map((v) => v.key);
+      const keys = FEED_VIEWS.map((v) => v.key);
       const i = keys.indexOf(feedView);
       const target =
         e.key === "ArrowRight" ? keys[(i + 1) % keys.length]
@@ -255,7 +245,7 @@ export default function NewsfeedContent() {
 
   const handleTabChange = useCallback((tab: TabValue) => {
     setActiveTab(tab);
-    if (tab === "working_papers" || tab === "work_in_progress") {
+    if (isNewPaperTab(tab)) {
       setFilters((current) =>
         // Their drawer offers no journal lists, so none can stay on unseen.
         current.preset && JOURNAL_SET_PRESETS.has(current.preset)
@@ -353,10 +343,17 @@ export default function NewsfeedContent() {
     [filters, handleFilterChange]
   );
 
-  // Following, Tracked and All ignore presets, so their "clear" keeps the For You preset for later.
+  // Following and Tracked papers ignore presets, so their "clear" keeps the Everyone preset for later.
+  // A narrowed stage ("Working papers only") is a chip too, so it goes back to all New papers.
   const clearAll = useCallback(() => {
+    if (narrowedStage) setActiveTab("new_papers");
     handleFilterChange(!presetsApply && filters.preset ? { preset: filters.preset } : {});
-  }, [presetsApply, filters.preset, handleFilterChange]);
+  }, [narrowedStage, presetsApply, filters.preset, handleFilterChange]);
+
+  const handleStageClick = useCallback(
+    (value: string) => handleTabChange(activeTab === value ? "new_papers" : (value as TabValue)),
+    [activeTab, handleTabChange],
+  );
 
   // A search with no results: keep the words, drop the tab and other filters.
   const searchEverything = useCallback(() => {
@@ -375,6 +372,14 @@ export default function NewsfeedContent() {
 
   const chips = useMemo<FilterChip[]>(() => {
     const result: FilterChip[] = [];
+
+    if (narrowedStage) {
+      result.push({
+        key: `stage:${narrowedStage.tab}`,
+        label: narrowedStage.chip,
+        onRemove: () => handleTabChange("new_papers"),
+      });
+    }
 
     if (filters.preset && presetsApply) {
       result.push({
@@ -443,11 +448,11 @@ export default function NewsfeedContent() {
     }
 
     return result;
-  }, [filters, presetsApply, selectedInstitutions, selectedJelCodes, jelLabelMap, selectedResearchers, researcherLabelMap, handleFilterChange, journalName]);
+  }, [filters, presetsApply, narrowedStage, handleTabChange, selectedInstitutions, selectedJelCodes, jelLabelMap, selectedResearchers, researcherLabelMap, handleFilterChange, journalName]);
 
   return (
     <div className="max-w-[800px] mx-auto px-6">
-      {/* For You / Following / Tracked / All, for signed-in users */}
+      {/* Whose papers: Everyone / Following / Tracked papers, for signed-in users */}
       {isAuthenticated && (
         <div
           role="tablist"
@@ -455,7 +460,7 @@ export default function NewsfeedContent() {
           onKeyDown={handleFeedTabKeyDown}
           className="pt-[22px] flex border-b border-[var(--line)]"
         >
-          {FEED_VIEW_DEFS.map((v) => {
+          {FEED_VIEWS.map((v) => {
             const active = v.key === feedView;
             return (
               <button
@@ -469,7 +474,7 @@ export default function NewsfeedContent() {
                 aria-controls="feed-panel"
                 tabIndex={active ? 0 : -1}
                 onClick={() => handleFeedViewChange(v.key)}
-                className={`flex-1 text-[15px] py-3 -mb-px border-b-2 cursor-pointer transition-colors ${
+                className={`flex-auto px-2 whitespace-nowrap text-[15px] py-3 -mb-px border-b-2 cursor-pointer transition-colors ${
                   active
                     ? "text-[var(--ink)] font-semibold border-[var(--accent)]"
                     : "text-[var(--muted)] font-medium border-transparent hover:text-[var(--ink)] hover:bg-[var(--line)]/30"
@@ -485,7 +490,7 @@ export default function NewsfeedContent() {
       {askToSignIn && (
         <div
           role="region"
-          aria-label={feedView === "tracked" ? "Sign in to see your Tracked feed" : "Sign in to see your Following feed"}
+          aria-label={feedView === "tracked" ? "Sign in to see your Tracked papers feed" : "Sign in to see your Following feed"}
           className="mt-[22px] flex items-center gap-3 flex-wrap px-4 py-3 rounded-sm border border-[var(--line2)] bg-[var(--bg-card,#fff)]"
         >
           <p className="m-0 flex-1 min-w-[220px] text-sm text-[var(--ink)]">
@@ -500,7 +505,7 @@ export default function NewsfeedContent() {
             Sign in
           </button>
           <button
-            onClick={() => handleFeedViewChange("for_you")}
+            onClick={() => handleFeedViewChange("everyone")}
             className="text-xs font-medium text-[var(--muted)] bg-transparent border-none cursor-pointer hover:text-[var(--ink)]"
           >
             Not now
@@ -508,24 +513,32 @@ export default function NewsfeedContent() {
         </div>
       )}
 
-      {/* The feed, the panel of the For You / Following / Tracked / All tabs when signed in */}
+      {/* The feed, the panel of the Everyone / Following / Tracked papers tabs when signed in */}
       <div
         id="feed-panel"
         {...(isAuthenticated ? { role: "tabpanel", "aria-labelledby": `feed-tab-${feedView}` } : {})}
       >
-      {/* Tabs */}
+      {/* What kind of update: a switch, not tabs, so it doesn't read as a second
+          row of the same choice. One "All", here. */}
       <div className="pt-[22px]">
-        <div className="flex gap-[30px] border-b border-[var(--line)]">
-          {TAB_DEFS.map((t) => {
-            const active = t.key === activeTab;
+        <div
+          role="group"
+          aria-label="Show"
+          className="inline-flex max-w-full rounded-sm border border-[var(--line2)] overflow-hidden"
+        >
+          {FEED_SECTIONS.map((t, i) => {
+            const active = t.key === section;
             return (
               <button
                 key={t.key}
+                aria-pressed={active}
                 onClick={() => handleTabChange(t.key)}
-                className={`text-sm pb-[11px] -mb-px border-b-2 cursor-pointer transition-colors ${
+                className={`text-[13px] px-3 sm:px-4 py-[7px] whitespace-nowrap cursor-pointer transition-colors ${
+                  i > 0 ? "border-l border-[var(--line2)]" : ""
+                } ${
                   active
-                    ? "text-[var(--ink)] font-semibold border-[var(--accent)]"
-                    : "text-[var(--muted)] font-medium border-transparent hover:text-[var(--ink)]"
+                    ? "bg-[var(--ink)] text-white font-semibold"
+                    : "bg-transparent text-[var(--ink2)] font-medium hover:bg-[var(--line)]/50"
                 }`}
               >
                 {t.label}
@@ -737,6 +750,9 @@ export default function NewsfeedContent() {
         presets={drawerPresets}
         activePreset={filters.preset}
         onPresetClick={handlePresetClick}
+        stages={section === "new_papers" ? NEW_PAPER_STAGES.map((st) => ({ value: st.tab, label: st.label })) : []}
+        activeStage={narrowedStage?.tab}
+        onStageClick={handleStageClick}
         institutionOptions={institutionOptions}
         selectedInstitutions={selectedInstitutions}
         onInstitutionChange={handleInstitutionChange}
