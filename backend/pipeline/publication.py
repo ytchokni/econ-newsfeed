@@ -582,7 +582,7 @@ def is_editorial_title(title: str) -> bool:
 _TENTATIVE_BOOK = re.compile(r'[(\[]\s*(?:tentative|working|provisional)\s+book\s+title\s*[)\]]', re.IGNORECASE)
 
 
-_LINK_LABEL = re.compile(r"[^\s:.?!]+[?!]?\s+paper", re.IGNORECASE)
+_LINK_LABEL = re.compile(r"[^\s:.?!]+[?!]?\s+paper|(?:published|working)\s+papers", re.IGNORECASE)
 
 
 def validate_publication(pub: dict) -> bool:

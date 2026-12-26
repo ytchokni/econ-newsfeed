@@ -113,6 +113,7 @@ def test_search_finds_a_researcher_under_either_form_of_the_name():
 def test_a_link_label_is_not_a_paper():
     pub = {"title": "LinkedOut Paper", "authors": [["Wladislaw", "Mill"], ["Felix", "Rusche"]]}
     assert not validate_publication(pub)
+    assert not validate_publication(dict(pub, title="Working papers"))
     assert validate_publication(dict(pub, year="2024"))
     assert validate_publication(dict(pub, title="The Cost of Paper"))
 

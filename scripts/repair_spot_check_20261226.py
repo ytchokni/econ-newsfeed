@@ -168,6 +168,7 @@ NON_PAPERS = [
     730959,                         # a planned book
     135737,                         # a book's introduction
     *range(744763, 744775),         # Joseph Ramos's newspaper columns and interviews
+    62227, 70249, 80576,            # "Published papers", "Working papers", "Example paper"
 ]
 FALSE_EVENTS = {19639: 729334}      # a discussion announced as a new paper
 
@@ -728,20 +729,24 @@ def social_pages() -> dict:
 def talk_items() -> dict:
     """What the new talk headings would drop, for review: a talk may be the
     only trace of a real paper, so nothing is deleted by rule."""
-    pattern = ("(conferences?|seminars?|workshops?)[^<>]{0,40}(presentations?|talks?)[[:space:]:]*<"
-               "|(papers?|conference) discussions?[[:space:]:]*<|(upcoming|invited) (presentations?|talks?)[[:space:]:]*<"
-               "|columnas? de opini")
-    found = []
+    # Matched here: MySQL gives up on a regular expression over a long page.
+    pattern = re.compile(r"\b(?:conferences?|seminars?|workshops?)\b.{0,40}\b(?:presentations?|talks?)\b"
+                         r"|\b(?:papers?|conference) discussions?\b|\b(?:upcoming|invited) (?:presentations?|talks?)\b"
+                         r"|columnas? de opini", re.IGNORECASE)
+    urls, found = [], []
     top = fetch_all("SELECT MAX(url_id) AS m FROM html_content")[0]["m"] or 0
-    for lo in range(0, top + 1, 1000):
-        for page in fetch_all("""SELECT ru.url, hc.raw_html FROM html_content hc JOIN researcher_urls ru ON ru.id = hc.url_id
-                                 WHERE hc.url_id BETWEEN %s AND %s AND REGEXP_LIKE(hc.raw_html, %s, 'i')""",
-                              (lo, lo + 999, pattern)):
-            papers = fetch_all("""SELECT p.id, p.title FROM paper_urls pu JOIN papers p ON p.id = pu.paper_id
-                                  WHERE pu.url = %s AND NOT EXISTS (SELECT 1 FROM paper_urls x
-                                        WHERE x.paper_id = p.id AND x.url <> pu.url)""", (page["url"],))
-            kept = {k["id"] for k in drop_media_items(papers, page["raw_html"], page["url"])}
-            found += [dict(p, url=page["url"]) for p in papers if p["id"] not in kept]
+    for lo in range(0, top + 1, 500):
+        urls += [r["url"] for r in fetch_all(
+            """SELECT ru.url, hc.content FROM html_content hc JOIN researcher_urls ru ON ru.id = hc.url_id
+               WHERE hc.url_id BETWEEN %s AND %s AND (hc.content LIKE '%%presentation%%' OR hc.content LIKE '%%talk%%'
+                     OR hc.content LIKE '%%discussion%%' OR hc.content LIKE '%%de opini%%')""", (lo, lo + 499))
+            if pattern.search(r["content"])]
+    for url, raw in _pages(urls):
+        papers = fetch_all("""SELECT p.id, p.title FROM paper_urls pu JOIN papers p ON p.id = pu.paper_id
+                              WHERE pu.url = %s AND NOT EXISTS (SELECT 1 FROM paper_urls x
+                                    WHERE x.paper_id = p.id AND x.url <> pu.url)""", (url,))
+        kept = {k["id"] for k in drop_media_items(papers, raw, url)}
+        found += [dict(p, url=url) for p in papers if p["id"] not in kept]
     _sample("talk_items_review", found, lambda p: f"paper {p['id']} {p['title'][:90]!r} [{p['url']}]")
     return {"for_review": len(found)}
 

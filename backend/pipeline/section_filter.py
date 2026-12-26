@@ -84,6 +84,28 @@ def _is_publications_label(text: str) -> bool:
     return PUBLICATIONS_LABEL_RE.fullmatch(_clean_label(text)) is not None
 
 
+_INLINE_TAGS = frozenset({"b", "strong", "i", "em", "u", "span", "font", "a", "small"})
+
+
+def _ends_its_line(node) -> bool:
+    """No text follows node on its line. "Upcoming presentations: AFA 2027"
+    under a paper is part of that entry, not the heading of a section."""
+    while node is not None and node.name not in _BLOCK_TAGS:
+        for sibling in node.next_siblings:
+            if sibling.name is None:
+                if str(sibling).strip(" \t\r\n\xa0:"):
+                    return False
+            elif sibling.name in _INLINE_TAGS:
+                if sibling.get_text(strip=True):
+                    return False
+            else:
+                return True
+        node = node.parent
+        if node is None or node.name not in _INLINE_TAGS:
+            return True
+    return True
+
+
 def _page_sections(raw_html: str) -> tuple[str, list[tuple[int, str, str]]]:
     """(normalized page text, [(offset, label, kind)]) with kind "media",
     "publications" or "other".
@@ -125,7 +147,7 @@ def _page_sections(raw_html: str) -> tuple[str, list[tuple[int, str, str]]]:
             if _is_publications_label(raw):
                 bounds.append((length, raw, "publications"))
                 in_talks = False
-            elif bold and _TALKS_LABEL_RE.fullmatch(_clean_label(raw)):
+            elif bold and _TALKS_LABEL_RE.fullmatch(_clean_label(raw)) and _ends_its_line(node):
                 bounds.append((length, raw, "media"))
                 in_talks = True
             elif bold and in_talks:

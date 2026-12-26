@@ -222,6 +222,16 @@ def test_paper_discussions_are_dropped():  # 729334
     assert [p["title"] for p in kept] == ["Default and Interest Rate Shocks"]
 
 
+def test_presentations_named_inside_an_entry_head_no_section():  # majoarteaga.github.io
+    entry = ("<ul><li><a>{}</a> (with N. Borri)</li></ul><p>Abstract: ...</p>"
+             "<p><strong>Upcoming presentations:</strong> NBER Summer Institute (July 2025)</p>")
+    html = "<h1>Working papers</h1>" + entry.format("Climate Lending and Leverage Caps") + entry.format("International Climate News")
+    pubs = [{"title": "International Climate News"}]
+    assert drop_media_items(pubs, html) == pubs
+    html = "<h1>Working papers</h1><p>x</p><p><strong>Upcoming presentations:</strong></p><ul><li>International Climate News</li></ul>"
+    assert drop_media_items(pubs, html) == []
+
+
 GEOGRAPHY = ("<li>Geography and the Technique Effect: Evidence from Canada, with Kevin Andrew. Download "
              "(revise and resubmit, Canadian Journal of Economics)</li>")
 
