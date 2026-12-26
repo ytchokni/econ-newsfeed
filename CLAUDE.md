@@ -175,7 +175,8 @@ journal ranking (ranks 1-54 minus three Fed "Proceedings" and the defunct
 Journal of Business) and matches whole journal names with the Top-5 matcher's
 normalization, so it always includes the Top-5. Its source and date are in the
 module; refresh it by editing that list. `repec_rank(venue)` reads the same list:
-`/api/researchers/{id}` sends it per paper as `journal_rank`, and a researcher's
+`/api/researchers/{id}` sends it per paper as `journal_rank` (from the venue as
+stored, so "EJ" or "RES" has no rank, as in the preset), and a researcher's
 Publications tab is ordered by it (then newest first; `?sort=year` orders by year
 only). The frontend has no journal list of its own. Papers there are never
 ordered by discovery date, which is private. Clicking a journal on a feed card filters

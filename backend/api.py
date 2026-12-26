@@ -600,8 +600,9 @@ def _format_researcher_publication(
     result.update({
         "author_count": author_count,
         "coauthor_count": coauthor_count,
-        # RePEc rank of the journal shown; None outside the ranking.
-        "journal_rank": repec_rank(result["venue"]),
+        # Ranked by the venue as stored, like the feed's Top-50 preset: "EJ" and
+        # "RES" are written out for display but could be either of two journals.
+        "journal_rank": repec_rank(row["venue"]),
     })
     return result
 
