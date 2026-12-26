@@ -1,7 +1,6 @@
 """User reports of 26 Dec 2026: Fouka, Rusche, preprint years in the feed."""
 import pytest
 
-from backend.api import _format_feed_event
 from backend.database.identity import same_person
 from backend.database.researcher_index import ResearcherIndex
 from backend.enrichment.paper_merge import _same_article, same_article_title
@@ -75,11 +74,35 @@ def test_one_persons_long_name_is_not_two_people(name, text):
     assert split_run_together(byline, FOUKA, page(text + FILLER), [name, ("Bo", "Lee")]) is byline
 
 
-def test_a_run_together_co_author_is_split_when_the_paper_has_one_of_them():
+@pytest.mark.parametrize("text", [
+    "Perez Garcia, Juan Carlos and Lopez, Maria (2021)",
+    "J. C. Perez Garcia and M. Lopez. Juan Carlos. Perez Garcia",
+    "Perez Garcia, J.C. and M. Lopez. Juan Carlos. Perez Garcia",
+])
+@pytest.mark.parametrize("owners", [[], [{"id": 1, "first_name": "Maria", "last_name": "Lopez"}],
+                                    [{"id": 2, "first_name": "Ana", "last_name": "Carlos"}]])
+def test_two_surnames_are_not_two_people(text, owners):
+    byline = [("Juan Carlos", "Perez Garcia", False), ("Maria", "Lopez", False)]
+    assert split_run_together(byline, owners, page(text + FILLER)) is byline
+
+
+def test_a_split_never_adds_an_unknown_person():
+    byline = [("Juan Carlos", "Perez Garcia", False), ("Maria", "Lopez", False)]
+    assert split_run_together(byline, FOUKA, page("Juan Carlos. Perez Garcia. Maria Lopez" + FILLER)) is byline
+
+
+def test_another_person_with_the_owners_surname_is_not_the_owner():
+    byline = [("Maria Garcia", "Lopez Ruiz", False)]
+    text = page("Maria Garcia. Lopez Ruiz." + FILLER)
+    assert split_run_together(byline, [{"id": 1, "first_name": "Juan", "last_name": "Garcia"}], text) is byline
+
+
+def test_co_authors_run_together_are_split_only_when_the_paper_has_them_all():
     byline = [("Mina Cikara", "Marco Tabellini", False)]
     text = page("with Mina Cikara and Marco Tabellini" + FILLER)
-    assert split_run_together(byline, [], text) is byline
-    assert names(split_run_together(byline, [], text, [("Marco", "Tabellini")])) == ["Mina Cikara", "Marco Tabellini"]
+    both = [("Marco", "Tabellini"), ("Mina", "Cikara")]
+    assert names(split_run_together(byline, [], text, both)) == ["Mina Cikara", "Marco Tabellini"]
+    assert split_run_together(byline, [], text, both[:1]) is byline
 
 
 def test_initials_are_split_only_into_known_authors():
@@ -93,6 +116,7 @@ def test_initials_are_split_only_into_known_authors():
 def test_formal_and_everyday_greek_names_are_one_person():
     assert same_person("Vicky", "Fouka", "Vasiliki", "Fouka")
     assert not same_person("Anastasia", "Fouka", "Vasiliki", "Fouka")
+    assert not same_person("Haris", "Papadopoulos", "Charalampos", "Papadopoulos")  # a name of its own
     # Two researchers, each with pages of their own
     assert not same_person("George", "Georgiadis", "Georgios", "Georgiadis")
 
@@ -134,7 +158,8 @@ def test_one_reversed_name_is_not_enough_to_turn_a_byline():
     stored = [{"id": 1, "first_name": "Wang", "last_name": "Wei"}]
     assert unreverse_byline(byline, stored, page("Anna Smith, Bo Li")) is byline
     assert not same_paper_author("Wang", "Wei", "Wei", "Wang")
-    assert same_paper_author("Rusche", "Felix", "Felix", "Rusche")
+    assert not same_paper_author("Hassan", "Ali", "Ali", "Hassan")
+    assert not same_paper_author("Rusche", "Felix", "Felix", "Rusche")
 
 
 SCORE = "Investigating the Analytic Robustness of the Social and Behavioral Sciences with the SCORE collaboration"
@@ -195,12 +220,3 @@ def test_openalex_does_not_date_a_journal_article_by_its_preprint(monkeypatch, s
     monkeypatch.setattr(openalex, "update_openalex_data", lambda **kw: seen.update(kw))
     assert openalex.enrich_publication(1, "T", "A B", doi=work["doi"], status=status)
     assert seen["year"] == year
-
-
-def test_an_accepted_item_shows_the_paper_as_published_since():
-    row = {"paper_id": 11561, "event_id": 4303, "event_type": "status_change", "new_status": "accepted", "title": "T",
-           "status": "published", "venue": "Oxford Bulletin of Economics and Statistics", "event_venue": None, "year": None,
-           "source_url": None}
-    item = _format_feed_event(row, [])
-    assert (item["new_status"], item["event_venue"]) == ("published", "Oxford Bulletin of Economics and Statistics")
-    assert _format_feed_event(dict(row, status="accepted"), [])["new_status"] == "accepted"

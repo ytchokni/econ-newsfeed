@@ -255,15 +255,27 @@ def _article_words(title: str) -> list[str]:
     return out
 
 
+def _title_parts(title: str | None) -> tuple | None:
+    """What same_article_title compares, computed once per row."""
+    if not has_title_identity(title):
+        return None
+    words = _article_words(title)
+    return _DIGITS.findall(title), words, ''.join(words)
+
+
 def same_article_title(t1: str | None, t2: str | None) -> bool:
+    return _same_title_parts(_title_parts(t1), _title_parts(t2))
+
+
+def _same_title_parts(a: tuple | None, b: tuple | None) -> bool:
     """Titles that can name one article of the same authors in one journal and
     year: spelling, a collaboration's name at the end, up to three words added
     at the end ("... in Germany"), or one word inserted in a long title."""
-    if not has_title_identity(t1) or not has_title_identity(t2) or _DIGITS.findall(t1) != _DIGITS.findall(t2):
+    if not a or not b or a[0] != b[0]:
         return False
-    short, long_ = sorted((_article_words(t1), _article_words(t2)), key=len)
-    if ''.join(short) == ''.join(long_):
+    if a[2] == b[2]:
         return True
+    short, long_ = sorted((a[1], b[1]), key=len)
     extra = len(long_) - len(short)
     if extra < 1 or extra > _MAX_SUFFIX_WORDS or len(short) < 6:
         return False
@@ -331,11 +343,11 @@ def find_article_variant_groups() -> list[list[int]]:
             break
         last_id = rows[-1]['id']
         for row in rows:
-            words = _article_words(row['title'])
-            if len(words) >= 3:
-                buckets.setdefault((_venue_key(row['venue']), words[0]), []).append(row)
-    pairs = [(a, b) for rows in buckets.values() for i, a in enumerate(rows) for b in rows[i + 1:]
-             if same_article_title(a['title'], b['title'])]
+            parts = _title_parts(row['title'])
+            if parts and len(parts[1]) >= 3:
+                buckets.setdefault((_venue_key(row['venue']), parts[1][0]), []).append((row, parts))
+    pairs = [(a, b) for rows in buckets.values() for i, (a, pa) in enumerate(rows) for b, pb in rows[i + 1:]
+             if _same_title_parts(pa, pb)]
     del buckets
     ids = sorted({p['id'] for pair in pairs for p in pair})
     authors: dict[int, set] = {}

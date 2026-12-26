@@ -421,10 +421,10 @@ def run_together_names() -> dict:
     """paper_saver.split_run_together over stored records of four or more
     words: unlinked from a paper when a page that lists it shows the people
     apart and the paper has every one of them already."""
-    records = {r["id"]: r for r in fetch_all(
-        """SELECT id, first_name, last_name FROM researchers r WHERE NOT hidden
+    records = {r["id"]: r for lo, hi in _batches("researchers") for r in fetch_all(
+        """SELECT id, first_name, last_name FROM researchers r WHERE id BETWEEN %s AND %s AND NOT hidden
            AND CONCAT(first_name, ' ', last_name) LIKE '%% %% %% %%'
-           AND NOT EXISTS (SELECT 1 FROM researcher_urls u WHERE u.researcher_id = r.id)""")}
+           AND NOT EXISTS (SELECT 1 FROM researcher_urls u WHERE u.researcher_id = r.id)""", (lo, hi))}
     rows = []
     for chunk in rri._chunks(sorted(records)):
         rows += fetch_all(f"SELECT publication_id AS p, researcher_id AS r FROM authorship WHERE researcher_id IN "

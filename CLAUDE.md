@@ -127,7 +127,8 @@ The public site, API, Atom feed, sitemap and digest show each paper only as it i
 
 **Saving what the page shows:** at save time (`persist_extraction`, `PaperSaver`), against the page's stored HTML: words the markup cut in two ("Large E lections") are rejoined as a browser shows them (`split_words.py`; the stored page text keeps the split, since changing it would change every content hash); a co-author with the page owner's surname and a first name the page does not have is the owner, misread by the LLM (`invented_owner_positions`); a decision that starts the *next* entry ("Accepted at ...") is not the status of the one above it (`drop_neighbour_decisions`); items under talk, discussion and opinion-column headings are dropped (`MEDIA_HEADING_RE`); and `new_paper` is not announced for a title an older version of the page already listed (`_titles_on_earlier_versions`). Titles lose a citation's final period and labels such as "(Job Market Paper)"; stored titles are corrected when their page is next read.
 A name of four or more words that the page only shows as separate people is split
-(`split_run_together`), and a byline read surname first is turned when at least three
+only when one part is the page owner or all parts are already authors of the paper
+(`split_run_together`; "Perez Garcia, Juan Carlos" is one person), and a byline read surname first is turned when at least three
 names say so (`unreverse_byline`).
 
 **Years beside a journal:** `papers.year` of an R&R, accepted or published paper is

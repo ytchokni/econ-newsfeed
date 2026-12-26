@@ -394,10 +394,8 @@ def same_paper_author(first: str, last: str, other_first: str, other_last: str) 
     # "Anta Syll" on one paper is one person.
     if len(_letters(f"{first} {last}")) >= 8 and _letters(f"{first} {last}") == _letters(f"{other_first} {other_last}"):
         return True
-    # The same two names in the other order, one of them long: "Rusche Felix".
-    # Short ones ("Wang Wei" / "Wei Wang") can be two co-authors.
-    if reversed_name(first, last, other_first, other_last) and max(len(_letters(first)), len(_letters(last))) >= 6:
-        return True
+    # The same two names in the other order are not enough: "Hassan Ali" and
+    # "Ali Hassan" can be two co-authors (unreverse_byline reads the page).
     for args in ((first, last, other_first, other_last), (other_first, other_last, first, last)):
         kinds = garbled_match(*args)
         if kinds and 'unknown_token' not in kinds:
@@ -842,6 +840,22 @@ def _full_personal_name(given: str, last: str, known: bool = False) -> bool:
             and first[0] not in _NAME_PARTICLES and surname[-1] not in _NAME_PARTICLES)
 
 
+def _whole_name_on_page(words: list[str], page: _PageText) -> bool:
+    """The page gives these words as one name: side by side, surname first
+    ("Perez Garcia, Juan Carlos", "Perez Garcia J. C."), or with the given
+    names as initials ("J. C. Perez Garcia")."""
+    if _stands_on_page(' '.join(words), page):
+        return True
+    for k in range(1, len(words)):
+        given, last = words[:k], re.escape(' '.join(words[k:]).casefold())
+        full = re.escape(' '.join(given).casefold())
+        initials = r'[\s.-]*'.join(re.escape(w[0].casefold()) for w in given)
+        if (re.search(rf'(?<!\w){last},?\s+(?:{full}|{initials})(?!\w)', page.raw)
+                or re.search(rf'(?<!\w){initials}\.?\s*{last}(?!\w)', page.raw)):
+            return True
+    return False
+
+
 def split_run_together(byline: list, owners: list[dict], page: _PageText, others: list | None = None) -> list:
     """byline with several people read as one name taken apart.
 
@@ -852,37 +866,40 @@ def split_run_together(byline: list, owners: list[dict], page: _PageText, others
     the owner's ("Vasiliki Fouka": any given name before the owner's surname,
     as the page itself does not name the owner in a "with ..." byline).
 
-    A page that writes "Rossel Flores, Luis Eduardo" also shows the two halves
-    of one name apart, so one part must be the owner or an author the paper
-    has separately (the rest of the byline, or others: (given, surname)
-    pairs), and every part a full personal name.
+    Two surnames look just the same ("Perez Garcia, Juan Carlos" shows "Juan
+    Carlos" and "Perez Garcia" apart), so a split never adds an unknown
+    person on the page's word alone: one part is the page owner, or every
+    part is already an author of the paper by itself (the rest of the byline,
+    or others: (given, surname) pairs). A page that gives the whole name in
+    another form ("Perez Garcia, J. C.", "J. C. Perez Garcia") keeps it whole.
     """
     known = {(_norm_text(b[0]), _norm_text(b[1])) for b in [*byline, *(others or [])] if b}
     out = []
     for b in byline:
         words = f"{b[0]} {b[1]}".split() if b else []
-        if len(words) < 4 or not page.judged or _stands_on_page(' '.join(words), page):
+        if len(words) < 4 or not page.judged or _whole_name_on_page(words, page):
             out.append(b)
             continue
-        people, at, evidence = [], 0, False
+        people, at, has_owner = [], 0, False
         while at < len(words):
             owner = next((o for o in owners if at + 1 < len(words) and o.get('last_name')
-                          and _norm_text(words[at + 1]) == _norm_text(o['last_name'])), None)
+                          and _norm_text(words[at + 1]) == _norm_text(o['last_name'])
+                          # "Maria Garcia" on the page of Juan Garcia is someone else
+                          and (same_person(words[at], words[at + 1], o['first_name'], o['last_name'])
+                               or not _stands_on_page(' '.join(words[at:at + 2]), page))), None)
             if owner:
                 people.append((owner['first_name'], owner['last_name'], False))
-                evidence = True
+                has_owner = True
                 at += 2
                 continue
             end = next((e for e in range(len(words), at + 1, -1) if _stands_on_page(' '.join(words[at:e]), page)), None)
             if end is None:
                 break
             people.append((' '.join(words[at:end - 1]), words[end - 1], False))
-            evidence = evidence or (_norm_text(people[-1][0]), _norm_text(people[-1][1])) in known
             at = end
-        if (at < len(words) or not evidence or not all(
-                    _full_personal_name(p[0], p[1], (_norm_text(p[0]), _norm_text(p[1])) in known) for p in people)
-                or len({(_norm_text(p[0]), _norm_text(p[1])) for p in people}) < 2
-                or _stands_on_page(f"{b[1]}, {b[0]}", page) or _stands_on_page(f"{b[1]} {b[0]}", page)):
+        keys = [(_norm_text(p[0]), _norm_text(p[1])) for p in people]
+        if (at < len(words) or len(set(keys)) < 2 or not (has_owner or all(k in known for k in keys))
+                or not all(_full_personal_name(p[0], p[1], k in known) for p, k in zip(people, keys))):
             out.append(b)
             continue
         logging.info("Split byline %r into %s", b[:2], [f"{p[0]} {p[1]}" for p in people])

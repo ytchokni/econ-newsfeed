@@ -148,7 +148,7 @@ _NICKNAME_GROUPS = [
     "ioannis yannis yiannis giannis", "georgios giorgos yiorgos yorgos", "dimitrios dimitris",
     "emmanouil manolis manos", "panagiotis panos takis", "athanasios thanasis thanos", "evangelos vangelis",
     "theodoros thodoris", "efstathios stathis", "aikaterini katerina", "spyridon spyros", "anastasios tasos",
-    "stylianos stelios", "michail michalis", "charalampos haris babis", "rebecca becky becca",
+    "stylianos stelios", "michail michalis", "charalampos babis", "rebecca becky becca",
     "deborah debra deb debbie", "pamela pam", "jessica jess jessie",
     "stephanie stefanie steph", "albert al bert", "alfred alf fred", "harold harry hal",
     "henry harry hank hal", "heinrich heinz", "leonard leo len lenny", "leonardo leo",
