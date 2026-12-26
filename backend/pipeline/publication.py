@@ -582,6 +582,9 @@ def is_editorial_title(title: str) -> bool:
 _TENTATIVE_BOOK = re.compile(r'[(\[]\s*(?:tentative|working|provisional)\s+book\s+title\s*[)\]]', re.IGNORECASE)
 
 
+_LINK_LABEL = re.compile(r"[^\s:.?!]+[?!]?\s+paper", re.IGNORECASE)
+
+
 def validate_publication(pub: dict) -> bool:
     """Return False for garbage extractions that should be silently dropped."""
     title = pub.get('title', '')
@@ -593,6 +596,11 @@ def validate_publication(pub: dict) -> bool:
         return False
 
     if is_editorial_title(title) or _TENTATIVE_BOOK.search(title):
+        return False
+
+    # A link's label, not a title: "our LinkedOut Paper (with ...)"
+    if (_LINK_LABEL.fullmatch(title.strip())
+            and not any(pub.get(k) for k in ('venue', 'status', 'year', 'abstract'))):
         return False
 
     # Reject empty or very short titles (< 5 chars) unless they have venue/status

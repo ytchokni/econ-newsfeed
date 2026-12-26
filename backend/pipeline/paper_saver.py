@@ -26,7 +26,7 @@ from backend.database.identity import (
 )
 from backend.database.snapshots import _STATUS_RANK
 from backend.database.papers import has_title_identity, title_hash_candidates
-from backend.publication_rules import is_working_paper_series
+from backend.publication_rules import JOURNAL_STATUSES, is_working_paper_series
 from backend.config import guard_text_fields
 from backend.pipeline.publication import _mostly_non_latin, clean_title, strip_coauthor_note
 from datetime import datetime, timezone
@@ -358,6 +358,13 @@ def _initials(given: str) -> str:
     return ' '.join(f'{c}.' for c in given.replace(' ', ''))
 
 
+def reversed_name(first: str, last: str, other_first: str, other_last: str) -> bool:
+    """"Aczel" / "Balazs" against "Balazs" / "Aczel": full names, nothing else differs."""
+    a, b = _norm_text(first), _norm_text(last)
+    return (len(a) >= 2 and len(b) >= 2 and a != b and _norm_text(other_first) == b and _norm_text(other_last) == a
+            and any(len(w) >= 2 for w in a.split()) and any(len(w) >= 2 for w in b.split()))
+
+
 def _surname_core(first: str, last: str) -> str:
     return ''.join(_core(split_name(first, last)[1]))
 
@@ -386,6 +393,10 @@ def same_paper_author(first: str, last: str, other_first: str, other_last: str) 
     # One full name split in two places: "Mame Mor Anta" Syll / "Mame Mor"
     # "Anta Syll" on one paper is one person.
     if len(_letters(f"{first} {last}")) >= 8 and _letters(f"{first} {last}") == _letters(f"{other_first} {other_last}"):
+        return True
+    # The same two names in the other order, one of them long: "Rusche Felix".
+    # Short ones ("Wang Wei" / "Wei Wang") can be two co-authors.
+    if reversed_name(first, last, other_first, other_last) and max(len(_letters(first)), len(_letters(last))) >= 6:
         return True
     for args in ((first, last, other_first, other_last), (other_first, other_last, first, last)):
         kinds = garbled_match(*args)
@@ -681,6 +692,13 @@ class _PageText:
     def __init__(self, conn, url: str):
         self._conn, self._url, self._text = conn, url, None
         self._judged = False
+        self._raw = ''
+
+    @property
+    def raw(self) -> str:
+        """The page text with its punctuation, spaces collapsed, casefolded."""
+        self.text
+        return self._raw
 
     @property
     def judged(self) -> bool:
@@ -703,6 +721,7 @@ class _PageText:
                 cursor.close()
             stored = (row[0] or row[1] or '') if row else ''
             self._text = _norm_text(stored)
+            self._raw = ' '.join(stored.split()).casefold()
             self._judged = not _mostly_non_latin(stored)
         return self._text
 
@@ -743,16 +762,23 @@ def invented_owner_positions(byline: list, owners: list[dict], url: str, page: _
         surname = ' '.join(_norm_text(owner.get('last_name') or '').split())
         if len(surname) < 2 or any(b and _is_owner_name(owner, b[0], b[1]) for b in byline):
             continue
-        same = [i for i, b in enumerate(byline)
-                if b and i not in out and ' '.join(_norm_text(b[1]).split()) == surname]
-        if len(same) != 1 or not any(len(w) >= 3 for w in _norm_text(byline[same[0]][0]).split()):
+        # "Anastasia Fouka", or the surname first: "Fouka Anastasia"
+        given = {}
+        for i, b in enumerate(byline):
+            if b and i not in out:
+                if ' '.join(_norm_text(b[1]).split()) == surname:
+                    given[i] = b[0]
+                elif ' '.join(_norm_text(b[0]).split()) == surname:
+                    given[i] = b[1]
+        same = list(given)
+        if len(same) != 1 or not any(len(w) >= 3 for w in _norm_text(given[same[0]]).split()):
             continue
         if not page.judged:
             continue
         text = page.text
         if not _on_page(surname, text) and surname.replace(' ', '') not in re.sub(r'[^a-z]', '', url.casefold()):
             continue
-        if _name_not_on_page(byline[same[0]][0], surname, text, owner.get('first_name') or ''):
+        if _name_not_on_page(given[same[0]], surname, text, owner.get('first_name') or ''):
             out[same[0]] = owner
     return out
 
@@ -798,6 +824,93 @@ def fused_remainder(byline: list, idx: int, owners: list[dict]) -> tuple[str, st
                     return None
                 return rest[0], rest[1]
     return None
+
+
+def _stands_on_page(name: str, page: _PageText) -> bool:
+    """The words of name stand on the page side by side, nothing between them."""
+    return re.search(rf'(?<!\w){re.escape(" ".join(name.split()).casefold())}(?!\w)', page.raw) is not None
+
+
+def split_run_together(byline: list, owners: list[dict], page: _PageText) -> list:
+    """byline with several people read as one name taken apart.
+
+    ["Vasiliki Fouka Elias Dinas", "Alain Schlaepfer"] from "(with Elias Dinas
+    and Alain Schlaepfer)" on Vicky Fouka's page is three people. A name of
+    four or more words is split only when the page nowhere shows it as one
+    name and every word belongs to a shorter name the page does show, or to
+    the owner's ("Vasiliki Fouka": any given name before the owner's surname,
+    as the page itself does not name the owner in a "with ..." byline).
+    """
+    out = []
+    for b in byline:
+        words = f"{b[0]} {b[1]}".split() if b else []
+        if len(words) < 4 or not page.judged or _stands_on_page(' '.join(words), page):
+            out.append(b)
+            continue
+        people, at = [], 0
+        while at < len(words):
+            owner = next((o for o in owners if at + 1 < len(words) and o.get('last_name')
+                          and _norm_text(words[at + 1]) == _norm_text(o['last_name'])), None)
+            if owner:
+                people.append((owner['first_name'], owner['last_name'], False))
+                at += 2
+                continue
+            end = next((e for e in range(len(words), at + 1, -1) if _stands_on_page(' '.join(words[at:e]), page)), None)
+            if end is None:
+                break
+            people.append((' '.join(words[at:end - 1]), words[end - 1], False))
+            at = end
+        if at < len(words) or len(people) < 2:
+            out.append(b)
+            continue
+        logging.info("Split byline %r into %s", b[:2], [f"{p[0]} {p[1]}" for p in people])
+        out.extend(people)
+    if len(out) == len(byline):
+        return byline
+    seen, unique = set(), []
+    for b in out:
+        key = (_norm_text(b[0]), _norm_text(b[1])) if b else None
+        if key is None or key not in seen:
+            unique.append(b)
+        seen.add(key)
+    return unique
+
+
+_MIN_REVERSED = 3
+
+
+def unreverse_byline(byline: list, existing: list[dict], page: _PageText) -> list:
+    """byline with names read surname first put in order.
+
+    A page that writes "Aczel, Balazs and Szaszi, Barnabas" came back as
+    ["Aczel", "Balazs"], ["Szaszi", "Barnabas"]: 326 records were added to
+    paper 53042 next to the same people. Names are turned when the page shows
+    them as "first, last" with a comma, or when the paper already has them the
+    other way round, and at least three names of the byline, more than speak
+    against it, say so: one name alone may be a real "Wei Wang".
+    """
+    names = [(i, b) for i, b in enumerate(byline) if b and not b[2] and len(_letters(b[0])) > 1 and len(_letters(b[1])) > 1]
+    if len(names) < _MIN_REVERSED:
+        return byline
+    stored = {(_norm_text(e['first_name']), _norm_text(e['last_name'])) for e in existing}
+    turned, straight = set(), 0
+    for i, (first, last, _) in names:
+        key = (_norm_text(first), _norm_text(last))
+        listed, listed_reversed = key in stored, key[::-1] in stored
+        if listed_reversed and not listed:
+            turned.add(i)
+        elif listed and not listed_reversed:
+            straight += 1
+        else:
+            comma, comma_reversed = (f"{a}, {b}".casefold() in page.raw for a, b in ((first, last), (last, first)))
+            if comma and not comma_reversed:
+                turned.add(i)
+            elif comma_reversed or _stands_on_page(f"{first} {last}", page):
+                straight += 1
+    if len(turned) < _MIN_REVERSED or len(turned) <= straight:
+        return byline
+    logging.info("Turned %d names read surname first", len(turned))
+    return [(b[1], b[0], b[2]) if i in turned else b for i, b in enumerate(byline)]
 
 
 def _displaced_namesakes(cursor, paper_id: int, url: str, byline: list, existing: list[dict],
@@ -990,6 +1103,8 @@ class PaperSaver:
                                     or (_STATUS_RANK.get(existing_status, -1) > _STATUS_RANK['working_paper']
                                         and is_working_paper_series(new_venue))):
                                 new_venue = None
+                                if existing_status in JOURNAL_STATUSES:
+                                    new_year = None  # the working paper's, not the journal's
                             needs_backfill = (
                                 (not existing_abstract and new_abstract)
                                 or (not existing_year and new_year)
@@ -1018,7 +1133,11 @@ class PaperSaver:
                     # for within-paper dedup of name variants
                     resolved_by_last: dict[str, list[tuple[int, str]]] = {}
 
-                    byline = _pub_byline(pub['authors'])
+                    # Authors the paper already has, from this page or others:
+                    # "C. Gibbs" here is the "Chris Gibbs" another page listed.
+                    existing = [] if is_new else _paper_authors(cursor, publication_id)
+                    byline = split_run_together(_pub_byline(pub['authors']), owners, page)
+                    byline = unreverse_byline(byline, existing, page)
                     for idx, why in phantom_byline_positions(byline, owners, url).items():
                         rest = fused_remainder(byline, idx, owners) if why == 'fused' else None
                         logging.info("Skipped byline %r on %r from %s: %s%s", byline[idx][:2], title, url,
@@ -1033,9 +1152,6 @@ class PaperSaver:
                     # owner, never to a same-name stub record.
                     owner_at = _owner_byline_index(
                         owners, [b[:2] if b else ("", "") for b in byline]) if ownership_problem != SHARED_PAGE else {}
-                    # Authors the paper already has, from this page or others:
-                    # "C. Gibbs" here is the "Chris Gibbs" another page listed.
-                    existing = [] if is_new else _paper_authors(cursor, publication_id)
                     linked: set[int] = set()
 
                     for author_order, name in enumerate(byline, start=1):

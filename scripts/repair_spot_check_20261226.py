@@ -9,6 +9,11 @@ Generic:
   invented_owner_names  co-author records that are the page owner under a first name the page
                         does not have ("Brian Hickman" on Brent Hickman's site): merged into the
                         owner when all their papers are such, else unlinked from those papers
+  run_together_names    records holding several co-authors ("Vasiliki Fouka Elias Dinas Alain
+                        Schlaepfer"): unlinked where the paper lists each of them
+  reversed_bylines      "Aczel Balazs" next to "Balazs Aczel" on papers with three or more such pairs
+  article_variants      one journal article under two titles ("... in Germany"): merged
+  preprint_years        a preprint's year beside the journal: the page's year, else none
   split_words           titles with a word cut in two by the page's markup ("Large E lections"):
                         rewritten as the page shows them
   title_labels          "(Job Marker Paper)", "Policy - 2014 ..." and reviewed final periods
@@ -21,7 +26,9 @@ Generic:
                         for good (they were rechecked again and again)
   talk_items            papers listed only under talks or discussions: listed for review, never written
 
-Explicit (reviewed findings): merge_researchers, rename_researchers, split_namesakes,
+  link_labels           "LinkedOut Paper" titles: listed for review
+
+Explicit (reviewed findings): fouka (one person's records), merge_researchers, rename_researchers, split_namesakes,
 unlink_authors, add_authors, merge_papers, paper_fields, wrong_openalex_ids,
 non_papers, blog_pages, moved_pages, false_events.
 
@@ -60,7 +67,11 @@ from backend.database.papers import compute_title_hash, has_title_identity, norm
 from backend.database.researchers import is_social_media_url  # noqa: E402
 from backend.pipeline.html_fetcher import HTMLFetcher  # noqa: E402
 from backend.pipeline.page_history import page_version  # noqa: E402
-from backend.pipeline.paper_saver import _is_owner_name, _PageText, invented_owner_positions  # noqa: E402
+from backend.enrichment.paper_merge import find_article_variant_groups  # noqa: E402
+from backend.pipeline.paper_saver import (  # noqa: E402
+    _MIN_REVERSED, _is_owner_name, _PageText, invented_owner_positions, reversed_name, same_paper_author, split_run_together,
+)
+from backend.publication_rules import is_journal_venue, is_preprint_doi  # noqa: E402
 from backend.pipeline.publication import _mostly_non_latin, clean_title  # noqa: E402
 from backend.pipeline.section_filter import drop_media_items, drop_neighbour_decisions  # noqa: E402
 from backend.pipeline.split_words import _SMALL_WORDS, rejoin_split_words, rendered_text  # noqa: E402
@@ -92,6 +103,7 @@ RESEARCHER_MERGES = [
     (115583, 229391, "Chan", "Chan"),                   # Marc K. Chan, sites.google.com/site/marcchanecon
     (162148, 238275, "Gonzalez-Casasus", "First Name"),
     (14598, 120834, "Munteanu", "A.R"),                 # paper 218653
+    (8330, 108157, "Rusche", "Felix"),                  # names swapped, paper 53042
     (93274, 120837, "Pavel", "A.P"),
 ]
 
@@ -109,6 +121,8 @@ RESEARCHER_RENAMES = {
 NAMESAKES = [
     (115583, "K.", "Chan", (277734, 322096, 335020, 458082, 604398)),    # not on Marc Chan's page
     (17530, "S.", "Viswanathan", (642886, 642888)),                      # AI papers, not Vish (Duke)
+    (108157, "R. M.", "Felix", (254061,)),                               # "R. Felix" matched "Rusche" / "Felix"
+    (108157, "R.", "Felix", (573893, 573894)),
 ]
 
 UNLINKS = [
@@ -124,7 +138,16 @@ UNLINKS = [
 RELINKS = [(p, 93280, 120838) for p in (218646, 218653, 218655, 730956, 730957, 730958)]  # S.E. Zaharia
 ADD_AUTHORS = [(554285, 27324, 2), (554285, 17815, 3)]                   # Rius, Vigorito
 
-PAPER_MERGES = [(48859, 705959, None, None)]    # "Paper was earlier circulated as ..."
+PAPER_MERGES = [
+    (48859, 705959, None, None),                # "Paper was earlier circulated as ..."
+    (70157, 97001, None, None),                 # "our LinkedOut Paper": a link's label
+    (53042, 118088, None, None),                # "... with the SCORE collaboration"
+    (358466, 11561, None, None),                # "... in Germany"
+    (54530, 681503, None, None),                # "Consumer Behavior" / "Behavior"
+]
+# One person's records, a step of its own: (kept, duplicates, records holding
+# her name run together with co-authors', all papers from her own pages)
+FOUKA = (32498, (236289, 236278, 236277), tuple(range(230202, 230215)))
 PAPER_FIELDS = {
     701811: {"year": ("2022", "2015"), "status": ("working_paper", "published"),
              "venue": (None, "Journal of the Association of Environmental and Resource Economists")},
@@ -189,6 +212,7 @@ def _pages(urls, column: str = "raw_html"):
 def _page_text(text: str) -> _PageText:
     page = _PageText(None, "")
     page._text, page._judged = _norm_text(text), not _mostly_non_latin(text)
+    page._raw = " ".join(text.split()).casefold()
     return page
 
 
@@ -292,6 +316,187 @@ def _retitle(key: str, wanted: list[dict]) -> dict:
     for t in todo:
         rri._write(f"title {t['paper']}", lambda cur, t=t: write(cur, t))
     return {"titles": len(todo), "collisions": len(collisions)}
+
+
+def fouka() -> dict:
+    """Vicky (Vasiliki) Fouka: the merges into 32498, which also brings the
+    OpenAlex ID of 236289, and the run-together co-author records off papers
+    that list her and the same co-authors one by one."""
+    keep, dups, glued = FOUKA
+    people = _people([keep, *dups, *glued])
+    if people.get(keep, {}).get("last_name") != "Fouka":
+        return {"skipped": 1}
+    merges = [d for d in dups if d in people and "Fouka" in _name(people[d])]
+    rows = fetch_all(f"SELECT publication_id AS p, researcher_id AS r FROM authorship WHERE researcher_id IN "
+                     f"({_ph(glued)})", glued)
+    unlinks, held = [], []
+    for r in rows:
+        who = people[r["r"]]
+        others = fetch_all("""SELECT r.id, r.first_name, r.last_name FROM authorship a JOIN researchers r
+                              ON r.id = a.researcher_id WHERE a.publication_id = %s AND r.id <> %s""", (r["p"], r["r"]))
+        rest = _norm_text(_name(who)).replace("vasiliki fouka", " ")
+        for o in others:
+            rest = _without_name(rest, o)
+        (held if rest.strip() or keep not in {o["id"] for o in others} else unlinks).append(
+            {"paper": r["p"], "drop": r["r"], "name": _name(who), "left": rest.strip()})
+    _sample("fouka", [{"dup": d, "name": _name(people[d])} for d in merges], lambda m: f"merge {m['dup']} {m['name']!r} -> {keep}")
+    _sample("fouka_unlinks", unlinks, lambda t: f"paper {t['paper']}: drop {t['drop']} {t['name']!r}")
+    _sample("fouka_held", held, lambda t: f"paper {t['paper']}: keep {t['drop']} {t['name']!r}, not listed: {t['left']!r}")
+    for t in unlinks:
+        rri._write(f"authorship {t['paper']}/{t['drop']}",
+                   lambda cur, t=t: _delete_authorship(cur, t["paper"], t["drop"]))
+    for d in merges:
+        rri._write(f"merge {d} -> {keep}", lambda cur, d=d: rri._merge_with_backup(cur, keep, d))
+    return {"merges": len(merges), "unlinked": len(unlinks), "held": len(held)}
+
+
+def _without_name(text: str, person: dict) -> str:
+    """text without the person's name: exactly, or as "given surname" with any
+    second given names left out ("Marco E. Tabellini")."""
+    given, last = _norm_text(person["first_name"]).split(), _norm_text(person["last_name"])
+    for name in (" ".join([*given, last]), f"{given[0]} {last}" if given else ""):
+        if name and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text):
+            return re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", " ", text, count=1)
+    return text
+
+
+def run_together_names() -> dict:
+    """paper_saver.split_run_together over stored records of four or more
+    words: unlinked from a paper when a page that lists it shows the people
+    apart and the paper has every one of them already."""
+    records = {r["id"]: r for r in fetch_all(
+        """SELECT id, first_name, last_name FROM researchers r WHERE NOT hidden
+           AND CONCAT(first_name, ' ', last_name) LIKE '%% %% %% %%'
+           AND NOT EXISTS (SELECT 1 FROM researcher_urls u WHERE u.researcher_id = r.id)""")}
+    rows = []
+    for chunk in rri._chunks(sorted(records)):
+        rows += fetch_all(f"SELECT publication_id AS p, researcher_id AS r FROM authorship WHERE researcher_id IN "
+                          f"({_ph(chunk)})", tuple(chunk))
+    urls = _urls_of_papers({r["p"] for r in rows})
+    owners: dict[str, list[dict]] = collections.defaultdict(list)
+    for o in fetch_all("""SELECT ru.url, r.id, r.first_name, r.last_name FROM researcher_urls ru
+                          JOIN researchers r ON r.id = ru.researcher_id"""):
+        owners[o["url"]].append(o)
+    by_url: dict[str, list[dict]] = collections.defaultdict(list)
+    for r in rows:
+        for u in urls[r["p"]]:
+            by_url[u].append(r)
+    split: dict[tuple[int, int], list] = {}
+    for url, body in _pages(by_url, "content"):
+        page = _page_text(body)
+        for r in by_url[url]:
+            who = records[r["r"]]
+            byline = [(who["first_name"], who["last_name"], False)]
+            parts = split_run_together(byline, owners.get(url, []), page)
+            if parts is not byline:
+                split.setdefault((r["p"], r["r"]), parts)
+    todo, held = [], []
+    for (paper, rid), parts in sorted(split.items()):
+        others = fetch_all("""SELECT r.id, r.first_name, r.last_name FROM authorship a JOIN researchers r
+                              ON r.id = a.researcher_id WHERE a.publication_id = %s AND r.id <> %s""", (paper, rid))
+        missing = [f"{f} {l}" for f, l, _ in parts
+                   if not any(same_paper_author(f, l, o["first_name"], o["last_name"]) for o in others)]
+        (held if missing else todo).append({"paper": paper, "drop": rid, "name": _name(records[rid]), "missing": missing})
+    _sample("run_together_names", todo, lambda t: f"paper {t['paper']}: drop {t['drop']} {t['name']!r}")
+    _sample("run_together_names_held", held, lambda t: f"paper {t['paper']}: {t['name']!r}, not listed yet: {t['missing']}")
+    for t in todo:
+        rri._write(f"authorship {t['paper']}/{t['drop']}",
+                   lambda cur, t=t: _delete_authorship(cur, t["paper"], t["drop"]))
+    return {"records": len({t["drop"] for t in todo}), "unlinked": len(todo), "held": len(held)}
+
+
+def reversed_bylines() -> dict:
+    """Papers with three or more pairs "Balazs Aczel" / "Aczel Balazs": one
+    page's byline was read surname first (paper_saver.unreverse_byline)."""
+    todo = []
+    for lo, hi in _batches("papers"):
+        for pid, people in rsc19._authors_by_paper(lo, hi).items():
+            if len(people) < 2 * _MIN_REVERSED:
+                continue
+            by_name = {(_norm_text(a["first_name"]), _norm_text(a["last_name"])): a for a in people}
+            pairs = [(a, by_name[k[::-1]]) for k, a in by_name.items() if k < k[::-1] and k[::-1] in by_name
+                     and reversed_name(a["first_name"], a["last_name"],
+                                       by_name[k[::-1]]["first_name"], by_name[k[::-1]]["last_name"])]
+            if len(pairs) >= _MIN_REVERSED:
+                todo += [{"paper": pid, "a": a, "b": b} for a, b in pairs]
+    weight = _people({x["id"] for t in todo for x in (t["a"], t["b"])})
+
+    def rank(person: dict) -> tuple:
+        w = weight[person["id"]]
+        return (w["n_urls"] > 0, bool(w["openalex_author_id"]), w["n_pubs"], -person["id"])
+    for t in todo:
+        t["keep"], t["drop"] = sorted((t.pop("a"), t.pop("b")), key=rank, reverse=True)
+    _sample("reversed_bylines", todo, lambda t: f"paper {t['paper']}: drop {t['drop']['id']} {_name(t['drop'])!r}, "
+                                                f"keep {t['keep']['id']} {_name(t['keep'])!r}")
+    for t in todo:
+        rri._write(f"authorship {t['paper']}/{t['drop']['id']}",
+                   lambda cur, t=t: _delete_authorship(cur, t["paper"], t["drop"]["id"]))
+    return {"papers": len({t["paper"] for t in todo}), "unlinked": len(todo)}
+
+
+def article_variants() -> dict:
+    """One journal article under two titles (paper_merge._same_article)."""
+    explicit = {x for k, d, *_ in PAPER_MERGES for x in (k, d)}
+    groups = [g for g in find_article_variant_groups() if not explicit & set(g)]
+    rows = {}
+    for chunk in rri._chunks([x for g in groups for x in g]):
+        rows.update({r["id"]: r for r in fetch_all(
+            f"""SELECT p.id, p.title, p.venue, p.year, p.doi,
+                       (SELECT COUNT(*) FROM authorship a WHERE a.publication_id = p.id) AS authors
+                FROM papers p WHERE p.id IN ({_ph(chunk)})""", tuple(chunk))})
+    todo = []
+    for g in groups:
+        keep, dup = sorted((rows[i] for i in g), key=lambda r: (
+            bool(r["doi"]) and not is_preprint_doi(r["doi"]), r["authors"], -r["id"]), reverse=True)
+        todo.append({"keep": keep, "dup": dup})
+    _sample("article_variants", todo, lambda t: f"{t['dup']['id']} {t['dup']['title']!r} ({t['dup']['year']}) -> "
+                                                f"{t['keep']['id']} {t['keep']['title']!r} ({t['keep']['year']}) "
+                                                f"[{t['keep']['venue']}]")
+    for t in todo:
+        rri._write(f"papers {t['dup']['id']} -> {t['keep']['id']}", lambda cur, t=t: rsc19._merge_papers(
+            cur, t["keep"]["id"], t["dup"]["id"], None, None))
+    return {"merges": len(todo)}
+
+
+def preprint_years() -> dict:
+    """Accepted and published papers whose identifier is a preprint's: the
+    year becomes the one a page gave with that status, else none. Papers
+    without a snapshot of that status are left alone (their year may be the
+    page's)."""
+    papers: dict[int, dict] = {}
+    checked = 0
+    for lo, hi in _batches("papers"):
+        for r in fetch_all("""SELECT id, title, year, venue, status, doi FROM papers WHERE id BETWEEN %s AND %s
+                              AND status IN ('accepted', 'published') AND doi IS NOT NULL AND year IS NOT NULL""", (lo, hi)):
+            if is_preprint_doi(r["doi"]) and is_journal_venue(r["venue"]):
+                papers[r["id"]] = r
+    snaps: dict[int, list[str | None]] = collections.defaultdict(list)
+    for chunk in rri._chunks(sorted(papers), 1000):
+        for r in fetch_all(f"""SELECT paper_id, year FROM paper_snapshots WHERE paper_id IN ({_ph(chunk)})
+                               AND status IN ('accepted', 'published') ORDER BY scraped_at, id""", tuple(chunk)):
+            snaps[r["paper_id"]].append(r["year"])
+    todo = []
+    for pid, p in sorted(papers.items()):
+        checked += 1
+        if pid not in snaps:
+            continue
+        years = [y for y in snaps[pid] if y]
+        new = years[-1] if years else None
+        if new != p["year"]:
+            todo.append({"paper": pid, "old": p["year"], "new": new, "venue": p["venue"], "title": p["title"][:70]})
+    _sample("preprint_years", todo, lambda t: f"paper {t['paper']} {t['title']!r} [{t['venue']}]: {t['old']} -> {t['new']}")
+    for t in todo:
+        rri._write(f"year of {t['paper']}", lambda cur, t=t: _set(cur, "papers", "year", t["paper"], t["old"], t["new"]))
+    return {"with_preprint_doi": checked, "no_snapshot": checked - len(snaps), "to_page_year": sum(1 for t in todo if t["new"]),
+            "to_none": sum(1 for t in todo if not t["new"])}
+
+
+def link_labels() -> dict:
+    """Titles that are only a link's label ("LinkedOut Paper"), for review."""
+    rows = fetch_all("""SELECT id, title, source_url FROM papers WHERE title REGEXP '^[^ ]+ papers?$'
+                        AND venue IS NULL AND status IS NULL AND year IS NULL""")
+    _sample("link_labels_review", rows, lambda r: f"paper {r['id']} {r['title']!r} [{r['source_url']}]")
+    return {"for_review": len(rows)}
 
 
 def split_words() -> dict:
@@ -537,11 +742,12 @@ def moved_pages() -> dict:
 
 
 # Renames first: a merge can lengthen the kept record's first name.
-STEP_ORDER = [split_namesakes, rsc19.rename_researchers, rsc19.merge_researchers, rsc19.unlink_authors, add_authors,
-              invented_owner_names, rsc19.initials_surnames, paper_author_twins, rsc19.merge_papers, rsc19.paper_fields,
+STEP_ORDER = [fouka, split_namesakes, rsc19.rename_researchers, rsc19.merge_researchers, rsc19.unlink_authors, add_authors,
+              invented_owner_names, run_together_names, reversed_bylines, rsc19.initials_surnames, paper_author_twins,
+              rsc19.merge_papers, article_variants, preprint_years, rsc19.paper_fields,
               rsc19.wrong_openalex_ids, rsc19.non_papers, blog_pages, rsc19.non_personal_pages, moved_pages,
               social_pages, title_labels, split_words, neighbour_decisions, relisted_events, rsc19.false_events,
-              talk_items]
+              talk_items, link_labels]
 STEPS = [fn.__name__ for fn in STEP_ORDER]
 
 

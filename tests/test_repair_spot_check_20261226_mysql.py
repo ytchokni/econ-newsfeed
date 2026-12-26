@@ -106,6 +106,34 @@ def test_dry_run_apply_and_undo(db, tmp_path, monkeypatch):  # noqa: F811
     moved = _url(ann, "https://old.example/")
     monkeypatch.setattr(repair, "MOVED_PAGES", [(moved, ann, "https://new.example/")])
 
+    # Vicky Fouka: a formal-name twin with the OpenAlex ID, an invented first
+    # name and a run-together record
+    vicky, vasiliki, anastasia = (_researcher(f, "Fouka") for f in ("Vicky", "Vasiliki", "Anastasia"))
+    dinas, glued = _researcher("Elias", "Dinas"), _researcher("Vasiliki Fouka", "Elias Dinas")
+    _exec("UPDATE researchers SET openalex_author_id = 'A5045475903' WHERE id = %s", (vasiliki,))
+    _url(vicky, "https://vfouka.example/")
+    hers = _paper("Recognition of Collective Victimhood", "https://vfouka.example/", [vicky, anastasia, dinas, glued])
+    monkeypatch.setattr(repair, "FOUKA", (vicky, (vasiliki, anastasia), (glued,)))
+
+    # Three names of one paper read surname first
+    straight = [_researcher(f, l) for f, l in (("Balazs", "Aczel"), ("Barnabas", "Szaszi"), ("Marton", "Kovacs"))]
+    turned = [_researcher(l, f) for f, l in (("Balazs", "Aczel"), ("Barnabas", "Szaszi"), ("Marton", "Kovacs"))]
+    many = _paper("Investigating the Robustness of Findings", "https://many.example", [*straight, *turned])
+
+    # One article under two titles, one dated by its preprint
+    journal = "Oxford Bulletin of Economics and Statistics"
+    short = _paper("Inequality of Opportunity in Wealth : Levels, Trends, and Drivers", "https://k.example/research",
+                   [ann, dinas], status="published", venue=journal)
+    long_ = _paper("Inequality of Opportunity in Wealth: Levels, Trends and Drivers in Germany", "https://k.example/home",
+                   [ann], status="published", venue="Oxford Bulletin of Economics & Statistics")
+    _exec("UPDATE papers SET year = '2023', doi = '10.2139/ssrn.4593753' WHERE id = %s", (short,))
+    _exec("UPDATE papers SET year = '2026', doi = '10.1111/obes.70112' WHERE id = %s", (long_,))
+    accepted = _paper("De-routinization of Jobs and the Distribution of Earnings", "https://l.example", [ann],
+                      status="accepted", venue=journal)
+    _exec("UPDATE papers SET year = '2024', doi = '10.2139/ssrn.4811511' WHERE id = %s", (accepted,))
+    _exec("INSERT INTO paper_snapshots (paper_id, status, venue, scraped_at, content_hash) "
+          "VALUES (%s, 'accepted', %s, %s, 'h')", (accepted, journal, NOW))
+
     # An institute's list: the tracked researcher was put on a colleague's paper
     institute, rupayan = "https://institute.example/publications", _researcher("Rupayan", "Pal")
     shared = _url(rupayan, institute)
@@ -139,6 +167,13 @@ def test_dry_run_apply_and_undo(db, tmp_path, monkeypatch):  # noqa: F811
     assert urls["https://twitter.com/annother"]["id"] == twitter
     assert urls["https://old.example/"]["is_active"] == 0 and urls["https://new.example/"]["researcher_id"] == ann
     assert summary["relisted_events"]["deleted"] == 1
+    assert not {vasiliki, anastasia} & set(people)
+    assert {r for p, r in authors if p == hers} == {vicky, dinas}
+    assert next(r for r in after["researchers"] if r["id"] == vicky)["openalex_author_id"] == "A5045475903"
+    assert {r for p, r in authors if p == many} == set(straight)
+    assert short not in papers and papers[long_]["year"] == "2026" and (long_, dinas) in authors
+    assert papers[long_]["doi"] == "10.1111/obes.70112"
+    assert papers[accepted]["year"] is None
 
     repair.main(["--undo", backup, "--apply"])
     assert _state() == before

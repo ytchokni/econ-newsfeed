@@ -142,7 +142,13 @@ _NICKNAME_GROUPS = [
     "susan suzanne susanne susanna sue susie suzy", "abigail abby abbie",
     "margaret margarete meg maggie peggy", "douglas doug", "donald don donnie",
     "kenneth ken kenny", "raymond ray", "charles charlie chuck chas", "carl karl",
-    "carlos carlo", "victoria vicky tori", "rebecca becky becca",
+    "carlos carlo", "victoria vicky tori",
+    # Greek formal and everyday forms ("Vasiliki" / "Vicky" Fouka)
+    "vasiliki vassiliki vasso vicky", "konstantinos constantinos costas kostas dinos",
+    "ioannis yannis yiannis giannis", "georgios giorgos yiorgos yorgos george", "dimitrios dimitris",
+    "emmanouil manolis manos", "panagiotis panos takis", "athanasios thanasis thanos", "evangelos vangelis",
+    "theodoros thodoris", "efstathios stathis", "aikaterini katerina", "spyridon spyros", "anastasios tasos",
+    "stylianos stelios", "michail michalis", "charalampos haris babis", "rebecca becky becca",
     "deborah debra deb debbie", "pamela pam", "jessica jess jessie",
     "stephanie stefanie steph", "albert al bert", "alfred alf fred", "harold harry hal",
     "henry harry hank hal", "heinrich heinz", "leonard leo len lenny", "leonardo leo",
@@ -161,6 +167,12 @@ _NICKNAMES: dict[str, set[int]] = {}
 for _i, _group in enumerate(_NICKNAME_GROUPS):
     for _name in _group.split():
         _NICKNAMES.setdefault(_name, set()).add(_i)
+
+
+def nickname_forms(name: str) -> set[str]:
+    """Other forms of one normalized given name: "vasiliki" -> {"vicky", ...}."""
+    groups = _NICKNAMES.get(name, set())
+    return {n for i in groups for n in _NICKNAME_GROUPS[i].split()} - {name}
 
 
 def _dl1(a: str, b: str) -> bool:

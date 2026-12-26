@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from backend.database.connection import get_connection, fetch_all
-from backend.publication_rules import is_working_paper_series
+from backend.publication_rules import JOURNAL_STATUSES, is_working_paper_series
 
 
 # Canonical publication-status progression, lowest to highest rank.
@@ -191,6 +191,17 @@ def append_paper_snapshot(paper_id: int, status: str | None, venue: str | None,
             if (_STATUS_RANK.get(effective_status, -1) > _STATUS_RANK['working_paper']
                     and is_working_paper_series(merged['venue'])):
                 merged['venue'] = None
+            # The year stored with a working paper or an R&R is when it was
+            # posted. Once a journal has the paper, only a year the page gives
+            # with the new status is the journal's; a coauthor's stale listing
+            # does not fill it either. The event check below still sees the
+            # old year.
+            stored_year = merged['year']
+            if effective_status in JOURNAL_STATUSES and not incoming['year']:
+                if old_status is not None and old_status not in JOURNAL_STATUSES:
+                    stored_year = None
+            elif effective_status in JOURNAL_STATUSES and lower_status:
+                stored_year = paper_row.get('year')
             url_changed = merged['draft_url'] != paper_row.get('draft_url')
             cursor.execute(
                 """UPDATE papers
@@ -199,7 +210,7 @@ def append_paper_snapshot(paper_id: int, status: str | None, venue: str | None,
                    WHERE id = %s""",
                 (effective_status, merged['venue'], merged['abstract'], merged['draft_url'],
                  'unchecked' if url_changed else (paper_row.get('draft_url_status') or 'unchecked'),
-                 None if url_changed else paper_row.get('draft_url_checked_at'), merged['year'], paper_id),
+                 None if url_changed else paper_row.get('draft_url_checked_at'), stored_year, paper_id),
             )
 
             if owns_connection:

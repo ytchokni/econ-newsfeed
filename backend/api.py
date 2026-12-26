@@ -569,12 +569,15 @@ def _format_feed_event(row: dict, authors: list[dict], coauthors: list[dict] | N
     # Remap column names to match _format_publication expectations
     pub_row = {**row, "id": row["paper_id"]}
     result = _format_publication(pub_row, authors, coauthors, links)
+    # An "accepted" item whose paper has since been published is a published
+    # paper (accepted -> published makes no item of its own).
+    now_published = row.get('new_status') == 'accepted' and row.get('status') == 'published'
     result.update({
         "id": row['paper_id'],
         "event_id": row['event_id'],
         "event_type": row['event_type'],
-        "new_status": row.get('new_status'),
-        "event_venue": display_venue(row.get('event_venue', row.get('venue'))),
+        "new_status": 'published' if now_published else row.get('new_status'),
+        "event_venue": display_venue((now_published and row.get('venue')) or row.get('event_venue', row.get('venue'))),
         "event_source_url": row.get('event_source_url', row.get('source_url')),
     })
     return result

@@ -11,7 +11,7 @@ from difflib import SequenceMatcher
 from backend.database import fetch_all, get_connection
 from backend.database.snapshots import STATUS_ORDER, _STATUS_RANK
 from backend.database.papers import compute_title_hash, normalize_title, has_title_identity
-from backend.publication_rules import is_working_paper_series
+from backend.publication_rules import JOURNAL_STATUSES, is_journal_venue, is_preprint_doi, is_working_paper_series
 
 logger = logging.getLogger(__name__)
 
@@ -223,6 +223,137 @@ def spelling_variant_title(t1: str | None, t2: str | None, vocabulary: dict[str,
     return spelling_variant_kind(t1, t2, vocabulary) in ("spelling", "typo")
 
 
+# ── One journal article under two titles ──
+#
+# Wording that differs is not enough to merge two papers (see
+# _compatible_identity), but a second article by the same authors in the same
+# journal and year whose title only adds "in Germany" or "with the SCORE
+# collaboration" does not exist: one page shortened the title.
+
+_COLLABORATION = re.compile(r"[\s,:(–—-]+(?:with|by|for)\s+(?:the\s+)?(?:[\w&.'’-]+\s+){1,5}"
+                            r"(?:collaboration|consortium|study\s+group|research\s+group)\)?\s*$", re.IGNORECASE)
+# Words that make a separate item of the same authors, journal and year.
+_OTHER_ITEM_WORDS = frozenset(
+    "comment comments reply replies rejoinder response corrigendum erratum correction addendum appendix supplement "
+    "supplementary part i ii iii iv one two three first second third online discussion introduction editorial review "
+    "not no non without un".split())
+_SUFFIX_STARTS = frozenset("in for from across among during with within over at".split())
+_MAX_SUFFIX_WORDS = 3
+
+
+def _article_words(title: str) -> list[str]:
+    """_variant_words with more British/American pairs folded: behavioural /
+    behavioral, analytical / analytic, labour / labor."""
+    out = []
+    for w in _variant_words(_COLLABORATION.sub('', title or '')):
+        if len(w) >= 6:
+            w = re.sub(r'our(?=(?:al|ally|ism|able|ed|ing)?$)', 'or', w)
+            w = re.sub(r'ical(?=(?:ly)?$)', 'ic', w)
+        elif w == 'labour':
+            w = 'labor'
+        out.append(w)
+    return out
+
+
+def same_article_title(t1: str | None, t2: str | None) -> bool:
+    """Titles that can name one article of the same authors in one journal and
+    year: spelling, a collaboration's name at the end, up to three words added
+    at the end ("... in Germany"), or one word inserted in a long title."""
+    if not has_title_identity(t1) or not has_title_identity(t2) or _DIGITS.findall(t1) != _DIGITS.findall(t2):
+        return False
+    short, long_ = sorted((_article_words(t1), _article_words(t2)), key=len)
+    if ''.join(short) == ''.join(long_):
+        return True
+    extra = len(long_) - len(short)
+    if extra < 1 or extra > _MAX_SUFFIX_WORDS or len(short) < 6:
+        return False
+    if long_[:len(short)] == short:
+        added = long_[len(short):]
+        return added[0] in _SUFFIX_STARTS and not _OTHER_ITEM_WORDS & set(added)
+    if extra != 1 or len(short) < 9:
+        return False
+    at = next(i for i in range(len(short)) if short[i] != long_[i])
+    return long_[at + 1:] == short[at:] and long_[at] not in _OTHER_ITEM_WORDS
+
+
+def _venue_key(venue: str | None) -> str:
+    text = _fold_latin_marks(unicodedata.normalize('NFKC', venue or '')).casefold().replace('&', ' and ')
+    return re.sub(r'^the ', '', ' '.join(re.sub(r'[\W_]+', ' ', re.sub(r'\([^)]*\)', ' ', text)).split()))
+
+
+def _article_year(paper: dict) -> int | None:
+    """The journal's year; None when the row's year is its preprint's."""
+    year = str(paper.get('year') or '')
+    return int(year) if re.fullmatch(r'\d{4}', year) and not is_preprint_doi(paper.get('doi')) else None
+
+
+def _same_article(a: dict, b: dict) -> bool:
+    """Two rows are one journal article: both accepted or published in the
+    same journal, years at most one apart (one may be unknown, not both), the
+    authors of one all among the other's, titles as in same_article_title, no
+    two publisher DOIs, and no page that lists both."""
+    for p in (a, b):
+        if p.get('status') not in JOURNAL_STATUSES or not is_journal_venue(p.get('venue')):
+            return False
+    if _venue_key(a['venue']) != _venue_key(b['venue']):
+        return False
+    ya, yb = _article_year(a), _article_year(b)
+    if (ya is None and yb is None and str(a.get('year')) != str(b.get('year'))) or (ya and yb and abs(ya - yb) > 1):
+        return False
+    if not (ya or yb or a.get('year')):
+        return False
+    publisher = {p['doi'].casefold() for p in (a, b) if p.get('doi') and not is_preprint_doi(p['doi'])}
+    if len(publisher) > 1:
+        return False
+    if a.get('openalex_id') and b.get('openalex_id') and a['openalex_id'] != b['openalex_id'] and not any(
+            is_preprint_doi(p.get('doi')) for p in (a, b)):
+        return False
+    aa, ba = set(a.get('author_ids') or []), set(b.get('author_ids') or [])
+    if not aa or not ba or not (aa <= ba or ba <= aa):
+        return False
+    if set(a.get('urls') or []) & set(b.get('urls') or []):
+        return False
+    return same_article_title(a['title'], b['title'])
+
+
+def find_article_variant_groups() -> list[list[int]]:
+    """Pairs of rows that are one journal article (_same_article). Rows are
+    compared within a journal and first title word; authors and pages are read
+    only for pairs whose titles fit."""
+    buckets: dict[tuple[str, str], list[dict]] = {}
+    last_id = 0
+    while True:
+        rows = fetch_all(
+            """SELECT id, title, doi, openalex_id, status, venue, year FROM papers
+               WHERE id > %s AND status IN ('accepted', 'published') AND venue IS NOT NULL
+               ORDER BY id LIMIT 20000""", (last_id,))
+        if not rows:
+            break
+        last_id = rows[-1]['id']
+        for row in rows:
+            words = _article_words(row['title'])
+            if len(words) >= 3:
+                buckets.setdefault((_venue_key(row['venue']), words[0]), []).append(row)
+    pairs = [(a, b) for rows in buckets.values() for i, a in enumerate(rows) for b in rows[i + 1:]
+             if same_article_title(a['title'], b['title'])]
+    del buckets
+    ids = sorted({p['id'] for pair in pairs for p in pair})
+    authors: dict[int, set] = {}
+    urls: dict[int, set] = {}
+    for at in range(0, len(ids), 1000):
+        chunk = tuple(ids[at:at + 1000])
+        marks = ','.join(['%s'] * len(chunk))
+        for r in fetch_all(f"SELECT publication_id AS p, researcher_id AS r FROM authorship "
+                           f"WHERE publication_id IN ({marks})", chunk):
+            authors.setdefault(r['p'], set()).add(r['r'])
+        for r in fetch_all(f"SELECT paper_id AS p, url FROM paper_urls WHERE paper_id IN ({marks})", chunk):
+            urls.setdefault(r['p'], set()).add(r['url'])
+    found = [sorted((a['id'], b['id'])) for a, b in pairs
+             if _same_article(*({**p, 'author_ids': authors.get(p['id']), 'urls': urls.get(p['id'])} for p in (a, b)))]
+    # Three rows of one article wait for the first merge.
+    return [g for g in _connected_groups(found) if len(g) == 2]
+
+
 def highest_known_status(statuses) -> str | None:
     """Return the furthest valid current status among duplicate paper rows."""
     known = set(statuses).intersection(STATUS_ORDER)
@@ -255,7 +386,7 @@ def _rename_keys(cursor, paper_ids, placeholders):
 
 
 def merge_paper_group(paper_ids: list[int], rename: bool = False,
-                      as_title: str | None = None) -> bool:
+                      as_title: str | None = None, article: bool = False) -> bool:
     """Merge verified identities only; preserve coherent metadata and every source.
 
     With rename=True, pairs that are not spelling variants may still merge when
@@ -268,6 +399,10 @@ def merge_paper_group(paper_ids: list[int], rename: bool = False,
     rows are compared as if they carried as_title, so authors and identifiers
     must still agree, and the canonical row takes as_title. A refusal is then
     left for the caller to report.
+
+    With article=True, rows of one journal article under two titles merge
+    (_same_article); the one with the publisher's DOI, else the one with more
+    authors, gives title and identifiers.
     """
     paper_ids = sorted(set(paper_ids))
     if len(paper_ids) < 2:
@@ -302,6 +437,14 @@ def merge_paper_group(paper_ids: list[int], rename: bool = False,
                     paper_key = identifier_key_from_doi(paper.get('doi'))
                     paper['paper_keys'] = {paper_key} - cleared[paper['id']] if paper_key else set()
                 compatible = lambda a, b: _compatible_identity(a, b) or compatible_rename(a, b)
+            elif article:
+                cursor.execute(f"SELECT paper_id, url FROM paper_urls WHERE paper_id IN ({placeholders})",
+                               tuple(paper_ids))
+                page_rows = cursor.fetchall()
+                for paper in papers:
+                    paper['urls'] = {r['url'] for r in page_rows if r['paper_id'] == paper['id']}
+                compatible = _same_article
+                best = max(papers, key=lambda p: (bool(p['doi']) and not is_preprint_doi(p['doi']), len(p['author_ids'])))
             elif as_title is not None:
                 compatible = lambda a, b: _compatible_identity({**a, 'title': as_title}, {**b, 'title': as_title})
             if any(not compatible(a, b) for i, a in enumerate(papers) for b in papers[i + 1:]):
@@ -328,13 +471,22 @@ def merge_paper_group(paper_ids: list[int], rename: bool = False,
             link = next((p for p in ranked if p.get('draft_url') and p.get('draft_url_status') == 'valid'),
                         next((p for p in ranked if p.get('draft_url')), {}))
             first = lambda key: next((p[key] for p in ranked if p.get(key)), None)
+            year = metadata.get('year') or first('year')
+            if status in JOURNAL_STATUSES:
+                # Not the year of a working-paper row or of a preprint's record.
+                dated = [p for p in (metadata, *ranked) if p.get('year') and p['status'] in JOURNAL_STATUSES]
+                year = next((p['year'] for p in dated if not is_preprint_doi(p.get('doi'))),
+                            dated[0]['year'] if dated else None)
+            doi, openalex_id = first('doi'), first('openalex_id')
+            if article and best.get('doi'):
+                doi, openalex_id = best['doi'], best['openalex_id'] or openalex_id
             cursor.execute(
                 """UPDATE papers SET status = %s, venue = %s, year = %s, source_url = %s,
                    abstract = %s, doi = %s, openalex_id = %s, draft_url = %s,
                    draft_url_status = %s, draft_url_checked_at = %s, is_seed = %s WHERE id = %s""",
-                (status, metadata.get('venue') if venues else None, metadata.get('year') or first('year'),
-                 metadata.get('source_url') or first('source_url'), first('abstract'), first('doi'),
-                 first('openalex_id'), link.get('draft_url'), link.get('draft_url_status') or 'unchecked',
+                (status, metadata.get('venue') if venues else None, year,
+                 metadata.get('source_url') or first('source_url'), first('abstract'), doi,
+                 openalex_id, link.get('draft_url'), link.get('draft_url_status') or 'unchecked',
                  link.get('draft_url_checked_at'), all(p.get('is_seed') for p in papers), canonical_id),
             )
             for paper in papers:
@@ -379,6 +531,9 @@ def merge_paper_group(paper_ids: list[int], rename: bool = False,
                     cursor.execute('UPDATE papers SET title = %s, title_hash = %s WHERE id = %s',
                                    (newest['title'], newest['title_hash'] or compute_title_hash(newest['title']),
                                     canonical_id))
+            elif article and best['id'] != canonical_id:
+                cursor.execute('UPDATE papers SET title = %s, title_hash = %s WHERE id = %s',
+                               (best['title'], best['title_hash'] or compute_title_hash(best['title']), canonical_id))
             elif as_title is not None and papers[0]['title'] != as_title:
                 cursor.execute('UPDATE papers SET title = %s, title_hash = %s WHERE id = %s',
                                (as_title, compute_title_hash(as_title), canonical_id))
@@ -481,7 +636,8 @@ def merge_duplicate_papers() -> int:
     id_groups = find_duplicate_groups()
     fuzzy_groups = find_fuzzy_duplicate_groups()
     groups = _connected_groups(id_groups + fuzzy_groups)
-    if not groups:
+    articles = find_article_variant_groups()
+    if not groups and not articles:
         logger.info("No duplicate papers found")
         return 0
     logger.info("Found %d ID-based + %d fuzzy duplicate groups", len(id_groups), len(fuzzy_groups))
@@ -494,5 +650,11 @@ def merge_duplicate_papers() -> int:
                 merged += 1
         except Exception:
             logger.exception("Skipping failed merge for group %s", group)
-    logger.info("Completed %d/%d merges", merged, len(groups))
+    for group in articles:
+        try:
+            if merge_paper_group(group, article=True):
+                merged += 1
+        except Exception:
+            logger.exception("Skipping failed article merge for group %s", group)
+    logger.info("Completed %d/%d merges", merged, len(groups) + len(articles))
     return merged

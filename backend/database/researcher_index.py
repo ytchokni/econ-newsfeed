@@ -14,6 +14,8 @@ apostrophes, periods, hyphens and spacing are ignored. Tiers, best first:
   100  the whole name, in either order ("Thomas Rieger", "Rieger, Thomas")
    95  every query word is a whole word of the name, one of them the surname
    90  ... whole words of the first name only ("Chang" -> Chang Suk Bae)
+   85  the surname, and another form of the given name ("Vasiliki Fouka" ->
+       Vicky Fouka, "William Nordhaus" -> Bill Nordhaus)
    80  every query word is a whole word of the affiliation ("DIW", "Harvard");
        above name prefixes so "DIW" lists DIW staff before Diwakar
    75  every query word starts a word of the name, the surname among them
@@ -41,6 +43,8 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
+from backend.database.identity import nickname_forms
+
 logger = logging.getLogger(__name__)
 
 REFRESH_SECONDS = 600
@@ -50,6 +54,7 @@ _RESULT_CACHE_SIZE = 64
 
 TIER_EXACT = 100
 TIER_WHOLE = 90
+TIER_NICKNAME = 85
 TIER_AFFILIATION_WORD = 80
 TIER_PREFIX = 70
 TIER_MIXED = 40
@@ -462,6 +467,10 @@ class ResearcherIndex:
             tier = self._tier(slot, words, phrase)
             if tier:
                 scored.append((tier, slot))
+        found = {slot for tier, slot in scored if tier >= TIER_NICKNAME}
+        nicknamed = {s for s in self._nickname_slots(words) if not listed_only or self.listed[s]} - found
+        if nicknamed:
+            scored = [(t, s) for t, s in scored if s not in nicknamed] + [(TIER_NICKNAME, s) for s in nicknamed]
         strong = sum(1 for tier, _ in scored if tier >= TIER_AFFILIATION)
 
         similar: list[tuple[float, int]] = []
@@ -483,6 +492,28 @@ class ResearcherIndex:
         )
         matches = tuple(Match(int(r[5]), -r[0], r[6]) for r in ranked)
         return SearchResult(matches, corrections, corrected_from)
+
+    def _nickname_slots(self, words: list[str]) -> set[int]:
+        """Researchers whose name is the query with one given name in another
+        form (identity.nickname_forms). The other words must be whole words of
+        the name, the surname among them."""
+        out: set[int] = set()
+        if not 2 <= len(words) <= 4:
+            return out
+        for i, word in enumerate(words):
+            forms = nickname_forms(word)
+            rest = words[:i] + words[i + 1:]
+            if not forms:
+                continue
+            slots = _intersect([set(self._slots_with_word(w)) for w in rest])
+            if not slots:
+                continue
+            for form in forms:
+                for slot in slots & set(self._slots_with_word(form)):
+                    tokens, first_count = self._tokens(slot)
+                    if form in tokens[:first_count] and any(w in tokens[first_count:] for w in rest):
+                        out.add(slot)
+        return out
 
     def _similar_tokens(self, word: str) -> dict[str, float]:
         limit = _max_typo_cost(word)
