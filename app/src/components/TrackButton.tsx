@@ -141,7 +141,7 @@ export default function TrackButton({
 
   if (status === "published" && !isTracking) return null;
 
-  const sizeClasses = size === "md" ? "px-3.5 py-1.5 text-sm" : "px-2.5 py-0.5 text-xs";
+  const sizeClasses = size === "md" ? "px-3.5 py-1.5 text-sm" : "min-h-6 px-2.5 py-0.5 text-xs";
   const hint = isTracking
     ? "Stop tracking this paper"
     : "Track this paper: get its updates in your weekly digest and Tracked papers feed";

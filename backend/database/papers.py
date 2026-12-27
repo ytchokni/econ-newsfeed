@@ -230,7 +230,10 @@ def get_authors_for_papers(paper_ids: list[int]) -> dict[int, list[dict]]:
     """Batch-fetch authors for multiple papers via authorship+researchers JOIN.
 
     Returns {paper_id: [{id, first_name, last_name}, ...]}. Hidden
-    researchers (placeholder or non-person records) are left out.
+    researchers (placeholder or non-person records) are left out. Two pages
+    that list a paper's authors differently can leave two of them with the same
+    author_order; the one recorded first comes first, so that every view shows
+    the same order.
     Empty input returns {}.
     """
     if not paper_ids:
@@ -244,7 +247,7 @@ def get_authors_for_papers(paper_ids: list[int]) -> dict[int, list[dict]]:
         JOIN researchers r ON r.id = a.researcher_id AND r.hidden = FALSE
         LEFT JOIN institutions i ON i.id = r.institution_id
         WHERE a.publication_id IN ({placeholders})
-        ORDER BY a.publication_id, a.author_order
+        ORDER BY a.publication_id, a.author_order, a.id
         """,
         tuple(paper_ids),
     )

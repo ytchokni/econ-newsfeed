@@ -9,8 +9,9 @@ import Highlight from "./Highlight";
 import PaperStanding, { PAPER_TITLE_CLASS } from "./PaperStanding";
 import TrackButton from "./TrackButton";
 
+// At least 24 x 24 px, so they can be hit on a phone (WCAG 2.5.8).
 const ACTION_CLASS =
-  "text-[11px] font-semibold tracking-[0.08em] uppercase text-[var(--ink2)] hover:text-[var(--accent)] transition-colors";
+  "inline-flex items-center min-h-6 min-w-6 text-[11px] font-semibold tracking-[0.08em] uppercase text-[var(--ink2)] hover:text-[var(--accent)] transition-colors";
 
 /** One paper in a list: title, where it stands, authors, then links and actions. */
 export default function PublicationCard({
@@ -70,13 +71,13 @@ export default function PublicationCard({
         />
       </p>
 
-      <div className="mt-2.5 flex items-center gap-x-4 gap-y-2 flex-wrap empty:hidden">
+      <div className="mt-1.5 flex items-center gap-x-4 gap-y-1 flex-wrap empty:hidden">
         {publication.abstract && (
           <button
             type="button"
             aria-expanded={abstractOpen}
             onClick={() => setAbstractOpen((prev) => !prev)}
-            className={`${ACTION_CLASS} bg-transparent border-none cursor-pointer p-0 inline-flex items-center gap-1`}
+            className={`${ACTION_CLASS} bg-transparent border-none cursor-pointer p-0 gap-1`}
           >
             <span>Abstract</span>
             <svg

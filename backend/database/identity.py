@@ -750,13 +750,47 @@ def matches_display_name(first_name: str, last_name: str, display_name: str, *, 
 _COMPARE_ALL_MAX = 50
 
 
+def _may_be_one_given_name(ga: list[str], gb: list[str]) -> bool:
+    """Whether the given names of two authors who share a surname word can be one person's.
+
+    For a byline name and an OpenAlex name that both match nobody else on the
+    paper. Pages mostly print initials, and "S. Choi" may be stored under
+    another S. Choi's full name (Selim for Sekyu), so the same first initial is
+    one author, printed once. Anna and John are two.
+    """
+    if not ga or not gb or '?' in (ga[0][0], gb[0][0]) or ga[0][0] == gb[0][0]:
+        return True
+    for mine, theirs in ((ga, gb), (gb, ga)):
+        first = mine[0]
+        for n, other in enumerate(theirs):
+            if first == other or (min(len(first), len(other)) >= 4 and (first in other or other in first)):
+                return True  # "Peren" / "Kerim Peren", "Lola" / "Omolola"
+            # An initial for a later name: "I." / "Muhammad Ishfaq", "Thierry" /
+            # "G. T.", but not "Kaushik" / "Arnab K.".
+            if first[0] == other[0] and (len(first) == 1 or (len(other) == 1 and all(len(t) == 1 for t in theirs[:n]))):
+                return True
+    return False
+
+
+def _is_twin(author: dict, name_words: list[str]) -> bool:
+    given, surname = ([_undigraph(t) for t in part]
+                      for part in split_name(author["first_name"], author["last_name"]))
+    shared = {t for t in (*given, *surname) if len(t) >= 3 and t not in _PARTICLES and t in name_words}
+    if len(shared) >= 2 and shared & set(surname):
+        return True  # "C. Palma María" / "María Isidora Palma"
+    return (any(len(t) >= 4 and t in name_words for t in surname)
+            and _may_be_one_given_name([t for t in given if t not in surname],
+                                       [t for t in name_words if t not in surname]))
+
+
 def names_beyond_byline(authors: list[dict], display_names: list[str]) -> list[int]:
     """Positions of the ``display_names`` that name nobody in ``authors``.
 
     ``authors`` have ``first_name`` and ``last_name``. Names compare as in
     :func:`matches_display_name` (accents, "oe" for "ö", hyphens, initials,
     word order). A name left over that shares a surname word with an author who
-    matched nobody is that author misspelled ("Marcos" / "Marco Angrisani").
+    matched nobody is that author in another spelling ("Marcos" / "Marco
+    Angrisani") unless their given names rule it out ("Anna" / "John Smith").
     """
     words_of = [{_undigraph(t) for t in _tokens(f"{a['first_name']} {a['last_name']}")} for a in authors]
     by_word: dict[str, list[int]] = {}
@@ -779,10 +813,8 @@ def names_beyond_byline(authors: list[dict], display_names: list[str]) -> list[i
 
     beyond = []
     for n in extra:
-        name_words = {_undigraph(t) for t in _tokens(display_names[n])}
-        twin = next((i for i in sorted(unmatched)
-                     if any(len(t) >= 4 and _undigraph(t) in name_words
-                            for t in _tokens(authors[i]["last_name"]))), None)
+        name_words = [_undigraph(t) for t in _tokens(display_names[n])]
+        twin = next((i for i in sorted(unmatched) if _is_twin(authors[i], name_words)), None)
         if twin is None:
             beyond.append(n)
         else:

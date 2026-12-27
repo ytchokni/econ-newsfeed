@@ -101,7 +101,7 @@ export default function PaperDetailContent({ id, initialData }: { id: number; in
             href={link.url}
             target="_blank"
             rel="noopener noreferrer"
-            className={`inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider rounded px-2.5 py-0.5 transition-colors ${LINK_COLORS[link.label] ?? "bg-violet-50 text-violet-700 hover:bg-violet-100"}`}
+            className={`inline-flex items-center min-h-6 gap-1 text-[10px] font-bold uppercase tracking-wider rounded px-2.5 py-0.5 transition-colors ${LINK_COLORS[link.label] ?? "bg-violet-50 text-violet-700 hover:bg-violet-100"}`}
           >
             {link.label}
             <svg aria-hidden="true" className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
@@ -114,7 +114,7 @@ export default function PaperDetailContent({ id, initialData }: { id: number; in
             href={sourceUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider rounded px-2.5 py-0.5 bg-[#faf8f4] text-[var(--link)] hover:underline"
+            className="inline-flex items-center min-h-6 gap-1 text-[10px] font-bold uppercase tracking-wider rounded px-2.5 py-0.5 bg-[#faf8f4] text-[var(--link)] hover:underline"
           >
             Source page
           </a>

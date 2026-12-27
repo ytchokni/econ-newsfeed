@@ -85,6 +85,13 @@ describe("PublicationCard OpenAlex fields", () => {
     ],
   };
 
+  it("keeps the links and buttons under a card at least 24px tall and wide", () => {
+    render(<PublicationCard publication={{ ...publication, abstract: "Text.", doi: "10.1/x" }} />);
+    expect(screen.getByText("DOI").closest("a")).toHaveClass("min-h-6", "min-w-6");
+    expect(screen.getByRole("button", { name: "Abstract" })).toHaveClass("min-h-6");
+    expect(screen.getByRole("button", { name: "Track" })).toHaveClass("min-h-6");
+  });
+
   it("renders DOI link when doi is present", () => {
     render(<PublicationCard publication={pubWithDoi} />);
     const doiLink = screen.getByText("DOI").closest("a");
