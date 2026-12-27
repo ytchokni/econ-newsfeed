@@ -39,7 +39,7 @@ from backend.enrichment.link_extractor import match_and_save_paper_links
 from backend.pipeline.page_history import (PageHistory, first_extraction_history, history_since_extraction,
                                            prune_page_history)
 from backend.pipeline.paper_saver import PaperSaver, plausible_year, validate_title_change
-from backend.pipeline.section_filter import drop_media_items, drop_neighbour_decisions
+from backend.pipeline.section_filter import demote_hal_talks, drop_media_items, drop_neighbour_decisions
 from backend.pipeline.split_words import rejoin_publications
 from backend.pipeline.publication import (Publication, extraction_chunk_size, note_earlier_failure,
                                           page_deadline, page_timed_out)
@@ -252,6 +252,7 @@ def persist_extraction(url: str, url_id: int, pubs: list[dict],
         logging.warning("Could not read stored HTML of %s for the media filter: %s", url, e)
         raw_html = None
     pubs = drop_neighbour_decisions(drop_media_items(pubs, raw_html, url), raw_html, url)
+    pubs = demote_hal_talks(pubs, raw_html, url)
     pubs = rejoin_publications(pubs, raw_html)
     for pub in pubs:
         pub['year'] = plausible_year(pub.get('year'))

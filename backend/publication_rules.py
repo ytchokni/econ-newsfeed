@@ -106,7 +106,9 @@ _NON_JOURNAL_VENUE = re.compile(
     r"|\bssrn\b|\barxiv\b|\brepec\b|\bideas\s+for\s+india\b|\bW\.?P\.?\b|\bD\.?P\.?\b"
     r"|\bedited\s+volumes?\b|\bin\s+preparation\b|\bsubmitted\b|\bunder\s+review\b"
     r"|\bFEDS\s+notes\b|\bfinancial\s+times\b|\bresearch\s+memoranda\b|\bdocumentos\s+de\s+trabajo\b"
-    r"|\bborradores\s+de\b|\bquaderni\b|\bensaios\s+econ",
+    r"|\bborradores\s+de\b|\bquaderni\b|\bensaios\s+econ"
+    # Studies a parliament commissions, and meetings where a paper was only presented
+    r"|\beuropean\s+parliament\b|\bjoint\s+conference\s+of\b|\bstudy\s+group\s+meeting\b",
     re.IGNORECASE,
 )
 

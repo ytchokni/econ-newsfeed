@@ -1,0 +1,149 @@
+"""Causes of what the first repair of the 20-27 Dec 2026 spot-check left:
+short titles that end a neighbour's entry, talks on HAL CVs, commissioned
+studies as journal outcomes, summary labels in titles and invented accents."""
+import sys
+from pathlib import Path
+
+import pytest
+
+from backend.database.identity import _norm_text
+from backend.pipeline.paper_saver import _PageText, page_spelling
+from backend.pipeline.publication import _mostly_non_latin, clean_title
+from backend.pipeline.section_filter import demote_hal_talks, drop_neighbour_decisions
+from backend.publication_rules import is_journal_venue, status_change_suppression_reason
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import repair_spot_check_20261227 as repair  # noqa: E402
+
+FILLER = " Research. Working papers. Publications and teaching materials for students of economics." * 4
+
+
+def _page(text):
+    page = _PageText(None, "")
+    page._text, page._judged = _norm_text(text), not _mostly_non_latin(text)
+    page._raw = " ".join(text.split()).casefold()
+    return page
+
+
+# ── A decision in the entry above ───────────────────────────────────────────
+
+def _claims(neighbour):
+    return [{"title": "Sample Bias in Decompositions of Economic Dynamics", "status": "revise_and_resubmit", "venue": None},
+            {"title": neighbour, "status": None}]
+
+
+@pytest.mark.parametrize("above, neighbour, status", [
+    # A short title is also a phrase in a line that belongs to this paper
+    ("New version on Social Mobility and firm growth (revise and resubmit)", "Social Mobility", "revise_and_resubmit"),
+    ("Geography and the Technique Effect with Kevin Andrew (revise and resubmit)", "Geography and the Technique Effect", None),
+    ("Why Do Firms Pollute? Evidence with Kevin Andrew (revise and resubmit)", "Why Do Firms Pollute?", None),
+])
+def test_only_a_title_long_enough_marks_the_entry_above(above, neighbour, status):
+    html = f"<ul><li>{above}</li><li>Sample Bias in Decompositions of Economic Dynamics, with N. Najjar</li></ul>"
+    assert drop_neighbour_decisions(_claims(neighbour), html)[0]["status"] == status
+
+
+# ── Talks on a HAL CV ───────────────────────────────────────────────────────
+
+HAL = "https://cv.hal.science/pascal-da-costa"
+TALK = "What do people value? Managing ecosystem service trade-offs"
+
+
+def _hal(**lists):
+    return "".join(f'<div class="collapse" id="{k}"><table><tr><td><h3><span>{t}</span></h3></td></tr></table></div>'
+                   for k, titles in lists.items() for t in titles)
+
+
+def _pub(title=TALK, status="published", venue="European Society for Ecological Economics (ESEE)"):
+    return {"title": title, "status": status, "venue": venue}
+
+
+def test_a_hal_talk_is_not_published():  # 738283
+    pubs = demote_hal_talks([_pub(), _pub("Nuclear cogeneration", venue="Energy Policy")],
+                            _hal(ART=["Nuclear cogeneration"], COMM=[TALK]), HAL)
+    assert [(p["status"], p["venue"]) for p in pubs] == [("working_paper", None), ("published", "Energy Policy")]
+
+
+@pytest.mark.parametrize("html, url, pub", [
+    (_hal(ART=[TALK], COMM=[TALK]), HAL, _pub()),                                     # also a journal article
+    (_hal(COMM=[TALK]), HAL, _pub(venue="IAEE Proceedings Series")),                  # printed in proceedings
+    (_hal(COMM=[TALK]), HAL, _pub(venue="26th European Conference on Artificial Intelligence (ECAI 2023)")),
+    (_hal(COMM=["Another talk"]), HAL, _pub()),                                       # not found
+    (_hal(COMM=[TALK]), "https://example.edu/cv", _pub()),                            # not a HAL CV
+    (_hal(COMM=[TALK]), HAL, _pub(status="working_paper", venue=None)),
+    (None, HAL, _pub()),
+])
+def test_other_items_keep_their_status(html, url, pub):
+    assert demote_hal_talks([pub], html, url) == [pub]
+
+
+# ── Venues, titles, names ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize("venue, journal", [
+    ("European Parliament, Economic Governance and EMU Scrutiny Unit (EGOV), Study", False),     # event 19495
+    ("Joint conference of the European Society for the History of Economic Thought (ESHET)", False),
+    ("45th Nordic Health Economists' Study Group Meeting", False),
+    ("Parliamentary Affairs", True),
+    ("Proceedings of the Thirty-Fifth International Joint Conference on Artificial Intelligence", True),
+    ("International Conference on Learning Representations (ICLR)", True),
+])
+def test_a_commissioned_study_or_meeting_is_no_journal(venue, journal):
+    assert is_journal_venue(venue) is journal
+    assert (status_change_suppression_reason("published", venue, 2026, 2026) is None) is journal
+
+
+@pytest.mark.parametrize("title, clean", [
+    ("Key Insights | Letting the Elephant Dance: Unlocking Exports", "Letting the Elephant Dance: Unlocking Exports"),  # 441644
+    ("Key takeaways | Trade in Services", "Trade in Services"),
+    ("Key Insights from Two Decades of Trade", "Key Insights from Two Decades of Trade"),
+    ("España | Observatorio fiscal", "España | Observatorio fiscal"),
+])
+def test_a_summary_label_is_not_part_of_the_title(title, clean):
+    assert clean_title(title) == clean
+
+
+@pytest.mark.parametrize("name, text, saved", [
+    ("Krûger", "by L. Kruger, S. Jha, and D. Boneh", "Kruger"),             # 728424
+    ("García-Peñalosa", "Cecilia Garcia-Peñalosa", "Garcia-Peñalosa"),
+    ("Krüger", "by L. Krüger", "Krüger"),
+    ("Krüger", "by L. Kruger and M. Krüger", "Krüger"),
+    ("Krüger", "by L. Kru\u0308ger", "Krüger"),                              # the same letter, written in two
+    ("Müller", "with K. Mueller", "Müller"),
+    ("Sørensen", "with P. Sorensen", "Sørensen"),                           # no accent, a letter of its own
+    ("Krüger", "with somebody else", "Krüger"),
+])
+def test_an_accent_the_page_does_not_have_is_dropped(name, text, saved):
+    assert page_spelling(name, _page(text + FILLER)) == saved
+
+
+def test_spelling_is_left_alone_on_a_page_that_cannot_be_judged():
+    assert page_spelling("Krûger", _page("L. Kruger")) == "Krûger"
+
+
+# ── Merging a garbled title into the right paper ────────────────────────────
+
+def _a(i, first, last, tracked=False):
+    return {"id": i, "first_name": first, "last_name": last, "tracked": tracked}
+
+
+FEHR = _a(1, "Ernst", "Fehr", True)
+
+
+@pytest.mark.parametrize("keep, dup, page, add, drop_keep, drop_dup", [
+    # The same person, once with a name the markup cut
+    ([_a(2, "Michael W. L.", "Elsby", True)], [_a(3, "Michael W. L.", "Elsb y")], "Michael W. L. Elsb y", [], [], [3]),
+    ([_a(2, "Carlos", "Carrillo-Tudela", True)], [_a(3, "Ca rrillo-T udela", "Ca rlos")], "", [], [], [3]),
+    # The tracked record of one person takes the place of the untracked one
+    ([_a(2, "Lelys", "Dinarte", False)], [_a(3, "Lelys I.", "Dinarte", True)], "Lelys Dinarte", [3], [2], []),
+    # "Kaishu Wu" stands on no page, Keyu Wu does (paper 302492)
+    ([FEHR, _a(2, "Kaishu", "Wu")], [_a(3, "Keyu", "Wu", True)], "with Keyu Wu and Ernst Fehr", [3], [2], []),
+    ([FEHR, _a(2, "Kaishu", "Wu", True)], [_a(3, "Keyu", "Wu", True)], "with Keyu Wu and Ernst Fehr", [3], [], []),
+    # Invented, or a placeholder
+    ([FEHR], [_a(3, "Britta", "Augsburg")], "with Ernst Fehr", [], [], [3]),
+    ([FEHR], [_a(3, "Buonanno", "Null")], "Buonanno and Fehr", [], [], [3]),
+    # A co-author the paper lacks
+    ([FEHR], [FEHR, _a(3, "Stefano", "Castriota")], "with Stefano Castriota", [3], [], []),
+])
+def test_authors_of_a_garbled_duplicate(keep, dup, page, add, drop_keep, drop_dup):
+    plan = repair.plan_authors(keep, dup, _norm_text(page + FILLER))
+    assert {k: [a["id"] for a in v] for k, v in plan.items()} == {"add": add, "drop_keep": drop_keep, "drop_dup": drop_dup}
