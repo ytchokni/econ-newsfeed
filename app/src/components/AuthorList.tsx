@@ -96,22 +96,34 @@ function CondensedNames<T>({ paperId, items, total, keep, fromPaper, separator, 
 }
 
 type ListedAuthor = { id: number; first_name: string; last_name: string; affiliation?: string | null };
+type Listed = ListedAuthor | OpenAlexCoAuthor;
 
-/** A paper's authors, linked to their pages; long lists are cut (see CondensedNames). */
+const isLinked = (a: Listed): a is ListedAuthor => "id" in a;
+const nameOf = (a: Listed) => (isLinked(a) ? formatAuthor(a).display : a.display_name);
+
+/**
+ * A paper's authors: the byline, linked to their pages, then authors only
+ * OpenAlex names, as plain text. Long lists are cut (see CondensedNames).
+ */
 export default function AuthorList({
   paperId,
   authors,
   total = authors.length,
+  others = [],
+  othersTotal = others.length,
   primaryAuthorId,
   highlight,
   showAffiliation = false,
-  separator = <span className="text-[var(--muted)]">{" · "}</span>,
+  separator = <span className="text-[var(--ink2)]/70">{" · "}</span>,
   linkClassName = "hover:underline",
 }: {
   paperId: number;
   authors: ListedAuthor[];
   /** Full author count, when ``authors`` is only part of the list. */
   total?: number;
+  /** Authors missing from the byline (the API leaves out those already in it). */
+  others?: OpenAlexCoAuthor[];
+  othersTotal?: number;
   /** The researcher whose page this is: in bold and never hidden. */
   primaryAuthorId?: number;
   /** Words of the current search: marked, and matching authors stay visible. */
@@ -120,7 +132,9 @@ export default function AuthorList({
   separator?: ReactNode;
   linkClassName?: string;
 }) {
-  const long = isLongList(authors.length, total);
+  const items: Listed[] = [...authors, ...others];
+  const count = total + othersTotal;
+  const long = isLongList(items.length, count);
   const { userId } = useAuth();
   // Asked for only when a list is cut, so ordinary pages send no request.
   const { data: following } = useFollowing(long ? userId : null);
@@ -131,71 +145,41 @@ export default function AuthorList({
     keep.push(
       ...authors.flatMap((a, i) => (a.id === primaryAuthorId ? [i] : [])),
       ...authors.flatMap((a, i) => (followed.has(a.id) ? [i] : [])).slice(0, MAX_KEPT),
-      ...bestMatches(authors.map((a) => formatAuthor(a).display), highlight),
+      ...bestMatches(items.map(nameOf), highlight),
     );
   }
 
   return (
     <CondensedNames
       paperId={paperId}
-      items={authors}
-      total={total}
+      items={items}
+      total={count}
       keep={keep}
-      fromPaper={(paper): ListedAuthor[] => paper.authors}
+      fromPaper={(paper): Listed[] => [...paper.authors, ...paper.coauthors]}
       separator={separator}
       renderItem={(author, ref) => {
-        const { display, affiliation, id } = formatAuthor(author);
+        const name = <Highlight text={nameOf(author)} terms={highlight} />;
+        if (!isLinked(author)) {
+          return <span ref={ref} tabIndex={ref ? -1 : undefined}>{name}</span>;
+        }
         return (
           <span>
             <Link
               ref={ref as Ref<HTMLAnchorElement>}
-              href={`/researchers/${id}`}
+              href={`/researchers/${author.id}`}
               prefetch={false}
-              className={id === primaryAuthorId
+              className={author.id === primaryAuthorId
                 ? "text-[var(--ink)] font-semibold hover:underline"
                 : linkClassName}
             >
-              <Highlight text={display} terms={highlight} />
+              {name}
             </Link>
-            {showAffiliation && affiliation && (
-              <span className="text-[var(--muted)]">{` (${affiliation})`}</span>
+            {showAffiliation && author.affiliation && (
+              <span className="text-[var(--ink2)]/80">{` (${author.affiliation})`}</span>
             )}
           </span>
         );
       }}
-    />
-  );
-}
-
-/** The OpenAlex author names of a paper, as plain text; long lists are cut the same way. */
-export function CoauthorNames({
-  paperId,
-  coauthors,
-  total = coauthors.length,
-  highlight,
-}: {
-  paperId: number;
-  coauthors: OpenAlexCoAuthor[];
-  total?: number;
-  highlight?: string[];
-}) {
-  const names = coauthors.map((ca) => ca.display_name);
-  if (!isLongList(names.length, total)) {
-    return <Highlight text={names.join(", ")} terms={highlight} />;
-  }
-  return (
-    <CondensedNames
-      paperId={paperId}
-      items={names}
-      total={total}
-      keep={bestMatches(names, highlight)}
-      fromPaper={(paper) => paper.coauthors.map((ca) => ca.display_name)}
-      separator=", "
-      renderItem={(name, ref) => (
-        <span ref={ref} tabIndex={ref ? -1 : undefined}>
-          <Highlight text={name} terms={highlight} />
-        </span>
-      )}
     />
   );
 }

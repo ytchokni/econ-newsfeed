@@ -62,7 +62,7 @@ describe("PublicationCard with null fields", () => {
 
   it("renders both venue and year comma-separated", () => {
     render(<PublicationCard publication={{ ...basePublication, venue: "AER", year: "2024" }} />);
-    expect(screen.getByText("AER, 2024")).toBeInTheDocument();
+    expect(screen.getByText("AER").closest("p")).toHaveTextContent(/^AER, 2024$/);
   });
 
   it("renders without crashing when status is null", () => {
@@ -113,8 +113,32 @@ describe("PublicationCard with null fields", () => {
   });
 });
 
+describe("PublicationCard links", () => {
+  it("shows an address once, however it is written", () => {
+    render(
+      <PublicationCard publication={{
+        ...basePublication,
+        doi: "10.1000/preprint",
+        draft_available: true,
+        draft_url: "https://doi.org/10.1000/journal",
+        links: [
+          { url: "http://dx.doi.org/10.1000/journal", link_type: "doi" },
+          { url: "https://doi.org/10.1000/Journal/", link_type: "doi" },
+          { url: "https://doi.org/10.1000/preprint", link_type: "doi" },
+          { url: "https://ssrn.com/abstract=1", link_type: "ssrn" },
+        ],
+      }} />
+    );
+    expect(screen.getAllByRole("link").map((a) => a.textContent)).toEqual(
+      expect.arrayContaining(["DOI", "SSRN"]),
+    );
+    expect(screen.getAllByText("DOI")).toHaveLength(2);
+    expect(screen.queryByText("DRAFT")).not.toBeInTheDocument();
+  });
+});
+
 describe("PublicationCard status change events", () => {
-  it.each([null, "", "   "])("omits 'at' for a missing venue (%p), even when the year is known", (venue) => {
+  it.each([null, "", "   "])("shows just the status and year for a missing venue (%p)", (venue) => {
     render(
       <PublicationCard publication={{
         ...basePublication,
@@ -124,12 +148,11 @@ describe("PublicationCard status change events", () => {
         new_status: "revise_and_resubmit",
       }} />
     );
-    expect(screen.queryByText("at")).not.toBeInTheDocument();
     expect(screen.getByText("Revise & Resubmit")).toBeInTheDocument();
-    expect(screen.getByText("(2026)")).toBeInTheDocument();
+    expect(screen.getByText("2026 paper").closest("p")).toHaveTextContent(/^2026 paper$/);
   });
 
-  it("uses the venue recorded for the event and shows the year separately", () => {
+  it("uses the venue recorded for the event, and the year as the paper's, not the acceptance's", () => {
     render(
       <PublicationCard publication={{
         ...basePublication,
@@ -140,9 +163,7 @@ describe("PublicationCard status change events", () => {
         new_status: "accepted",
       }} />
     );
-    expect(screen.getByText("at")).toBeInTheDocument();
-    expect(screen.getByText("Event Journal")).toBeInTheDocument();
-    expect(screen.getByText("(2026)")).toBeInTheDocument();
+    expect(screen.getByText("Event Journal").closest("p")).toHaveTextContent(/^Event Journal, 2026 paper$/);
     expect(screen.queryByText(/Current Journal/)).not.toBeInTheDocument();
   });
 
@@ -156,7 +177,6 @@ describe("PublicationCard status change events", () => {
         new_status: "revise_and_resubmit",
       }} />
     );
-    expect(screen.queryByText("at")).not.toBeInTheDocument();
     expect(screen.queryByText(/Current Journal/)).not.toBeInTheDocument();
   });
 
@@ -169,7 +189,6 @@ describe("PublicationCard status change events", () => {
         new_status: "accepted",
       }} />
     );
-    expect(screen.getByText("at")).toBeInTheDocument();
     expect(screen.getByText("Journal of Labor Economics")).toBeInTheDocument();
   });
 

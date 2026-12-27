@@ -47,6 +47,7 @@ export interface Publication {
   draft_url_status: DraftUrlStatus;
   draft_available: boolean;
   doi: string | null;
+  /** Authors OpenAlex names who are not in ``authors``. */
   coauthors: OpenAlexCoAuthor[];
   /** As ``author_count``, for ``coauthors``. */
   coauthor_count?: number;

@@ -80,31 +80,31 @@ describe("PublicationCard OpenAlex fields", () => {
     ...publication,
     doi: "10.1257/aer.20181234",
     coauthors: [
-      { display_name: "Max Steinhardt", openalex_author_id: "A111" },
-      { display_name: "Jane Doe", openalex_author_id: "A222" },
+      // The API leaves out the names already in the byline.
+      { display_name: "Ana Third", openalex_author_id: "A333" },
     ],
   };
 
   it("renders DOI link when doi is present", () => {
     render(<PublicationCard publication={pubWithDoi} />);
-    const doiLink = screen.getByText("(DOI)").closest("a");
+    const doiLink = screen.getByText("DOI").closest("a");
     expect(doiLink).toHaveAttribute("href", "https://doi.org/10.1257/aer.20181234");
     expect(doiLink).toHaveAttribute("target", "_blank");
   });
 
   it("does not render DOI link when doi is null", () => {
     render(<PublicationCard publication={publication} />);
-    expect(screen.queryByText("(DOI)")).not.toBeInTheDocument();
+    expect(screen.queryByText("DOI")).not.toBeInTheDocument();
   });
 
-  it("renders OpenAlex co-authors", () => {
+  it("lists authors only OpenAlex names after the byline, without a link", () => {
     render(<PublicationCard publication={pubWithDoi} />);
-    expect(screen.getByText(/All authors:/)).toBeInTheDocument();
-    expect(screen.getByText(/Max Steinhardt, Jane Doe/)).toBeInTheDocument();
+    expect(screen.getByText("Ana Third").closest("a")).toBeNull();
+    expect(screen.getByText("Ana Third").closest("p")).toHaveTextContent(/^Max Steinhardt · Jane Doe · Ana Third$/);
   });
 
-  it("does not render co-authors section when empty", () => {
-    render(<PublicationCard publication={publication} />);
+  it("has no second author list", () => {
+    render(<PublicationCard publication={pubWithDoi} />);
     expect(screen.queryByText(/All authors:/)).not.toBeInTheDocument();
   });
 });

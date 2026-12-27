@@ -195,7 +195,8 @@ journal ranking (ranks 1-54 minus three Fed "Proceedings" and the defunct
 Journal of Business) and matches whole journal names with the Top-5 matcher's
 normalization, so it always includes the Top-5. Its source and date are in the
 module; refresh it by editing that list. `repec_rank(venue)` reads the same list:
-`/api/researchers/{id}` sends it per paper as `journal_rank`, and a researcher's
+`/api/researchers/{id}` sends it per paper as `journal_rank` (from the venue as
+stored, so "EJ" or "RES" has no rank, as in the preset), and a researcher's
 Publications tab is ordered by it (then newest first; `?sort=year` orders by year
 only). The frontend has no journal list of its own. Papers there are never
 ordered by discovery date, which is private. Clicking a journal on a feed card filters
@@ -238,8 +239,16 @@ names in full and cuts longer ones to 5 plus "and N more" (a button that opens t
 rest in place); the page's researcher, up to 3 followed authors and up to 3 search
 matches stay visible. `/api/researchers/{id}` sends only the first 10 names and
 that researcher for papers with over 50 authors, with `author_count` and
-`coauthor_count`; opening such a list loads `/api/publications/{id}`. The Atom
+`coauthor_count`; opening such a list loads `/api/publications/{id}`. `coauthors` holds only
+OpenAlex names missing from the byline (`names_beyond_byline` in `identity.py`:
+accents, transliteration, hyphens, initials, word order, one misspelled given
+name); they follow the byline in the same list, unlinked. The Atom
 feed names 10 authors, JSON-LD and page tags 50.
+
+**Paper look:** every list of papers and the paper page use
+`app/src/components/PaperStanding.tsx` (title class, then one line with status,
+journal and year). For accepted and R&R papers the year reads "2024 paper", since
+it is the draft's, not the decision's.
 
 **Search engines:** the canonical host is `https://www.econnewsfeed.org`
 (`SITE_URL` in the frontend's environment overrides it). `next.config.mjs` 308-redirects pages on
