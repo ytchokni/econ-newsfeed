@@ -17,6 +17,7 @@ import re
 from bs4 import BeautifulSoup
 
 from backend.database.papers import normalize_title
+from backend.publication_rules import JOURNAL_STATUSES, is_proceedings_venue
 
 _HEADING_TAGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 _SKIP_TAGS = frozenset({"script", "style", "noscript", "template"})
@@ -248,7 +249,7 @@ def drop_neighbour_decisions(pubs: list[dict], raw_html: str | None, url: str = 
         logging.warning("Could not read entries of %s: %s", url, e)
         return pubs
     cleared = set()
-    titles = [t for t in (normalize_title(p.get("title") or "") for p in pubs) if len(t) >= 12]
+    titles = [t for t in (normalize_title(p.get("title") or "") for p in pubs) if _names_an_entry(t)]
     for pub in claimed:
         needle = normalize_title(pub["title"])
         at = [i for i, n in enumerate(norms) if needle and needle in n]
@@ -277,6 +278,51 @@ def drop_neighbour_decisions(pubs: list[dict], raw_html: str | None, url: str = 
     if not cleared:
         return pubs
     return [dict(p, status=None, venue=None) if id(p) in cleared else p for p in pubs]
+
+
+def _names_an_entry(title: str) -> bool:
+    """A normalized title long enough to mark where a paper's entry is. A
+    short one ("Social Mobility") also turns up in a journal's name or in
+    another entry's description."""
+    return len(title) >= 25 or (len(title) >= 12 and len(title.split()) >= 4)
+
+
+# Entry lists of a HAL CV (cv.hal.science) that hold talks: conference
+# communications, posters, unpublished conference documents.
+_HAL_TALK_LISTS = ("COMM", "POSTER", "PRESCONF")
+_HAL_LISTS = re.compile(r"[A-Z][A-Z_]{2,}")
+
+
+def demote_hal_talks(pubs: list[dict], raw_html: str | None, url: str = "") -> list[dict]:
+    """pubs with a HAL CV's conference talks as working papers without venue.
+
+    HAL lists a talk with the conference as if it were its outlet ("European
+    Society for Ecological Economics (ESEE), Jun 2026, Ghent"), and the model
+    reads that as published. The page's own lists say what is what: titles
+    under "Communication dans un congrès" only, not also under "Article dans
+    une revue", are talks. Papers in proceedings and at computer-science conferences
+    keep their status.
+    """
+    if not raw_html or "cv.hal.science" not in url or not any(p.get("status") in JOURNAL_STATUSES for p in pubs):
+        return pubs
+    try:
+        soup = BeautifulSoup(raw_html, "html.parser")
+        lists: dict[str, set[str]] = {}
+        for block in soup.find_all(id=lambda v: bool(v) and _HAL_LISTS.fullmatch(v) is not None):
+            for heading in block.find_all(_HEADING_TAGS):
+                lists.setdefault(normalize_title(heading.get_text(" ", strip=True)), set()).add(block["id"])
+    except Exception as e:  # a filter: never block saving the page
+        logging.warning("Could not read HAL lists of %s: %s", url, e)
+        return pubs
+    out = []
+    for pub in pubs:
+        found = lists.get(normalize_title(pub.get("title") or ""))
+        if (found and found <= set(_HAL_TALK_LISTS) and pub.get("status") in JOURNAL_STATUSES
+                and not is_proceedings_venue(pub.get("venue"))):
+            logging.info("Read %r on %s as a talk, not %s", pub["title"], url, pub["status"])
+            pub = dict(pub, status="working_paper", venue=None)
+        out.append(pub)
+    return out
 
 
 def _own_decision(text: str) -> bool:

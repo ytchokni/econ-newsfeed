@@ -5,6 +5,7 @@ Does NOT create feed events — that is FeedEventEmitter's responsibility.
 """
 from dataclasses import dataclass
 import re
+import unicodedata
 from backend.database import (
     append_paper_snapshot,
     compute_title_hash,
@@ -781,6 +782,25 @@ def invented_owner_positions(byline: list, owners: list[dict], url: str, page: _
     return out
 
 
+def page_spelling(name: str, page: _PageText) -> str:
+    """name without accents the model added: "Krûger" where the page writes
+    "Kruger" and nowhere "Krûger". Only whole words, and only when dropping
+    the accents gives exactly the page's word ("Müller" on a page with
+    "Mueller" stays)."""
+    if not name or name.isascii() or not page.judged:
+        return name
+    raw = unicodedata.normalize('NFC', page.raw)
+
+    def fix(m: re.Match) -> str:
+        word = unicodedata.normalize('NFC', m.group())
+        plain = ''.join(c for c in unicodedata.normalize('NFKD', word) if not unicodedata.combining(c))
+        if plain == word or not plain.isascii():
+            return m.group()
+        on_page = [re.search(rf'(?<!\w){re.escape(w.casefold())}(?!\w)', raw) for w in (word, plain)]
+        return plain if on_page[1] and not on_page[0] else m.group()
+    return re.sub(r'[^\W\d_][\w\u0300-\u036f]*', fix, name)
+
+
 def _split_leaves_people(tokens: list[str], k: int, n: int) -> bool:
     """Whether the words around another name at tokens[k:k+n] can be other
     people. Each side must be empty or hold at least two words: "Juan Carlos
@@ -1184,6 +1204,7 @@ class PaperSaver:
                     byline = split_run_together(_pub_byline(pub['authors']), owners, page,
                                                 [(e['first_name'], e['last_name']) for e in existing])
                     byline = unreverse_byline(byline, existing, page)
+                    byline = [b and (page_spelling(b[0], page), page_spelling(b[1], page), b[2]) for b in byline]
                     for idx, why in phantom_byline_positions(byline, owners, url).items():
                         rest = fused_remainder(byline, idx, owners) if why == 'fused' else None
                         logging.info("Skipped byline %r on %r from %s: %s%s", byline[idx][:2], title, url,

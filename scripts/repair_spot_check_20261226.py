@@ -583,8 +583,10 @@ def link_labels() -> dict:
     return {"for_review": len(rows)}
 
 
-def split_words() -> dict:
-    """Candidates have a scrap of at most three letters that is a word in
+def split_word_titles() -> tuple[int, list[dict]]:
+    """(titles checked, {paper, old, new} for each the page shows whole).
+
+    Candidates have a scrap of at most three letters that is a word in
     fewer than 100 titles, or that joins its neighbour into a common word;
     the page then decides (split_words.rejoin_split_words)."""
     vocabulary: collections.Counter = collections.Counter()
@@ -599,7 +601,7 @@ def split_words() -> dict:
                 continue
             scraps = [w for w in (a, b) if len(w) <= 3 and w.casefold() not in _SMALL_WORDS]
             if scraps and vocabulary[normalize_title(a + b)] >= 3 and any(
-                    vocabulary[normalize_title(w)] < 2000 for w in scraps):
+                    len(w) == 1 or vocabulary[normalize_title(w)] < 2000 for w in scraps):
                 return True
         return False
     titles: dict[int, str] = {}
@@ -618,9 +620,13 @@ def split_words() -> dict:
             if new != titles[pid]:
                 fixes[pid].add(new)
     log.info("  %d suspect titles, %d with a page that shows the word whole", len(titles), len(fixes))
-    return {"suspects": len(titles), **_retitle("split_words", [
-        {"paper": pid, "old": titles[pid], "new": next(iter(new))} for pid, new in sorted(fixes.items())
-        if len(new) == 1])}
+    return len(titles), [{"paper": pid, "old": titles[pid], "new": next(iter(new))}
+                         for pid, new in sorted(fixes.items()) if len(new) == 1]
+
+
+def split_words() -> dict:
+    checked, wanted = split_word_titles()
+    return {"suspects": checked, **_retitle("split_words", wanted)}
 
 
 def title_labels() -> dict:

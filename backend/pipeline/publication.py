@@ -471,6 +471,11 @@ _ARCHIVE_LABEL = re.compile(
     r'\s*[-–—]\s*(?:19|20)\d{2}\s+(?=[^\W\d_])', re.IGNORECASE)
 
 
+# A think tank's label for its summary of a paper: "Key Insights | Letting
+# the Elephant Dance" is the paper listed right below it.
+_SUMMARY_LABEL = re.compile(r'^key\s+(?:insights?|takeaways?|findings?)\s*\|\s*(?=\S)', re.IGNORECASE)
+
+
 def strip_title_wrapping(title: str) -> str:
     """Remove the quotes a page puts around a title and the citation comma after it.
 
@@ -554,6 +559,7 @@ def clean_title(title: str) -> str:
     title = _TITLE_METADATA_SUFFIXES.sub('', title)
     title = _TITLE_BRACKET_SUFFIXES.sub('', title)
     title = _ARCHIVE_LABEL.sub('', title)
+    title = _SUMMARY_LABEL.sub('', title)
     title = _strip_final_period(strip_title_wrapping(title))
     if title and title[0].islower():
         title = title[0].upper() + title[1:]
