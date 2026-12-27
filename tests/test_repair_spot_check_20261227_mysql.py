@@ -96,7 +96,3 @@ def test_dry_run_apply_and_undo(db, tmp_path, monkeypatch):  # noqa: F811
 
     repair.main(["--undo", backup, "--apply"])
     assert _state() == before
-
-
-def test_excluded_records_are_not_named():
-    assert not {23392, 41349, 41598} & set(repair.AUTHOR_RENAMES)

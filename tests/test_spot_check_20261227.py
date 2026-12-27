@@ -158,3 +158,15 @@ def test_only_the_text_around_the_title_counts():  # Gollier wrote another paper
     page = _norm_text("Discounting the Future with Christian Gollier. " + FILLER * 3 + " Clean Energy, Clean Politics with Joan Lee")
     entry = repair._entry(["Clean Energy, Clean Politics"], page)
     assert "joan lee" in entry and "gollier" not in entry
+
+
+def test_a_reviewed_decision_overrides_the_plan():
+    keep, dup = [FEHR, _a(2, "Xi", "Zhang", True)], [FEHR, _a(3, "Xin", "Zhang", True), _a(4, "Joan", "Lee")]
+    plan = repair.plan_authors(keep, dup, _norm_text("with Joan Lee"))
+    plan = repair.apply_override(plan, {"add": {3}, "skip": {4}, "drop_keep": {2}}, keep, dup)
+    assert {k: [a["id"] for a in v] for k, v in plan.items()} == {"add": [3], "drop_keep": [2], "drop_dup": [4]}
+
+
+def test_overrides_leave_excluded_records_alone():
+    named = {i for o in repair.AUTHOR_OVERRIDES.values() for ids in o.values() for i in ids}
+    assert not {23392, 41349, 41598} & (named | set(repair.AUTHOR_RENAMES))

@@ -77,6 +77,23 @@ AUTHOR_RENAMES = {225348: (("L.", "Krûger"), ("L.", "Kruger"))}
 # Pairs of one title that are not one paper, or whose authors need a person
 NOT_TWINS: set[int] = set()
 
+# Read by hand against the pages (dry run of 27 Dec), by duplicate: co-authors
+# not to take over, to take over, and to remove from the correctly titled paper.
+AUTHOR_OVERRIDES: dict[int, dict[str, set[int]]] = {
+    447672: {"skip": {172198}},                              # Sarsoza is Miguel Sarzosa, listed
+    451830: {"skip": {22417}},                               # Gollier: of the entry above
+    568396: {"skip": {78696}},                               # Bastien interviewed the author
+    584477: {"skip": {206656}},                              # Zanocco: not in either page's list
+    614684: {"skip": {147773}},                              # Rey-Fournier is Béatrice Rey, listed
+    618149: {"skip": {35087}},                               # Roger H. Moon is Hyungsik Roger Moon, listed
+    440328: {"drop_keep": {108505}},                         # "J. Rose" is Jonathan, not Julia
+    605214: {"add": {210387}, "drop_keep": {75724, 75725}},  # Görg and Meuchelböck without their umlauts
+    614558: {"drop_keep": {70960}},                          # "Martin L" is Ludivine, the page's owner
+    620480: {"add": {30473}, "drop_keep": {2698, 65627}},    # Xin Zhang's page: with Anna Grodecka-Messi only
+    625717: {"drop_keep": {64436}},                          # Yao Shen's page: with Chemmanur and Xie only
+    701191: {"drop_keep": {123868}},                         # "K. Wu" is Keyu, the page's owner
+}
+
 # "Key Insights | ..." in MySQL's regex dialect; clean_title decides.
 _LABEL_CANDIDATES = r"^key[[:space:]]+(insights?|takeaways?|findings?)[[:space:]]*[|]"
 
@@ -179,6 +196,15 @@ def plan_authors(keep: list[dict], dup: list[dict], entry: str, owners: set[int]
     return out
 
 
+def apply_override(plan: dict, override: dict, keep: list[dict], dup: list[dict]) -> dict:
+    kept = {a["id"] for a in keep}
+    add = ({a["id"] for a in plan["add"]} | override.get("add", set())) - override.get("skip", set())
+    drop = {a["id"] for a in plan["drop_keep"]} | override.get("drop_keep", set())
+    return {"drop_dup": [a for a in dup if a["id"] not in kept | add],
+            "drop_keep": [a for a in keep if a["id"] in drop],
+            "add": [a for a in dup if a["id"] in add and a["id"] not in kept]}
+
+
 def _authors(ids) -> dict[int, list[dict]]:
     out: dict[int, list[dict]] = collections.defaultdict(list)
     for chunk in rri._chunks(sorted(set(ids))):
@@ -251,6 +277,8 @@ def title_twins() -> dict:
         entry = " . ".join(filter(None, (_entry([p["old"], p["new"], kr["title"]], pages.get(u, ""))
                                          for u in sorted(urls[p["paper"]] | urls[p["keep"]]))))
         plan = plan_authors(k, d, entry, {r for u in urls[p["paper"]] for r in page_owners.get(u, ())})
+        if p["paper"] in AUTHOR_OVERRIDES:
+            plan = apply_override(plan, AUTHOR_OVERRIDES[p["paper"]], k, d)
         # The title was known already: its garbled form was no new paper
         stale = announced[p["paper"]] if (announced[p["keep"]] or (
             kr["discovered_at"] and dr["discovered_at"] and kr["discovered_at"] <= dr["discovered_at"])) else []
