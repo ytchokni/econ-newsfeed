@@ -112,6 +112,40 @@ _NON_JOURNAL_VENUE = re.compile(
     re.IGNORECASE,
 )
 
+# Printed in proceedings, or a computer-science conference, whose papers are
+# refereed publications (ECAI, AAMAS, EC, AlgoTel).
+_PROCEEDINGS = re.compile(
+    r"\bproceedings\b|\bprocs?\b|\bactes\b|\bartificial\s+intelligence\b|\bmulti-?agent\b|\bmachine\s+learning\b"
+    r"|\bneural\s+information\b|\bcomputation(?:al)?\b|\balgotel\b|\balgorithm\w*|\bdecision\s+and\s+control\b",
+    re.IGNORECASE)
+
+# Meetings where a paper was presented: "60th ERSA Congress", "Journées de
+# statistique", and HAL's "<meeting>, Jul 2023, Strasbourg, France".
+_MEETING = re.compile(
+    r"\bcongress(?:es)?\b|\bcongr[eè]s\b|\bcolloques?\b|\bcolloquium\b|\bsymposi(?:um|a)\b|(?<=\S\s)meetings?\b"
+    r"|\bjourn[ée]es\b|\bjourn[ée]e\s+d.?[ée]tudes?\b|\bworkshops?\b|\brencontres\b"
+    r"|,\s(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s(?:19|20)\d\d,\s+(?!pp?\b|vol|no\b|issue)[^\W\d]",
+    re.IGNORECASE)
+# ... unless the label is a book, a series, a journal's symposium issue, or a
+# computer-science meeting that publishes its papers.
+_MEETING_OUTLET = re.compile(
+    r"\bpress\b|\bspringer\b|\bpalgrave\b|\belsevier\b|\blecture\s+notes\b|\bmonographs?\b|\bvol(?:ume)?s?\b"
+    r"|\bseries\b|\bedited\s+by\b|\badvances\s+in\s+econom|\bsymposi(?:um|a)\s+(?:issue|on\s+motivation|in\s+economic\s+theory)\b"
+    r"|\(\s*symposium\b|\bcongress\s*(?:&|and)\s*the\s+presidency\b|\bjackson\s+hole\b|\bcolloquium\s+mathematicum\b"
+    r"|\bcomput(?:ing|er\s+(?:science|vision))\b|\bautomata\b|\binternet\s+and\s+network\s+economics\b"
+    r"|\b(?:ACM|IEEE|AAAI|SIAM|USENIX|IJCAI|KDD|LNCS|LNAI|ICML|ICLR|NeurIPS|NIPS|SODA|STOC|FOCS|ICALP|AISTATS)\b",
+    re.IGNORECASE)
+
+
+def is_proceedings_venue(venue: str | None) -> bool:
+    return bool(venue) and _PROCEEDINGS.search(venue) is not None
+
+
+def _is_meeting(venue: str) -> bool:
+    return (_MEETING.search(venue) is not None and not is_proceedings_venue(venue)
+            and _MEETING_OUTLET.search(venue) is None)
+
+
 # Words that identify a journal even when a series is named alongside it,
 # e.g. "NBER WP 123; published in Journal of Finance".
 _JOURNAL_HINT = re.compile(
@@ -145,8 +179,8 @@ def is_stale_year(year, reference_year: int, max_age_years: int) -> bool:
 def is_journal_venue(venue: str | None) -> bool:
     """Whether a venue plausibly names a journal (or book) outlet.
 
-    Blank venues, working-paper series and blog/brief/column outlets are not
-    journals. A label that mentions both a series and a journal word counts
+    Blank venues, working-paper series, blog/brief/column outlets and meetings
+    are not journals. A label that mentions both a series and a journal word counts
     as a journal, because the journal is the newer, more specific outcome.
     """
     if not venue or not venue.strip():
@@ -162,7 +196,7 @@ def is_journal_venue(venue: str | None) -> bool:
     if _JOURNAL_HINT.search(venue):
         # "Review of X; NBER Working Paper 123" — journal named alongside a series.
         return bool(re.search(r"\bjournal\b|\breview\s+of\b|\beconometrica\b", venue, re.IGNORECASE))
-    return _NON_JOURNAL_VENUE.search(venue) is None
+    return _NON_JOURNAL_VENUE.search(venue) is None and not _is_meeting(venue)
 
 
 def status_change_suppression_reason(new_status: str | None, venue: str | None,

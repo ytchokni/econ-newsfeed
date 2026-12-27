@@ -66,6 +66,19 @@ def test_dry_run_apply_and_undo(db, tmp_path, monkeypatch):  # noqa: F811
     _url(ernst, hal, '<div id="COMM"><h3>What do people value in lakes?</h3></div>', "What do people value in lakes?")
     talk = _paper("What do people value in lakes?", hal, [ernst], status="published", venue="European Society (ESEE)")
 
+    # Records the owner excluded: no computed step touches their papers
+    leon = _researcher("Ana", "Léon")
+    kept_split = _paper("Policy - 2011 Water Prices in Rural Spain", "https://l.example", [leon])
+    _paper("Water Prices in Rural Spain", "https://l.example", [leon])
+    alone_split = _paper("Policy - 2010 River Basins in Rural Spain", "https://l.example", [leon])
+    leon_study = _paper("Fiscal Rules for Water", "https://l.example", [leon], status="published", venue=VENUE)
+    leon_event = _event(leon_study, "status_change", old="working_paper", new="published")
+    _exec("UPDATE feed_events SET event_venue = %s WHERE id = %s", (VENUE, leon_event))
+    leon_hal = "https://cv.hal.science/ana-leon"
+    _url(leon, leon_hal, '<div id="COMM"><h3>What do people value in rivers?</h3></div>', "What do people value in rivers?")
+    leon_talk = _paper("What do people value in rivers?", leon_hal, [leon], status="published", venue="Society (ESEE)")
+    monkeypatch.setattr(repair, "EXCLUDED_RESEARCHERS", {leon})
+
     monkeypatch.setattr(repair, "PAPER_FIELDS", {label: {"status": ("published", "working_paper")},
                                                  book: {"venue": ("Not what is stored", None)}})
     monkeypatch.setattr(repair, "AUTHOR_RENAMES", {kruger: (("L.", "Krûger"), ("L.", "Kruger"))})
@@ -73,7 +86,7 @@ def test_dry_run_apply_and_undo(db, tmp_path, monkeypatch):  # noqa: F811
     before = _state()
     planned = repair.main([])
     assert _state() == before, "a dry run writes nothing"
-    assert planned["title_twins"] == {"retitled": 1, "merges": 2, "for_review": 1,
+    assert planned["title_twins"] == {"retitled": 1, "merges": 2, "for_review": 1, "left_alone": 2,
                                       "authors_add": 1, "authors_drop_keep": 1, "authors_drop_dup": 0}
 
     backup = str(tmp_path / "all.jsonl")
@@ -92,6 +105,9 @@ def test_dry_run_apply_and_undo(db, tmp_path, monkeypatch):  # noqa: F811
     assert event not in events and papers[study]["status"] == "working_paper"
     assert chapter_event not in events and papers[chapter]["status"] == "published"
     assert (papers[talk]["status"], papers[talk]["venue"]) == ("working_paper", None)
+    assert {kept_split, alone_split} <= set(papers) and papers[alone_split]["title"].startswith("Policy")
+    assert leon_event in events and papers[leon_study]["status"] == "published"
+    assert (papers[leon_talk]["status"], papers[leon_talk]["venue"]) == ("published", "Society (ESEE)")
     assert next(r["last_name"] for r in after["researchers"] if r["id"] == kruger) == "Kruger"
 
     repair.main(["--undo", backup, "--apply"])

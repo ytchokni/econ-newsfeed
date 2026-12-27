@@ -17,7 +17,7 @@ import re
 from bs4 import BeautifulSoup
 
 from backend.database.papers import normalize_title
-from backend.publication_rules import JOURNAL_STATUSES
+from backend.publication_rules import JOURNAL_STATUSES, is_proceedings_venue
 
 _HEADING_TAGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 _SKIP_TAGS = frozenset({"script", "style", "noscript", "template"})
@@ -291,12 +291,6 @@ def _names_an_entry(title: str) -> bool:
 # communications, posters, unpublished conference documents.
 _HAL_TALK_LISTS = ("COMM", "POSTER", "PRESCONF")
 _HAL_LISTS = re.compile(r"[A-Z][A-Z_]{2,}")
-# Printed in proceedings, or a computer-science conference, whose papers are
-# refereed publications (ECAI, AAMAS, EC, AlgoTel).
-_PROCEEDINGS = re.compile(
-    r"\bproceedings\b|\bactes\b|\bartificial\s+intelligence\b|\bmulti-?agent\b|\bmachine\s+learning\b"
-    r"|\bneural\s+information\b|\bcomputation(?:al)?\b|\balgotel\b|\balgorithm\w*|\bdecision\s+and\s+control\b",
-    re.IGNORECASE)
 
 
 def demote_hal_talks(pubs: list[dict], raw_html: str | None, url: str = "") -> list[dict]:
@@ -324,7 +318,7 @@ def demote_hal_talks(pubs: list[dict], raw_html: str | None, url: str = "") -> l
     for pub in pubs:
         found = lists.get(normalize_title(pub.get("title") or ""))
         if (found and found <= set(_HAL_TALK_LISTS) and pub.get("status") in JOURNAL_STATUSES
-                and not _PROCEEDINGS.search(pub.get("venue") or "")):
+                and not is_proceedings_venue(pub.get("venue"))):
             logging.info("Read %r on %s as a talk, not %s", pub["title"], url, pub["status"])
             pub = dict(pub, status="working_paper", venue=None)
         out.append(pub)

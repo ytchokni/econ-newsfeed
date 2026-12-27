@@ -76,6 +76,9 @@ FALSE_EVENTS = {19928: 317017}
 AUTHOR_RENAMES = {225348: (("L.", "Krûger"), ("L.", "Kruger"))}
 # Pairs of one title that are not one paper, or whose authors need a person
 NOT_TWINS: set[int] = set()
+# Records the owner asked to leave alone (Nguyen Huu Cuong, Léon): no computed
+# step touches them or a paper that lists one of them.
+EXCLUDED_RESEARCHERS = {23392, 41349, 41598}
 
 # Read by hand against the pages (dry run of 27 Dec), by duplicate: co-authors
 # not to take over, to take over, and to remove from the correctly titled paper.
@@ -90,12 +93,23 @@ AUTHOR_OVERRIDES: dict[int, dict[str, set[int]]] = {
     605214: {"add": {210387}, "drop_keep": {75724, 75725}},  # Görg and Meuchelböck without their umlauts
     614558: {"drop_keep": {70960}},                          # "Martin L" is Ludivine, the page's owner
     620480: {"add": {30473}, "drop_keep": {2698, 65627}},    # Xin Zhang's page: with Anna Grodecka-Messi only
+    603796: {"add": {210020}, "drop_keep": {96993}},         # Choonsung Park, not "C Park"
     625717: {"drop_keep": {64436}},                          # Yao Shen's page: with Chemmanur and Xie only
     701191: {"drop_keep": {123868}},                         # "K. Wu" is Keyu, the page's owner
 }
 
 # "Key Insights | ..." in MySQL's regex dialect; clean_title decides.
 _LABEL_CANDIDATES = r"^key[[:space:]]+(insights?|takeaways?|findings?)[[:space:]]*[|]"
+
+
+def _excluded_papers(ids) -> set[int]:
+    """Those of the papers that list a record in EXCLUDED_RESEARCHERS."""
+    out: set[int] = set()
+    for chunk in rri._chunks(sorted(set(ids))):
+        out |= {r["publication_id"] for r in fetch_all(
+            f"SELECT publication_id FROM authorship WHERE publication_id IN ({_ph(chunk)}) "
+            f"AND researcher_id IN ({_ph(EXCLUDED_RESEARCHERS)})", (*chunk, *sorted(EXCLUDED_RESEARCHERS)))}
+    return out
 
 
 def paper_fields() -> dict:
@@ -247,6 +261,11 @@ def title_twins() -> dict:
             retitle.append(w)
         else:
             pairs.append(dict(w, keep=keep))
+    excluded = _excluded_papers(x for w in retitle + pairs for x in (w["paper"], w.get("keep", w["paper"])))
+    before = len(retitle) + len(pairs)
+    retitle = [w for w in retitle if w["paper"] not in excluded]
+    pairs = [p for p in pairs if not {p["paper"], p["keep"]} & excluded]
+    left_alone = before - len(retitle) - len(pairs)
     counts = rsc26._retitle("title_twins_retitled", retitle)
 
     ids = {x for p in pairs for x in (p["paper"], p["keep"])}
@@ -307,7 +326,7 @@ def title_twins() -> dict:
         rsc19._merge_papers(cur, t["keep"], t["paper"], None, None)
     for t in todo:
         rri._write(f"papers {t['paper']} -> {t['keep']}", lambda cur, t=t: write(cur, t))
-    return {"retitled": counts["titles"], "merges": len(todo), "for_review": len(review),
+    return {"retitled": counts["titles"], "merges": len(todo), "for_review": len(review), "left_alone": left_alone,
             **{f"authors_{k}": sum(len(t[k]) for t in todo) for k in ("add", "drop_keep", "drop_dup")}}
 
 
@@ -324,6 +343,8 @@ def journal_events() -> dict:
     todo = [dict(e, reset=e["status"] == e["new_status"] and not is_journal_venue(e["venue"])
                  and not _EDITED_VOLUME.search(e["event_venue"]))
             for e in events if not is_journal_venue(e["event_venue"])]
+    excluded = _excluded_papers(e["paper_id"] for e in todo)
+    todo = [e for e in todo if e["paper_id"] not in excluded]
     _sample("journal_events", todo, lambda e: f"delete event {e['id']}, paper {e['paper_id']} {e['title'][:60]!r}: "
                                               f"{e['status']} -> {e['old_status'] if e['reset'] else 'kept'} "
                                               f"[{e['event_venue'][:90]}]")
@@ -355,6 +376,8 @@ def hal_talks() -> dict:
                 kept += 1
                 continue
             todo.append(dict(old, url=page["url"]))
+    excluded = _excluded_papers(t["id"] for t in todo)
+    todo = [t for t in todo if t["id"] not in excluded]
     _sample("hal_talks", todo, lambda t: f"paper {t['id']} {t['title'][:70]!r}: {t['status']} ({(t['venue'] or '')[:60]}) "
                                          f"-> working_paper [{t['url']}]")
 
@@ -371,7 +394,8 @@ def hal_talks() -> dict:
 def rename_authors() -> dict:
     rows = fetch_all(f"SELECT id, first_name, last_name FROM researchers WHERE id IN ({_ph(AUTHOR_RENAMES)})",
                      tuple(AUTHOR_RENAMES))
-    todo = [r for r in rows if (r["first_name"], r["last_name"]) == AUTHOR_RENAMES[r["id"]][0]]
+    todo = [r for r in rows if r["id"] not in EXCLUDED_RESEARCHERS
+            and (r["first_name"], r["last_name"]) == AUTHOR_RENAMES[r["id"]][0]]
     _sample("rename_authors", todo, lambda r: f"{r['id']}: {r['first_name']} {r['last_name']} -> "
                                               f"{' '.join(AUTHOR_RENAMES[r['id']][1])}")
 

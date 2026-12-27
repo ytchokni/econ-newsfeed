@@ -10,7 +10,7 @@ from backend.database.identity import _norm_text
 from backend.pipeline.paper_saver import _PageText, page_spelling
 from backend.pipeline.publication import _mostly_non_latin, clean_title
 from backend.pipeline.section_filter import demote_hal_talks, drop_neighbour_decisions
-from backend.publication_rules import is_journal_venue, status_change_suppression_reason
+from backend.publication_rules import _is_meeting, is_journal_venue, status_change_suppression_reason
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import repair_spot_check_20261227 as repair  # noqa: E402
@@ -67,6 +67,7 @@ def test_a_hal_talk_is_not_published():  # 738283
 @pytest.mark.parametrize("html, url, pub", [
     (_hal(ART=[TALK], COMM=[TALK]), HAL, _pub()),                                     # also a journal article
     (_hal(COMM=[TALK]), HAL, _pub(venue="IAEE Proceedings Series")),                  # printed in proceedings
+    (_hal(COMM=[TALK]), HAL, _pub(venue="Proc. Material Research Society (E-MRS) meeting")),  # 738323
     (_hal(COMM=[TALK]), HAL, _pub(venue="26th European Conference on Artificial Intelligence (ECAI 2023)")),
     (_hal(COMM=["Another talk"]), HAL, _pub()),                                       # not found
     (_hal(COMM=[TALK]), "https://example.edu/cv", _pub()),                            # not a HAL CV
@@ -83,6 +84,26 @@ def test_other_items_keep_their_status(html, url, pub):
     ("European Parliament, Economic Governance and EMU Scrutiny Unit (EGOV), Study", False),     # event 19495
     ("Joint conference of the European Society for the History of Economic Thought (ESHET)", False),
     ("45th Nordic Health Economists' Study Group Meeting", False),
+    ("60th ERSA Congress", False),
+    ("Journées de méthodologie statistique de l'INSEE", False),
+    ("VIIème congrès de l'Afep", False),
+    ("Colloque SFER 1999", False),
+    ("10th International Symposium on Transport Network Resilience (INSTR)", False),            # event 18831
+    ("Measuring Progress Annual Workshop", False),                                              # event 17718
+    ("Transportation Research Board (TRB) Annual Meeting", False),
+    ("Joint Statistical Meetings", False),
+    ("SFC 2023, Société francophone de classification, Jul 2023, Strasbourg, France", False),   # 661729
+    ("Congress & the Presidency", True),
+    ("Congress and the Presidency", True),
+    ("History Workshop Journal", True),
+    ("Meeting Globalization's Challenges, Princeton University Press", True),
+    ("Social Networks: A Nobel Symposium edited by Tommy Anderson, Oxford University Press", True),
+    ("Economic Theory (Symposium on Dynamic Contracts)", True),
+    ("Energy Policy, May 2024, 103248", True),
+    ("Energy Policy, May 2024, pp. 3-9", True),
+    ("Proc. Material Research Society (E-MRS) meeting", True),                                  # 738323
+    ("ACM Symposium on Theory of Computing", True),
+    ("Workshop on Internet and Network Economics (WINE)", True),
     ("Parliamentary Affairs", True),
     ("Proceedings of the Thirty-Fifth International Joint Conference on Artificial Intelligence", True),
     ("International Conference on Learning Representations (ICLR)", True),
@@ -167,6 +188,13 @@ def test_a_reviewed_decision_overrides_the_plan():
     assert {k: [a["id"] for a in v] for k, v in plan.items()} == {"add": [3], "drop_keep": [2], "drop_dup": [4]}
 
 
+def test_ranked_journals_are_no_meetings():
+    from backend.database.repec_top50 import REPEC_TOP50
+    names = [n for _, name, aliases in REPEC_TOP50 for n in (name, *aliases)]
+    assert len(names) >= 50 and [n for n in names if _is_meeting(n)] == []
+
+
 def test_overrides_leave_excluded_records_alone():
     named = {i for o in repair.AUTHOR_OVERRIDES.values() for ids in o.values() for i in ids}
-    assert not {23392, 41349, 41598} & (named | set(repair.AUTHOR_RENAMES))
+    assert repair.EXCLUDED_RESEARCHERS == {23392, 41349, 41598}
+    assert not repair.EXCLUDED_RESEARCHERS & (named | set(repair.AUTHOR_RENAMES))
