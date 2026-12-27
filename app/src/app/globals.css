@@ -42,7 +42,7 @@
   --line: #ECECEC;
   --line2: #DCDCDC;
   --accent: #9A3B2E;
-  --rowpad: 22px;
+  --rowpad: 18px;
 
   /* Legacy aliases for components not yet migrated */
   --bg: #FFFFFF;

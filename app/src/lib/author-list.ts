@@ -15,12 +15,14 @@ export function isLongList(length: number, total = length): boolean {
 
 /**
  * Positions of the names to show: the first few, plus ``keep`` (the page's
- * researcher, followed authors, search matches) wherever they are.
+ * researcher, followed authors, search matches) wherever they are. A single
+ * name left over is shown too: "and 1 more" takes as much room.
  */
 export function shownIndexes(length: number, total: number, keep: Iterable<number>): number[] {
   if (!isLongList(length, total)) return Array.from({ length }, (_, i) => i);
   const shown = new Set(keep);
   for (let i = 0; i < Math.min(LEADING_NAMES, length); i++) shown.add(i);
+  if (length === total && shown.size >= length - 1) return Array.from({ length }, (_, i) => i);
   return [...shown].sort((a, b) => a - b);
 }
 

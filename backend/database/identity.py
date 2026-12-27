@@ -743,3 +743,48 @@ def matches_display_name(first_name: str, last_name: str, display_name: str, *, 
         if same_person(first_name, last_name, ' '.join(words[:-k]), ' '.join(words[-k:]), strong=strong):
             return True
     return False
+
+
+# Above this many authors only those sharing a word of the name are compared:
+# 920 authors x 492 OpenAlex names is half a million comparisons otherwise.
+_COMPARE_ALL_MAX = 50
+
+
+def names_beyond_byline(authors: list[dict], display_names: list[str]) -> list[int]:
+    """Positions of the ``display_names`` that name nobody in ``authors``.
+
+    ``authors`` have ``first_name`` and ``last_name``. Names compare as in
+    :func:`matches_display_name` (accents, "oe" for "ö", hyphens, initials,
+    word order). A name left over that shares a surname word with an author who
+    matched nobody is that author misspelled ("Marcos" / "Marco Angrisani").
+    """
+    words_of = [{_undigraph(t) for t in _tokens(f"{a['first_name']} {a['last_name']}")} for a in authors]
+    by_word: dict[str, list[int]] = {}
+    for i, words in enumerate(words_of):
+        for word in words:
+            by_word.setdefault(word, []).append(i)
+
+    unmatched = set(range(len(authors)))
+    extra = []
+    for n, name in enumerate(display_names):
+        if len(authors) <= _COMPARE_ALL_MAX:
+            candidates: Iterable[int] = range(len(authors))
+        else:
+            candidates = sorted({i for t in _tokens(name) for i in by_word.get(_undigraph(t), ())})
+        same = [i for i in candidates
+                if matches_display_name(authors[i]["first_name"], authors[i]["last_name"], name)]
+        unmatched.difference_update(same)
+        if not same:
+            extra.append(n)
+
+    beyond = []
+    for n in extra:
+        name_words = {_undigraph(t) for t in _tokens(display_names[n])}
+        twin = next((i for i in sorted(unmatched)
+                     if any(len(t) >= 4 and _undigraph(t) in name_words
+                            for t in _tokens(authors[i]["last_name"]))), None)
+        if twin is None:
+            beyond.append(n)
+        else:
+            unmatched.discard(twin)
+    return beyond

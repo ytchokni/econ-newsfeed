@@ -3,11 +3,18 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { usePublication } from "@/lib/api";
-import { statusPillConfig, safeHttpUrl } from "@/lib/publication-utils";
-import AuthorList, { CoauthorNames } from "@/components/AuthorList";
+import { paperLinks } from "@/lib/paper-links";
+import { safeHttpUrl } from "@/lib/publication-utils";
+import AuthorList from "@/components/AuthorList";
+import PaperStanding from "@/components/PaperStanding";
 import ErrorMessage from "@/components/ErrorMessage";
 import TrackButton from "@/components/TrackButton";
 import type { PublicationDetail } from "@/lib/types";
+
+const LINK_COLORS: Record<string, string> = {
+  DOI: "bg-indigo-100 text-indigo-700 hover:bg-indigo-200",
+  DRAFT: "bg-[#c2594b]/10 text-[#c2594b] hover:bg-[#c2594b]/20",
+};
 
 /**
  * The paper as it is now. Its history (when we found it, earlier statuses,
@@ -41,7 +48,6 @@ export default function PaperDetailContent({ id, initialData }: { id: number; in
     );
   }
 
-  const venueYear = [publication.venue, publication.year].filter(Boolean).join(", ");
   const sourceUrl = safeHttpUrl(publication.source_url);
 
   return (
@@ -53,35 +59,29 @@ export default function PaperDetailContent({ id, initialData }: { id: number; in
         &larr; Back
       </button>
 
-      <div className="flex items-start justify-between gap-4 mb-3">
-        {publication.status ? (
-          <span
-            className={`inline-block text-[10px] font-bold uppercase tracking-wider rounded px-2.5 py-0.5 ${statusPillConfig[publication.status].className}`}
-          >
-            {statusPillConfig[publication.status].label}
-          </span>
-        ) : <span />}
-        <TrackButton paperId={publication.id} status={publication.status} size="md" />
-      </div>
-
-      <h1 className="font-serif text-2xl font-semibold text-[var(--text-primary)] leading-snug mb-2">
+      <h1 className="font-serif text-[22px] font-semibold text-[var(--text-primary)] leading-snug mb-2">
         {publication.title}
       </h1>
 
-      <p className="font-sans text-sm font-medium mb-1">
+      <div className="flex items-start justify-between gap-4 mb-2">
+        <PaperStanding
+          status={publication.status}
+          venue={publication.venue}
+          year={publication.year}
+          className=""
+        />
+        <TrackButton paperId={publication.id} status={publication.status} size="md" className="shrink-0" />
+      </div>
+
+      <p className="font-sans text-[15px] font-medium mb-5">
         <AuthorList
           paperId={publication.id}
           authors={publication.authors}
+          others={publication.coauthors}
           separator=", "
           linkClassName="text-[var(--link)] hover:underline"
         />
       </p>
-
-      {venueYear && (
-        <p className="font-sans text-sm italic text-[var(--text-muted)] mb-4">
-          {venueYear}
-        </p>
-      )}
 
       {publication.abstract && (
         <div className="mb-4">
@@ -95,43 +95,17 @@ export default function PaperDetailContent({ id, initialData }: { id: number; in
       )}
 
       <div className="font-sans flex items-center gap-2.5 flex-wrap mb-4">
-        {publication.doi && (
-          <a
-            href={`https://doi.org/${publication.doi}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider rounded px-2.5 py-0.5 bg-indigo-100 text-indigo-700 hover:bg-indigo-200 transition-colors"
-          >
-            DOI
-            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-            </svg>
-          </a>
-        )}
-        {publication.draft_available && publication.draft_url && (
-          <a
-            href={publication.draft_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider rounded px-2.5 py-0.5 bg-[#c2594b]/10 text-[#c2594b] hover:bg-[#c2594b]/20 transition-colors"
-          >
-            Draft
-            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-            </svg>
-          </a>
-        )}
-        {publication.links?.map((link) => (
+        {paperLinks(publication).map((link) => (
           <a
             key={link.url}
             href={link.url}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider rounded px-2.5 py-0.5 bg-violet-50 text-violet-700 hover:bg-violet-100 transition-colors"
+            className={`inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider rounded px-2.5 py-0.5 transition-colors ${LINK_COLORS[link.label] ?? "bg-violet-50 text-violet-700 hover:bg-violet-100"}`}
           >
-            {link.link_type?.toUpperCase() || "LINK"}
-            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
+            {link.label}
+            <svg aria-hidden="true" className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
             </svg>
           </a>
         ))}
@@ -146,17 +120,6 @@ export default function PaperDetailContent({ id, initialData }: { id: number; in
           </a>
         )}
       </div>
-
-      {publication.coauthors && publication.coauthors.length > 0 && (
-        <div className="mb-6">
-          <h2 className="font-sans text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1.5">
-            All Authors
-          </h2>
-          <p className="font-sans text-sm text-[var(--text-secondary)]">
-            <CoauthorNames paperId={publication.id} coauthors={publication.coauthors} />
-          </p>
-        </div>
-      )}
 
       {process.env.NODE_ENV === "development" && (
         <details className="mb-6">

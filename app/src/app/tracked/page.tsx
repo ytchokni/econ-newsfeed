@@ -11,12 +11,12 @@ import {
   useNotificationPrefs,
   useTrackedPaperDetails,
 } from "@/lib/api";
-import { statusPillConfig } from "@/lib/publication-utils";
 import AuthorList from "@/components/AuthorList";
+import PaperStanding, { PAPER_TITLE_CLASS } from "@/components/PaperStanding";
 import BibImport from "@/components/BibImport";
 import type { PublicationStatus, TrackedPaper } from "@/lib/types";
 
-// Statuses that belong to a journal, so "at <venue>" reads correctly.
+// Statuses that belong to a journal: a working paper's series is not one.
 const VENUE_STATUSES: ReadonlySet<PublicationStatus> = new Set([
   "revise_and_resubmit",
   "reject_and_resubmit",
@@ -24,51 +24,27 @@ const VENUE_STATUSES: ReadonlySet<PublicationStatus> = new Set([
   "published",
 ]);
 
-/**
- * Where a tracked paper stands now: its status and, for journal statuses, the
- * journal. Only the current state; no dates and no earlier statuses.
- */
-function CurrentState({ paper }: { paper: TrackedPaper }) {
-  const pill = paper.status ? statusPillConfig[paper.status] : null;
-  const venue = paper.venue?.trim();
-  const showVenue = venue && paper.status && VENUE_STATUSES.has(paper.status);
-  return (
-    <p className="mt-2 m-0 flex items-center gap-2 flex-wrap text-[13px] text-[var(--muted)]">
-      {pill && (
-        <span
-          className="text-[10px] font-bold tracking-[0.1em] uppercase rounded-sm px-2 py-[3px]"
-          style={{ color: pill.text, background: pill.bg, border: `1px solid ${pill.border}` }}
-        >
-          {pill.label}
-        </span>
-      )}
-      {showVenue && (
-        <>
-          <span>at</span>
-          <span className="italic text-[var(--ink2)]">{venue}</span>
-        </>
-      )}
-      {paper.year && <span>({paper.year})</span>}
-    </p>
-  );
-}
-
 function TrackedRow({ paper, onUntrack }: { paper: TrackedPaper; onUntrack: (id: number) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   return (
-    <li className="py-4 border-b border-[var(--line)] flex items-start gap-4">
+    <li className="py-[var(--rowpad)] border-b border-[var(--line)] flex items-start gap-4">
       <div className="flex-1 min-w-0">
-        <h2 className="m-0 font-sans text-base font-semibold leading-snug text-[var(--ink)]">
+        <h2 className={PAPER_TITLE_CLASS}>
           <Link href={`/papers/${paper.id}`} prefetch={false} className="hover:text-[var(--accent)] transition-colors">
             {paper.title}
           </Link>
         </h2>
+        {/* Only the current state; no dates and no earlier statuses. */}
+        <PaperStanding
+          status={paper.status}
+          venue={paper.status && VENUE_STATUSES.has(paper.status) ? paper.venue : null}
+          year={paper.year}
+        />
         {paper.authors.length > 0 && (
-          <p className="mt-1 m-0 text-sm text-[var(--ink2)]">
+          <p className="mt-1.5 m-0 text-sm text-[var(--ink2)]">
             <AuthorList paperId={paper.id} authors={paper.authors} />
           </p>
         )}
-        <CurrentState paper={paper} />
       </div>
       <button
         type="button"

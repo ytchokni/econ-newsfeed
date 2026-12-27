@@ -42,6 +42,13 @@ describe("which names are shown", () => {
     expect(shownIndexes(11, 11, [8, 2])).toEqual([0, 1, 2, 3, 4, 8]);
   });
 
+  it("shows a single name left over instead of 'and 1 more'", () => {
+    expect(shownIndexes(11, 11, [5, 6, 7, 8, 9])).toHaveLength(11);
+    expect(shownIndexes(11, 11, [5, 6, 7, 8])).toHaveLength(9);
+    // The API sent only part of the list: there is no last name to show.
+    expect(shownIndexes(11, 60, [5, 6, 7, 8, 9])).toHaveLength(10);
+  });
+
   it("ranks names by how many search words they match, three at most", () => {
     const names = ["Felix Adler", "Ann Roe", "Felix Bauer", "Félix Rusche", "Felix Cole"];
     expect(bestMatches(names, ["felix", "rusche"])).toEqual([3, 0, 2]);
@@ -109,8 +116,8 @@ describe("author list on a card", () => {
     const coauthors = makeAuthors(12).map((a) => ({ display_name: `Co ${a.last_name}`, openalex_author_id: null }));
     show(<PublicationCard publication={paper({ authors: makeAuthors(2), coauthors })} />);
     expect(screen.queryByText("Co Name6")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "and 7 more authors" }));
-    expect(screen.getByText("Co Name6")).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "and 9 more authors" }));
+    expect(screen.getByText("Co Name4")).toHaveFocus();
     expect(screen.getByText("Co Name12")).toBeInTheDocument();
   });
 });

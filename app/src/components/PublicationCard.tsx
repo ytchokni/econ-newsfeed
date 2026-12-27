@@ -3,38 +3,16 @@
 import { useState } from "react";
 import Link from "next/link";
 import type { Publication } from "@/lib/types";
-import { statusPillConfig, chipForStatus } from "@/lib/publication-utils";
-import AuthorList, { CoauthorNames } from "./AuthorList";
+import { paperLinks } from "@/lib/paper-links";
+import AuthorList from "./AuthorList";
 import Highlight from "./Highlight";
+import PaperStanding, { PAPER_TITLE_CLASS } from "./PaperStanding";
 import TrackButton from "./TrackButton";
 
-/**
- * A journal name. In the feed it is a button that filters the feed to that
- * journal; elsewhere (no handler) it stays plain text.
- */
-function JournalName({
-  venue,
-  onSelect,
-  className,
-}: {
-  venue: string;
-  onSelect?: (venue: string) => void;
-  className: string;
-}) {
-  if (!onSelect) return <span className={className}>{venue}</span>;
-  return (
-    <button
-      type="button"
-      onClick={() => onSelect(venue)}
-      title={`Show only updates in ${venue}`}
-      aria-label={`Show only updates in ${venue}`}
-      className={`${className} inline bg-transparent border-none p-0 m-0 text-left cursor-pointer underline decoration-dotted decoration-[var(--line2)] underline-offset-[3px] hover:text-[var(--accent)] hover:decoration-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] transition-colors`}
-    >
-      {venue}
-    </button>
-  );
-}
+const ACTION_CLASS =
+  "text-[11px] font-semibold tracking-[0.08em] uppercase text-[var(--ink2)] hover:text-[var(--accent)] transition-colors";
 
+/** One paper in a list: title, where it stands, authors, then links and actions. */
 export default function PublicationCard({
   publication,
   primaryAuthorId,
@@ -50,31 +28,19 @@ export default function PublicationCard({
 }) {
   const [abstractOpen, setAbstractOpen] = useState(false);
 
-  const isStatusChange = publication.event_type === "status_change";
-  const paperVenue = publication.venue?.trim();
-  const venueYear = [paperVenue, publication.year].filter(Boolean).join(", ");
-  const eventVenue = (publication.event_venue !== undefined
-    ? publication.event_venue
-    : publication.venue)?.trim();
-
-  // A status change shows only where the paper is now ("Accepted at JPE"),
+  // A status change shows only where the paper is now ("Accepted", "JPE"),
   // never its earlier status: a paper's history is not published.
-  const currentStatus = publication.new_status ?? publication.status;
-  const newLabel = currentStatus
-    ? statusPillConfig[currentStatus]?.label ?? currentStatus
-    : null;
-  const toChip = newLabel ? chipForStatus(newLabel) : null;
-
-  const statusTag = !isStatusChange && publication.status
-    ? statusPillConfig[publication.status]
-    : null;
+  const isStatusChange = publication.event_type === "status_change";
+  const status = isStatusChange ? publication.new_status ?? publication.status : publication.status;
+  const venue = isStatusChange && publication.event_venue !== undefined
+    ? publication.event_venue
+    : publication.venue;
 
   return (
     <article className="py-[var(--rowpad)] border-b border-[var(--line)]">
-      {/* Title with inline links. Links to papers and researchers don't
-          prefetch: a feed page holds dozens, and each prefetch is a request
-          to Vercel. */}
-      <h3 className="m-0 font-sans text-xl font-semibold leading-[1.32] tracking-[-0.005em] text-[var(--ink)] max-w-[62ch]">
+      {/* Links to papers and researchers don't prefetch: a feed page holds
+          dozens, and each prefetch is a request to the server. */}
+      <h3 className={PAPER_TITLE_CLASS}>
         <Link
           href={`/papers/${publication.id}`}
           prefetch={false}
@@ -82,132 +48,65 @@ export default function PublicationCard({
         >
           <Highlight text={publication.title} terms={highlight} />
         </Link>
-        {publication.draft_available && publication.draft_url && (
-          <a
-            href={publication.draft_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-base font-medium text-[var(--ink2)] ml-2.5 whitespace-nowrap hover:text-[var(--accent)] transition-colors"
-            onClick={(e) => e.stopPropagation()}
-          >
-            (Link)
-          </a>
-        )}
-        {publication.doi && (
-          <a
-            href={`https://doi.org/${publication.doi}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-base font-medium text-[var(--ink2)] ml-2.5 whitespace-nowrap hover:text-[var(--accent)] transition-colors"
-            onClick={(e) => e.stopPropagation()}
-          >
-            (DOI)
-          </a>
-        )}
       </h3>
 
-      {/* Authors and venue */}
-      <p className="mt-[7px] m-0 text-sm leading-normal text-[var(--ink2)]">
+      <PaperStanding
+        status={status}
+        venue={venue}
+        year={publication.year}
+        onJournalClick={onJournalClick}
+      />
+
+      <p className="mt-1.5 m-0 text-sm leading-normal text-[var(--ink2)]">
         <AuthorList
           paperId={publication.id}
           authors={publication.authors}
           total={publication.author_count}
+          others={publication.coauthors}
+          othersTotal={publication.coauthor_count}
           primaryAuthorId={primaryAuthorId}
           highlight={highlight}
           showAffiliation
         />
-        {!isStatusChange && venueYear && (
-          <>
-            <span className="text-[var(--muted)]">{"  ·  "}</span>
-            {paperVenue && onJournalClick ? (
-              <>
-                <JournalName venue={paperVenue} onSelect={onJournalClick} className="italic text-[var(--ink2)]" />
-                {publication.year && <span className="italic text-[var(--ink2)]">{`, ${publication.year}`}</span>}
-              </>
-            ) : (
-              <span className="italic text-[var(--ink2)]">{venueYear}</span>
-            )}
-          </>
-        )}
       </p>
 
-      {/* Status change: the status it is now */}
-      {isStatusChange && toChip && newLabel && (
-        <p className="mt-[9px] m-0 text-[13px] leading-relaxed text-[var(--muted)] flex items-center gap-[9px] flex-wrap">
-          <span
-            className="text-[10px] font-bold tracking-[0.1em] uppercase rounded-sm px-2 py-[3px]"
-            style={{ color: toChip.text, background: toChip.bg, border: `1px solid ${toChip.border}` }}
-          >
-            {newLabel}
-          </span>
-          {eventVenue && (
-            <>
-              <span>at</span>
-              <JournalName venue={eventVenue} onSelect={onJournalClick} className="italic text-[var(--ink2)] font-medium" />
-            </>
-          )}
-          {publication.year && <span>({publication.year})</span>}
-        </p>
-      )}
-
-      {/* Bottom row: status tag, abstract toggle, JEL codes */}
-      <div className="mt-[13px] flex items-center gap-4 flex-wrap">
-        {statusTag && (
-          <span
-            className="text-[10px] font-bold tracking-[0.1em] uppercase rounded-sm px-2 py-[3px]"
-            style={{ color: statusTag.text, background: statusTag.bg, border: `1px solid ${statusTag.border}` }}
-          >
-            {statusTag.label}
-          </span>
-        )}
+      <div className="mt-2.5 flex items-center gap-x-4 gap-y-2 flex-wrap empty:hidden">
         {publication.abstract && (
           <button
+            type="button"
+            aria-expanded={abstractOpen}
             onClick={() => setAbstractOpen((prev) => !prev)}
-            className="text-[11px] font-semibold tracking-[0.08em] uppercase text-[var(--ink2)] bg-transparent border-none cursor-pointer p-0 inline-flex items-center gap-[5px] hover:text-[var(--accent)] transition-colors"
+            className={`${ACTION_CLASS} bg-transparent border-none cursor-pointer p-0 inline-flex items-center gap-1`}
           >
             <span>Abstract</span>
-            <span
-              className="inline-block text-[9px] transition-transform duration-200"
-              style={{ transform: abstractOpen ? "rotate(180deg)" : "none" }}
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 10 6"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={1.5}
+              className={`w-2 h-[5px] transition-transform duration-200 ${abstractOpen ? "rotate-180" : ""}`}
             >
-              &#9662;
-            </span>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M1 1l4 4 4-4" />
+            </svg>
           </button>
         )}
-        {publication.links && publication.links.length > 0 &&
-          publication.links.map((link) => (
-            <a
-              key={link.url}
-              href={link.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-[11px] font-semibold tracking-[0.08em] uppercase text-[var(--ink2)] hover:text-[var(--accent)] transition-colors"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {link.link_type?.toUpperCase() || "LINK"}
-            </a>
-          ))
-        }
-        <span className="flex-1" />
-        <TrackButton paperId={publication.id} status={publication.status} />
+        {paperLinks(publication).map((link) => (
+          <a
+            key={link.url}
+            href={link.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={ACTION_CLASS}
+          >
+            {link.label}
+          </a>
+        ))}
+        <TrackButton paperId={publication.id} status={publication.status} className="ml-auto" />
       </div>
 
-      {/* OpenAlex co-authors */}
-      {publication.coauthors && publication.coauthors.length > 0 && (
-        <p className="mt-1.5 text-xs text-[var(--muted)]">
-          <span className="font-medium">All authors:</span>{" "}
-          <CoauthorNames
-            paperId={publication.id}
-            coauthors={publication.coauthors}
-            total={publication.coauthor_count}
-            highlight={highlight}
-          />
-        </p>
-      )}
-
-      {/* Abstract expanded */}
       {abstractOpen && publication.abstract && (
-        <p className="mt-[14px] mb-[2px] pl-4 border-l-2 border-[var(--line2)] font-serif text-[15px] leading-relaxed text-[var(--ink2)] max-w-[68ch]">
+        <p className="mt-3 mb-0.5 pl-4 border-l-2 border-[var(--line2)] font-serif text-[15px] leading-relaxed text-[var(--ink2)] max-w-[68ch]">
           <Highlight text={publication.abstract} terms={highlight} />
         </p>
       )}

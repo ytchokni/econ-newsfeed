@@ -47,12 +47,12 @@ describe("PublicationCard journal button", () => {
     const button = screen.getByRole("button", {
       name: "Show only updates in Journal of Labor Economics",
     });
-    expect(button).toHaveAttribute("type", "button");
     await userEvent.click(button);
 
     expect(onJournalClick).toHaveBeenCalledWith("Journal of Labor Economics");
     // The year stays next to it as text.
-    expect(screen.getByText(", 2024")).toBeInTheDocument();
+    expect(button).not.toHaveTextContent("2024");
+    expect(button.closest("p")).toHaveTextContent(/^Journal of Labor Economics, 2024$/);
   });
 
   it("filters to the venue shown on a status change", async () => {

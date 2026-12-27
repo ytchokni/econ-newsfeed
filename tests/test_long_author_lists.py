@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import api
+from backend.database.repec_top50 import is_repec_top50_venue
 
 ME = 685
 
@@ -41,7 +42,8 @@ def _authors(n):
 
 
 def _coauthors(n):
-    return [{"display_name": f"A N{i}", "openalex_author_id": None} for i in range(1, n + 1)]
+    """Authors only OpenAlex names."""
+    return [{"display_name": f"Cora Extra{i}", "openalex_author_id": None} for i in range(1, n + 1)]
 
 
 def _paper(pid, venue="Nature"):
@@ -84,10 +86,30 @@ def test_researcher_page_sends_ordinary_lists_whole(client):
     assert len(pub["coauthors"]) == pub["coauthor_count"] == n
 
 
+def test_names_already_in_the_byline_are_not_repeated(client):
+    openalex = _coauthors(60) + [{"display_name": f"A {a['last_name']}", "openalex_author_id": None}
+                                 for a in _authors(920)]
+    [pub] = _researcher_page(client, [_paper(1)], {1: _authors(920)}, {1: openalex})
+    assert pub["coauthor_count"] == 60
+    assert pub["coauthors"] == openalex[:10]
+
+
 def test_researcher_page_gives_each_journal_its_repec_rank(client):
     papers = [_paper(1, "QJE"), _paper(2, "Nature"), _paper(3, None)]
     pubs = _researcher_page(client, papers, {}, {})
     assert [p["journal_rank"] for p in pubs] == [3, None, None]
+
+
+@pytest.mark.parametrize("venue", ["EJ", "RES", "JAE", "JLE", "QJE", "Economic Journal", "Econometrica", "Nature"])
+def test_a_journal_is_ranked_exactly_when_the_feed_preset_has_it(client, venue):
+    [pub] = _researcher_page(client, [_paper(1, venue)], {}, {})
+    assert (pub["journal_rank"] is not None) == is_repec_top50_venue(venue)
+
+
+@pytest.mark.parametrize("venue", ["EJ", "RES"])
+def test_an_ambiguous_abbreviation_is_not_ranked(client, venue):
+    [pub] = _researcher_page(client, [_paper(1, venue)], {}, {})
+    assert pub["journal_rank"] is None
 
 
 def test_paper_endpoint_names_every_author(client):
