@@ -129,21 +129,32 @@ def _a(i, first, last, tracked=False):
 FEHR = _a(1, "Ernst", "Fehr", True)
 
 
-@pytest.mark.parametrize("keep, dup, page, add, drop_keep, drop_dup", [
-    # The same person, once with a name the markup cut
+@pytest.mark.parametrize("keep, dup, entry, add, drop_keep, drop_dup", [
+    # The same person, once with a name the markup cut or a letter off
     ([_a(2, "Michael W. L.", "Elsby", True)], [_a(3, "Michael W. L.", "Elsb y")], "Michael W. L. Elsb y", [], [], [3]),
     ([_a(2, "Carlos", "Carrillo-Tudela", True)], [_a(3, "Ca rrillo-T udela", "Ca rlos")], "", [], [], [3]),
+    ([_a(2, "Marcus", "Holmund")], [_a(3, "Marcus", "Holmlund")], "with Marcus Holmlund", [], [], [3]),
     # The tracked record of one person takes the place of the untracked one
     ([_a(2, "Lelys", "Dinarte", False)], [_a(3, "Lelys I.", "Dinarte", True)], "Lelys Dinarte", [3], [2], []),
-    # "Kaishu Wu" stands on no page, Keyu Wu does (paper 302492)
-    ([FEHR, _a(2, "Kaishu", "Wu")], [_a(3, "Keyu", "Wu", True)], "with Keyu Wu and Ernst Fehr", [3], [2], []),
-    ([FEHR, _a(2, "Kaishu", "Wu", True)], [_a(3, "Keyu", "Wu", True)], "with Keyu Wu and Ernst Fehr", [3], [], []),
-    # Invented, or a placeholder
+    ([_a(2, "Jinyoung", "Hahn")], [_a(3, "Jinyong", "Hahn", True)], "", [3], [2], []),
+    # The page's owner is an author; "Kaishu Wu" (paper 302492) is not in the entry
+    ([FEHR, _a(2, "Kaishu", "Wu")], [_a(9, "Keyu", "Wu", True)], "with Ernst Fehr", [9], [2], []),
+    ([FEHR, _a(2, "Kaishu", "Wu", True)], [_a(9, "Keyu", "Wu", True)], "with Ernst Fehr", [9], [], []),
+    # Not in the entry, a look-alike of someone listed, a placeholder, no name
     ([FEHR], [_a(3, "Britta", "Augsburg")], "with Ernst Fehr", [], [], [3]),
+    ([_a(2, "Andrea", "Morrison", True)], [_a(3, "Alanna C.", "Morrison")], "A. C. Morrison", [], [], [3]),
     ([FEHR], [_a(3, "Buonanno", "Null")], "Buonanno and Fehr", [], [], [3]),
+    ([FEHR], [_a(3, "Chun Chechi", "Spatially Targeted Policies and Values")],
+     "Chun Chechi Spatially Targeted Policies and Values", [], [], [3]),
     # A co-author the paper lacks
     ([FEHR], [FEHR, _a(3, "Stefano", "Castriota")], "with Stefano Castriota", [3], [], []),
 ])
-def test_authors_of_a_garbled_duplicate(keep, dup, page, add, drop_keep, drop_dup):
-    plan = repair.plan_authors(keep, dup, _norm_text(page + FILLER))
+def test_authors_of_a_garbled_duplicate(keep, dup, entry, add, drop_keep, drop_dup):
+    plan = repair.plan_authors(keep, dup, _norm_text(entry), owners={9})
     assert {k: [a["id"] for a in v] for k, v in plan.items()} == {"add": add, "drop_keep": drop_keep, "drop_dup": drop_dup}
+
+
+def test_only_the_text_around_the_title_counts():  # Gollier wrote another paper on the page
+    page = _norm_text("Discounting the Future with Christian Gollier. " + FILLER * 3 + " Clean Energy, Clean Politics with Joan Lee")
+    entry = repair._entry(["Clean Energy, Clean Politics"], page)
+    assert "joan lee" in entry and "gollier" not in entry

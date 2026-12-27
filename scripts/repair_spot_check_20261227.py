@@ -8,7 +8,7 @@ Dry run by default. Same helpers, backup and undo as repair_spot_check_20261226.
                   ("Bank L iquidity") or a page label in front ("Policy - 2013 ...",
                   "Key Insights | ..."): merged into the correctly titled paper, or
                   retitled when there is none. A co-author only the duplicate has is
-                  kept when a page of the two papers names that person
+                  kept when the paper's entry on a page names that person or the page is theirs
   journal_events  "published"/"accepted" events whose venue is no journal (a study
                   for the European Parliament, a meeting): event deleted, status back
   hal_talks       talks on HAL CVs stored as published: working papers without venue
@@ -124,38 +124,58 @@ def _look_alike(a: dict, b: dict) -> bool:
     return sa == sb or difflib.SequenceMatcher(None, sa, sb).ratio() >= 0.8
 
 
-def _named_on(author: dict, page: str) -> bool:
+def _nearly_same(a: dict, b: dict) -> bool:
+    """One name but for a letter or two: "Jinyong Hahn" and "Jinyoung Hahn"."""
+    whole = [_letters(x["first_name"], x["last_name"]) for x in (a, b)]
+    return _look_alike(a, b) and difflib.SequenceMatcher(None, *whole).ratio() >= 0.9
+
+
+def _named_in(author: dict, text: str) -> bool:
     surname = " ".join(_norm_text(author["last_name"]).split())
-    return (len(surname) >= 2 and bool(_norm_text(author["first_name"])) and _on_page(surname, page)
-            and not _name_not_on_page(author["first_name"], surname, page, ""))
+    return (len(surname) >= 2 and bool(_norm_text(author["first_name"])) and _on_page(surname, text)
+            and not _name_not_on_page(author["first_name"], surname, text, ""))
 
 
-def plan_authors(keep: list[dict], dup: list[dict], page: str) -> dict:
+def _entry(titles: list[str], page: str) -> str:
+    """The page around the paper's title, where its authors stand."""
+    out = []
+    for title in {" ".join(_norm_text(t).split()) for t in titles}:
+        if len(title) >= 12:
+            out += [page[max(0, m.start() - 200): m.end() + 250] for m in re.finditer(re.escape(title), page)]
+    return " . ".join(out)
+
+
+def _is_a_name(a: dict) -> bool:
+    words = f"{a['first_name']} {a['last_name']}".split()
+    return (len(words) <= 5 and len(_letters(a["last_name"])) >= 2 and all(re.search(r"[^\W\d_]", w) for w in words)
+            and not is_null_name(a["last_name"]) and not is_bad_researcher_name(a["first_name"], a["last_name"]))
+
+
+def plan_authors(keep: list[dict], dup: list[dict], entry: str, owners: set[int] = frozenset()) -> dict:
     """What happens to the co-authors only the duplicate lists.
 
-    drop_dup: the paper has them (or no page names them); drop_keep: an
-    untracked twin of a tracked researcher, or a look-alike no page names;
-    add: people the correctly titled paper lacks.
+    entry: the pages' text around the paper's title; owners: researchers one
+    of the duplicate's pages belongs to.
+
+    drop_dup: the paper has them, perhaps misspelled, or its entry does not
+    name them; add: people the correctly titled paper lacks; drop_keep: the
+    untracked record an added person takes the place of.
     """
     kept = {a["id"] for a in keep}
     out: dict[str, list[dict]] = {"drop_dup": [], "drop_keep": [], "add": []}
     for d in dup:
         if d["id"] in kept:
             continue
-        twins = [k for k in keep if _same_author(k, d)]
+        twins = [k for k in keep if _same_author(k, d) or _nearly_same(k, d)]
+        alike = [k for k in keep if k not in twins and _look_alike(k, d)]
         if twins:
-            if d["tracked"] and not any(k["tracked"] for k in twins):
-                out["drop_keep"] += [k for k in twins if k not in out["drop_keep"]]
-                out["add"].append(d)
-            else:
-                out["drop_dup"].append(d)
-            continue
-        if is_null_name(d["last_name"]) or is_bad_researcher_name(d["first_name"], d["last_name"]) or not _named_on(d, page):
-            out["drop_dup"].append(d)
-            continue
-        out["add"].append(d)
-        out["drop_keep"] += [k for k in keep if not k["tracked"] and k not in out["drop_keep"]
-                             and _look_alike(k, d) and not _named_on(k, page)]
+            add = d["tracked"] and not any(k["tracked"] for k in twins)
+        else:
+            add = _is_a_name(d) and (d["id"] in owners or (not alike and _named_in(d, entry)))
+        out["add" if add else "drop_dup"].append(d)
+        if add:
+            out["drop_keep"] += [k for k in twins + alike if not k["tracked"] and k not in out["drop_keep"]
+                                 and (k in twins or not _named_in(k, entry))]
     return out
 
 
@@ -183,6 +203,7 @@ def _wanted_titles() -> list[dict]:
     seen = {w["paper"] for w in wanted}
     wanted += [{"paper": r["id"], "old": r["title"], "new": clean_title(r["title"])}
                for r in rows if r["id"] not in seen]
+    wanted = [dict(w, new=clean_title(w["new"])) for w in wanted]
     return [w for w in wanted if w["new"] and w["new"] != w["old"] and w["paper"] not in NOT_TWINS]
 
 
@@ -216,20 +237,27 @@ def title_twins() -> dict:
     differ = [p for p in pairs if {a["id"] for a in authors[p["paper"]]} - {a["id"] for a in authors[p["keep"]]}]
     pages = {url: "" if _mostly_non_latin(text) else _norm_text(text) for url, text in rsc26._pages(
         {u for p in differ for x in (p["paper"], p["keep"]) for u in urls[x]}, "content")}
+    page_owners: dict[str, set[int]] = collections.defaultdict(set)
+    for chunk in rri._chunks(sorted({u for p in differ for u in urls[p["paper"]]}), 100):
+        for r in fetch_all(f"SELECT url, researcher_id FROM researcher_urls WHERE url IN ({_ph(chunk)})", tuple(chunk)):
+            page_owners[r["url"]].add(r["researcher_id"])
     todo, review = [], []
     for p in pairs:
         k, d = authors[p["keep"]], authors[p["paper"]]
         if k and d and not {a["id"] for a in k} & {a["id"] for a in d} and not any(_same_author(a, b) for a in k for b in d):
             review.append(dict(p, keep_authors=[_person(a) for a in k], dup_authors=[_person(a) for a in d]))
             continue
-        text = " . ".join(pages.get(u, "") for u in sorted(urls[p["paper"]] | urls[p["keep"]]))
-        plan = plan_authors(k, d, text)
         kr, dr = rows[p["keep"]], rows[p["paper"]]
+        entry = " . ".join(filter(None, (_entry([p["old"], p["new"], kr["title"]], pages.get(u, ""))
+                                         for u in sorted(urls[p["paper"]] | urls[p["keep"]]))))
+        plan = plan_authors(k, d, entry, {r for u in urls[p["paper"]] for r in page_owners.get(u, ())})
         # The title was known already: its garbled form was no new paper
         stale = announced[p["paper"]] if (announced[p["keep"]] or (
             kr["discovered_at"] and dr["discovered_at"] and kr["discovered_at"] <= dr["discovered_at"])) else []
         todo.append(dict(p, status=(dr["status"], kr["status"]), venue=(dr["venue"], kr["venue"]), stale_events=stale,
                          **{name: [_person(a) for a in people] for name, people in plan.items()},
+                         evidence=entry[:1500] if plan["add"] or plan["drop_dup"] else "",
+                         keep_authors=[_person(a) for a in k],
                          _plan={name: [a["id"] for a in people] for name, people in plan.items()}))
 
     def show(t):
